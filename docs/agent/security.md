@@ -29,6 +29,13 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - The probe and the call still read configuration separately; a fingerprint narrows the window between them and does not close it.
 - A hook defined in config is switched off by name on every call that can fire one, because `core.hooksPath=/dev/null` does not reach it and git has no switch that does.
 
+## [What Land, Deliver and a conflict resolution prove again before they write](security/land-and-resolver-rechecks.md)
+
+- Land and Deliver prove the operator's checkout again after the verify command, and again where nothing awaits before the merge or the push.
+- A conflict resolution proves its repository root and its checkout again immediately before it spawns the resolver, and again at the top of `after`.
+- A refusal rolls nothing back, and says so.
+- These are checks and not guarantees, and they cover the first write in each door only.
+
 ## [Agent definitions](security/agent-definitions.md)
 
 - A named agent is not a capability surface, and the absence of two columns is what enforces that — more so now that the run *is* the agent. (was line 19)
