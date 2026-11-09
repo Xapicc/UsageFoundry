@@ -236,7 +236,14 @@ import {
   type IterationResult,
 } from "./cycleInvocation";
 import { priorReadsFor, recordLiveSiblings } from "./priorReads";
-import { resolveVaultPointer, vaultPointerNotice, type VaultPointer } from "./vaultPointer";
+import {
+  findProjectNote,
+  projectNoteNotice,
+  resolveVaultPointer,
+  vaultPointerNotice,
+  type ProjectNote,
+  type VaultPointer,
+} from "./vaultPointer";
 
 /**
  * Runs Claude Code headlessly against a folder, iteration by iteration, and
@@ -11392,6 +11399,46 @@ async function vaultPointerFor(
   return { ...pointer, vaultRoot: skill.vaultPath };
 }
 
+/**
+ * The vault's note on this run's repository, for a run about to open a
+ * conversation, or null.
+ *
+ * Considered for the runs `vaultPointerFor` considers, without its two further
+ * skips: the note is found by its `repo:` field rather than by search, so a
+ * vault without ranked search still has it, and reading it is synchronous, so
+ * nothing is held open across a shutdown. Unlike a pick it is named in both
+ * arms of the pointer's holdout, because it bears on every task in the
+ * repository; the iteration event records its path, so a read-back of that
+ * holdout can set reads of it aside.
+ */
+function projectNoteFor(id: string, run: RunRow): { note: ProjectNote; vaultRoot: string } | null {
+  if (run.provider === "codex" || run.provider === "local") return null;
+  if (run.origin_ref?.startsWith("dreaming:")) return null;
+  const repository = run.folder_repo ?? run.repo_root;
+  if (!repository) return null;
+  const skill = prepareVaultSkill();
+  if (skill.kind !== "ready") return null;
+  const name = path.basename(repository);
+  const found = findProjectNote(skill.vaultPath, repository);
+  if (found.note === null) {
+    log(
+      id,
+      found.claimed.length === 0
+        ? `No project note for ${name}: no note in the vault has \`type: project\` and \`repo: ${name}\`.`
+        : `No project note for ${name}: ${found.claimed.join(", ")} claim it and none could be read.`,
+    );
+    return null;
+  }
+  const others = found.claimed.filter((rel) => rel !== found.note?.path);
+  log(
+    id,
+    `The opening prompt names ${name}'s project note: ${found.note.path}` +
+      (others.length > 0 ? ` (also claiming ${name}, not named: ${others.join(", ")}).` : "."),
+    { projectNote: { path: found.note.path, claimed: found.claimed.length } },
+  );
+  return { note: found.note, vaultRoot: skill.vaultPath };
+}
+
 function claimTaskForRun(id: string, link: RunTaskDTO): void {
   if (link.status === null) {
     log(id, `A task this run was started for has been deleted (${link.id}).`);
@@ -11963,6 +12010,9 @@ export async function startRun(id: string): Promise<void> {
     // pressed while the gate is answering is read by the loop's first check
     // and no cycle is spawned behind it.
     const vaultPointer = sessionId === null ? await vaultPointerFor(id, run) : null;
+    // The repository's own note, on the same terms and for every run there
+    // rather than half: it is about the repository, not this task.
+    const projectNote = sessionId === null ? projectNoteFor(id, run) : null;
 
     if (github.scope === "repository") {
       log(id, `GitHub credential scoped to ${github.key}`, { githubScope: github.key });
@@ -12501,6 +12551,7 @@ export async function startRun(id: string): Promise<void> {
           vaultPointer?.arm === "pointer" && vaultPointer.picks.length > 0
             ? vaultPointerNotice(vaultPointer.picks, vaultPointer.vaultRoot)
             : null,
+        projectNote: projectNote ? projectNoteNotice(projectNote.note, projectNote.vaultRoot) : null,
         continuation: settings.continuationPrompt,
         donePushback: settings.donePushbackPrompt,
         // Consumed here and cleared below, exactly as `followUp` is: a verdict
@@ -12581,6 +12632,12 @@ export async function startRun(id: string): Promise<void> {
                   root: vaultPointer.vaultRoot,
                 },
               }
+            : {}),
+          // In both arms, so a read-back of the pointer's holdout can tell a
+          // read of the repository's note, which every run was shown, from a
+          // read of a judged pick.
+          ...(sessionId === null && projectNote
+            ? { projectNote: { path: projectNote.note.path, root: projectNote.vaultRoot } }
             : {}),
         },
       });

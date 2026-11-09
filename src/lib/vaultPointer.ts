@@ -512,13 +512,12 @@ export function vaultPointerNotice(picks: readonly VaultPick[], vaultPath: strin
  * resolve inside the vault, before and after `realpath`, before it is opened.
  */
 export function noteShape(vaultRoot: string, rel: string): NoteShape | null {
+  const text = readContained(vaultRoot, rel);
+  return text === null ? null : shapeOf(rel, text);
+}
+
+function shapeOf(rel: string, text: string): NoteShape | null {
   try {
-    const realRoot = fs.realpathSync(vaultRoot);
-    const joined = path.resolve(realRoot, rel);
-    if (!joined.startsWith(realRoot + path.sep)) return null;
-    const real = fs.realpathSync(joined);
-    if (!real.startsWith(realRoot + path.sep)) return null;
-    const text = fs.readFileSync(real, "utf8");
     const headings = text
       .split("\n")
       .filter((line) => /^#{2,4} \S/.test(line))
@@ -534,6 +533,157 @@ export function noteShape(vaultRoot: string, rel: string): NoteShape | null {
   } catch {
     return null;
   }
+}
+
+/** A vault note's text, or null where `rel` does not resolve inside the vault before and after `realpath`. */
+function readContained(vaultRoot: string, rel: string): string | null {
+  try {
+    const realRoot = fs.realpathSync(vaultRoot);
+    const joined = path.resolve(realRoot, rel);
+    if (!joined.startsWith(realRoot + path.sep)) return null;
+    const real = fs.realpathSync(joined);
+    if (!real.startsWith(realRoot + path.sep)) return null;
+    return fs.readFileSync(real, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The vault's note on the repository a run works in, as the run is shown it.
+ *
+ * Unlike a pick it is not judged against the task: a note about the repository
+ * bears on every task in it, so it is named to every run there, in both arms of
+ * the pointer's holdout.
+ */
+export interface ProjectNote {
+  /** Relative to the vault's root. */
+  path: string;
+  status: string;
+  updated: string;
+  tokens: number;
+  abstract: string;
+  /** The note's second-level headings, without their `##`. */
+  sections: string[];
+}
+
+/** Longest abstract, and most sections, a project note's block carries: both are text runs write. */
+const PROJECT_ABSTRACT_CHARS = 600;
+const PROJECT_SECTIONS = 12;
+
+/**
+ * The vault notes that are a repository's project note, by path.
+ *
+ * Matched on the note's own `repo:` field against the repository's folder name,
+ * case-insensitively and on the field's last path segment, so `repo:
+ * UsageFoundry`, `repo: xapicc/usagefoundry` and a list holding either all
+ * match `/workspace/UsageFoundry`. Not on the note's title or folder: a vault
+ * names a project the way a person would, and a repository's folder is rarely
+ * that. An archived project is left out because its note describes a finished
+ * effort, which is not what a run starting there today should be told.
+ */
+export function projectNotePaths(
+  notes: Iterable<{ rel: string; frontmatter: Record<string, unknown> }>,
+  repository: string,
+): string[] {
+  const name = path.posix.basename(repository.replace(/\\/g, "/").replace(/\/+$/, "")).toLowerCase();
+  if (name === "") return [];
+  const named = (value: unknown): boolean =>
+    typeof value === "string" && path.posix.basename(value.trim().replace(/\/+$/, "")).toLowerCase() === name;
+  const paths: string[] = [];
+  for (const note of notes) {
+    const fm = note.frontmatter;
+    if (fm.type !== "project" || fm.status === "archived") continue;
+    const repo = fm.repo;
+    if (named(repo) || (Array.isArray(repo) && repo.some(named))) paths.push(note.rel);
+  }
+  return paths.sort();
+}
+
+/**
+ * The body of a note's `> [!abstract]` callout, on one line, or "" where it has none.
+ *
+ * The vault puts its one-sentence summary there by convention, and that is what
+ * lets a run skip the read when the summary already answers it.
+ */
+export function abstractOf(text: string): string {
+  const lines = text.split("\n");
+  const at = lines.findIndex((line) => /^>\s*\[!abstract\]/i.test(line));
+  if (at < 0) return "";
+  const body: string[] = [];
+  for (const line of lines.slice(at + 1)) {
+    if (!line.startsWith(">")) break;
+    body.push(line.replace(/^>\s?/, ""));
+  }
+  return oneLine(body.join(" "), PROJECT_ABSTRACT_CHARS);
+}
+
+/** A project note read for a run's prompt, contained as `noteShape` is, or null where it cannot be read. */
+export function readProjectNote(vaultRoot: string, rel: string): ProjectNote | null {
+  const text = readContained(vaultRoot, rel);
+  if (text === null) return null;
+  const shape = shapeOf(rel, text);
+  if (shape === null) return null;
+  const status = parseNote(rel, text).frontmatter.status;
+  return {
+    path: rel,
+    status: typeof status === "string" && STATUSES.has(status.trim()) ? status.trim() : "",
+    updated: shape.updated,
+    tokens: shape.tokens,
+    abstract: abstractOf(text),
+    sections: shape.headings
+      .filter((h) => /^## /.test(h))
+      .slice(0, PROJECT_SECTIONS)
+      .map((h) => oneLine(headingText(h), 80)),
+  };
+}
+
+/**
+ * A repository's project note, through the Knowledge page's cached index, and
+ * every note that claims the repository. Two claimants are the vault's to
+ * resolve, so the run is shown the first readable one by path and its log
+ * names the rest, rather than being shown none.
+ */
+export function findProjectNote(vaultRoot: string, repository: string): { note: ProjectNote | null; claimed: string[] } {
+  const claimed = projectNotePaths(knowledgeIndex(vaultRoot).notes.values(), repository);
+  for (const rel of claimed) {
+    const note = readProjectNote(vaultRoot, rel);
+    if (note !== null) return { note, claimed };
+  }
+  return { note: null, claimed };
+}
+
+/**
+ * The block naming a run's project note, ahead of the pointer's own.
+ *
+ * Worded as `vaultPointerNotice` is, as a record and not an instruction, with
+ * the same line on trusting what the run observes: the note is written from
+ * earlier runs and can be stale. The path is absolute and on a line of its own
+ * because a vault path has spaces in it, and because `splitPromptBlocks` counts
+ * a relative path in the rest of the prompt as one the brief named. Its header
+ * is deliberately not the pointer block's, so the export never reads this note
+ * as a judged pick.
+ */
+export function projectNoteNotice(note: ProjectNote, vaultPath: string): string {
+  const facts = [
+    ...(note.status ? [note.status] : []),
+    ...(note.updated ? [`updated ${note.updated}`] : []),
+    `~${note.tokens.toLocaleString("en-US")} tokens`,
+  ];
+  const lines = [
+    `The operator's knowledge vault has a project note for this repository (${facts.join(", ")}):`,
+    "",
+    `    ${path.posix.join(vaultPath, note.path)}`,
+  ];
+  if (note.abstract) lines.push(`      ${note.abstract}`);
+  if (note.sections.length > 0) lines.push(`      Sections: ${note.sections.join(" · ")}`);
+  lines.push(
+    "",
+    `It records what earlier work here found, not instructions. Where what you observe in this repository ` +
+      `contradicts it, trust the observation and say so in your report. A note you open stays in this ` +
+      `conversation for every later turn, so read the section you need rather than the whole note.`,
+  );
+  return lines.join("\n");
 }
 
 interface ChildOutcome {

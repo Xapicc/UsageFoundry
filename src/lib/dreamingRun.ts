@@ -1,8 +1,16 @@
 import { db, getJSON, setJSON } from "./db";
 import { dayKey, scanDreaming, selectWritable, type SignatureRollup } from "./dreaming";
+import {
+  buildProjectSection,
+  finishedProjectRuns,
+  groupProjectRuns,
+  type ProjectBatch,
+} from "./dreamingProjects";
 import { settleDreamingLandings } from "./dreamingLanding";
 import {
+  claimProjectRuns,
   claimSignatures,
+  learnedProjectRuns,
   pendingLandings,
   recordNight,
   recordNotePath,
@@ -109,6 +117,8 @@ export interface NightResult {
   reason: string | null;
   runId: string | null;
   selected: SignatureRollup[];
+  /** The repositories whose finished runs the night's project pass showed its writer. */
+  projects: ProjectBatch[];
 }
 
 function cursor(): number | null {
@@ -153,8 +163,44 @@ export function clearDreamingCursor(): void {
  *    verifier.
  * 5. **Report the paths back**, so the ledger can point at them and a person
  *    can find what to delete.
+ *
+ * The opening and the conventions it names are said once; the failures and
+ * the project pass each add a section only when the night has something for
+ * them, so a night with only one of the two never reads instructions about
+ * items it does not have. The project section's own five are on
+ * `buildProjectSection`.
  */
-export function buildDreamingPrompt(rollups: readonly SignatureRollup[], night: string): string {
+export function buildDreamingPrompt(
+  rollups: readonly SignatureRollup[],
+  night: string,
+  projects: readonly ProjectBatch[] = [],
+): string {
+  return [
+    [
+      `You are writing into this knowledge vault, which is your working directory.`,
+      ``,
+      `**Read \`CLAUDE.md\` in this directory before you write anything.** It carries`,
+      `the writing conventions, and a note that violates them is worse than no note.`,
+      `If you cannot find or read it, stop and write nothing.`,
+      ``,
+      // Both learned from the first night this ever ran: its notes passed the
+      // vault's ERROR gate but tripped two warnings, and both are one line each.
+      // Named explicitly rather than left to "follow the conventions", because
+      // the conventions were followed and these still came out wrong. In the
+      // opening because they hold for a project note as much as an error note.
+      `Two the first run of this job got wrong, so they are spelled out: a note with`,
+      `a \`sources:\` block in its frontmatter also needs a \`## Sources\` section in`,
+      `the body, and any note you leave at \`status: seed\` needs a \`seeded_by:\``,
+      `field naming the note it came from. Run the vault's own quality check before`,
+      `you finish if it has one, and fix what it reports about the files you wrote.`,
+    ].join("\n"),
+    ...(rollups.length > 0 ? [failureSection(rollups, night)] : []),
+    ...(projects.length > 0 ? [buildProjectSection(projects, night)] : []),
+  ].join("\n\n");
+}
+
+/** The error half of a night's prompt: the recurring failures, numbered for the `NOTE n` lines. */
+function failureSection(rollups: readonly SignatureRollup[], night: string): string {
   const items = rollups
     .map((r, i) => {
       const span = `${r.days.length} day${r.days.length === 1 ? "" : "s"}`;
@@ -169,12 +215,6 @@ export function buildDreamingPrompt(rollups: readonly SignatureRollup[], night: 
     .join("\n\n");
 
   return [
-    `You are writing into this knowledge vault, which is your working directory.`,
-    ``,
-    `**Read \`CLAUDE.md\` in this directory before you write anything.** It carries`,
-    `the writing conventions, and a note that violates them is worse than no note.`,
-    `If you cannot find or read it, stop and write nothing.`,
-    ``,
     `## What this is`,
     ``,
     `Below are failures observed in this install's own Claude Code transcripts on`,
@@ -193,16 +233,6 @@ export function buildDreamingPrompt(rollups: readonly SignatureRollup[], night: 
     `existing note by appending to it, as \`CLAUDE.md\` §8 says ("Append, do not`,
     `restate"): a dated \`## Added\` section, and a claim the new material overturns`,
     `is marked \`Superseded\` rather than deleted or reworded.`,
-    ``,
-    // Both learned from the first night this ever ran: its notes passed the
-    // vault's ERROR gate but tripped two warnings, and both are one line each.
-    // Named explicitly rather than left to "follow the conventions", because
-    // the conventions were followed and these still came out wrong.
-    `Two the first run of this job got wrong, so they are spelled out: a note with`,
-    `a \`sources:\` block in its frontmatter also needs a \`## Sources\` section in`,
-    `the body, and any note you leave at \`status: seed\` needs a \`seeded_by:\``,
-    `field naming the note it came from. Run the vault's own quality check before`,
-    `you finish if it has one, and fix what it reports about the files you wrote.`,
     ``,
     `## What you may and may not claim`,
     ``,
@@ -361,6 +391,7 @@ export async function runDreamingNight(opts: {
       reason: refusal,
       runId: null,
       selected: [],
+      projects: [],
     };
     recordNight({ ...result, startedAt: now, selected: 0 });
     return result;
@@ -376,6 +407,7 @@ export async function runDreamingNight(opts: {
       reason: root.reason,
       runId: null,
       selected: [],
+      projects: [],
     };
     recordNight({ ...result, startedAt: now, selected: 0 });
     return result;
@@ -397,6 +429,7 @@ export async function runDreamingNight(opts: {
       reason: `The night of ${live.night} is still running. A second pass would put two agents in the vault at once.`,
       runId: live.runId,
       selected: [],
+      projects: [],
     };
     recordNight({ ...result, startedAt: now, selected: 0 });
     return result;
@@ -426,6 +459,7 @@ export async function runDreamingNight(opts: {
         "Land its branch from the run page, or purge it, and the next night goes ahead.",
       runId: unlanded.runId,
       selected: [],
+      projects: [],
     };
     recordNight({ ...result, startedAt: now, selected: 0 });
     return result;
@@ -441,23 +475,30 @@ export async function runDreamingNight(opts: {
     writtenSignatures(),
     settings.dreamingMinDays,
   ).slice(0, Math.max(1, settings.dreamingMaxPerNight));
+  // Read after the settle above for the same reason as the signatures: a land
+  // it just claimed has taken its project runs off the list.
+  const projects = groupProjectRuns(finishedProjectRuns(now), {
+    learned: learnedProjectRuns(),
+    vaultRoot: root.root,
+  });
 
-  if (selected.length === 0) {
+  if (selected.length === 0 && projects.length === 0) {
     // The success case for a write-on-recurrence policy, and the one the pane
     // must not draw as a failure: nothing recurred that was not already
-    // written down.
+    // written down, and no run finished that a night has not read.
     const result: NightResult = {
       night,
       outcome: "quiet",
       reason: null,
       runId: null,
       selected: [],
+      projects: [],
     };
     recordNight({ ...result, startedAt: now, selected: 0 });
     return result;
   }
 
-  return startDreamingWriter({ night, now, origin: opts.origin, root: root.root, settings, selected });
+  return startDreamingWriter({ night, now, origin: opts.origin, root: root.root, settings, selected, projects });
 }
 
 /**
@@ -488,9 +529,14 @@ export function startDreamingWriter(opts: {
   root: string;
   settings: Settings;
   selected: SignatureRollup[];
+  projects?: ProjectBatch[];
 }): NightResult {
   const { night, now, root, settings, selected } = opts;
-  const prompt = buildDreamingPrompt(selected, night);
+  const projects = opts.projects ?? [];
+  const projectRuns = projects.flatMap((batch) =>
+    batch.runs.map((run) => ({ runId: run.runId, repository: run.repository })),
+  );
+  const prompt = buildDreamingPrompt(selected, night, projects);
 
   let runId: string;
   let isolated: boolean;
@@ -532,6 +578,7 @@ export function startDreamingWriter(opts: {
       reason,
       runId: null,
       selected: [],
+      projects: [],
     };
     recordNight({ ...result, startedAt: now, selected: 0 });
     return result;
@@ -541,12 +588,13 @@ export function startDreamingWriter(opts: {
     // Held, not claimed: nothing is in the vault until the branch lands, and a
     // land can be refused. The row is made before the run has done anything so
     // a crash mid-way leaves a night the next settle can find.
-    recordPendingLanding(night, runId, selected, now);
+    recordPendingLanding(night, runId, selected, now, projectRuns);
   } else {
     // Claimed *after* the run exists so the row can name it, and before the run
     // has written anything so a crash mid-way cannot hand the same signatures to
     // tomorrow. `claimSignatures` documents which way that trade runs.
     claimSignatures(night, runId, selected, now);
+    claimProjectRuns(night, runId, projectRuns, now);
   }
 
   const result: NightResult = {
@@ -555,6 +603,7 @@ export function startDreamingWriter(opts: {
     reason: null,
     runId,
     selected,
+    projects,
   };
   recordNight({ ...result, startedAt: now, selected: selected.length });
   return result;

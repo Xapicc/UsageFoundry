@@ -1226,6 +1226,7 @@ describe("prompt for the next work cycle", () => {
     continuedWork: "READ-FIRST",
     priorReads: null as string | null,
     vaultPointer: null as string | null,
+    projectNote: null as string | null,
     continuation: "CONTINUE",
     donePushback: "PUSHBACK",
     validation: null as string | null,
@@ -1455,6 +1456,16 @@ describe("prompt for the next work cycle", () => {
     // Without the prior-read block it is the one directly ahead of the task.
     assert.ok(nextPrompt({ ...base, sessionId: null, vaultPointer: notes }).endsWith(wall(`${notes}\n\nTASK`)));
     assert.equal(nextPrompt({ ...base, vaultPointer: notes }), wall("CONTINUE"));
+  });
+
+  it("names the project note ahead of both pointer blocks, and only in a new conversation", () => {
+    // Ahead of them because each experiment's treatment was measured in its
+    // own slot nearer the task, and the note is about the repository rather
+    // than the task.
+    const reads = priorReadsNotice([{ path: "src/lib/orchestrator.ts", runs: 12 }]);
+    const opened = nextPrompt({ ...base, sessionId: null, priorReads: reads, vaultPointer: "VAULT-NOTES", projectNote: "PROJECT" });
+    assert.ok(opened.endsWith(wall(`PROJECT\n\nVAULT-NOTES\n\n${reads}\n\nTASK`)));
+    assert.equal(nextPrompt({ ...base, projectNote: "PROJECT" }), wall("CONTINUE"));
   });
 
   it("says nothing about a continued branch once the session exists", () => {
@@ -5755,6 +5766,7 @@ describe("the previous cycle's stopped background tasks, read back from the log"
         continuedWork: "READ-FIRST",
         priorReads: null,
         vaultPointer: null,
+        projectNote: null,
         continuation: "CONTINUE",
         donePushback: "PUSHBACK",
         validation: null,

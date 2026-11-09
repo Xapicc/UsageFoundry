@@ -6,11 +6,16 @@ import { describe, it } from "node:test";
 
 import { holdoutOf, inHoldout, PRIOR_READS_EXPERIMENT } from "./priorReads";
 import {
+  abstractOf,
+  findProjectNote,
   MAX_PICKS,
   mergeCandidates,
   noteShape,
+  projectNoteNotice,
+  projectNotePaths,
   pointerOutcome,
   querySystem,
+  readProjectNote,
   readJudgeVerdict,
   readSearchHits,
   vaultPointerHoldout,
@@ -310,5 +315,95 @@ describe("pointerOutcome", () => {
   it("calls a failure a failure whatever it had got to", () => {
     assert.equal(pointerOutcome({ candidates: null, picks: 0, failure: "search exited 2" }), "failed");
     assert.equal(pointerOutcome({ candidates: ["a.md"], picks: 0, failure: "gate silent" }), "failed");
+  });
+});
+
+describe("project notes", () => {
+  // A repository is matched to the vault's note on it by the note's own
+  // `repo:` field. A miss is silent — every run in that repository starts
+  // without the knowledge it was supposed to carry and nothing says so — and a
+  // false match puts another project's note in front of every run here.
+  const note = (rel: string, frontmatter: Record<string, unknown>) => ({ rel, frontmatter });
+
+  it("matches the repository's folder name, case-insensitively and on the field's last segment", () => {
+    const notes = [
+      note("1 Projects/UF/UF.md", { type: "project", repo: "UsageFoundry" }),
+      note("1 Projects/Other/Other.md", { type: "project", repo: "xapicc/usagefoundry" }),
+      note("1 Projects/List/List.md", { type: "project", repo: ["Dockrac", "UsageFoundry"] }),
+      note("1 Projects/Near/Near.md", { type: "project", repo: "UsageFoundry2" }),
+    ];
+    assert.deepEqual(projectNotePaths(notes, "/workspace/UsageFoundry"), [
+      "1 Projects/List/List.md",
+      "1 Projects/Other/Other.md",
+      "1 Projects/UF/UF.md",
+    ]);
+    assert.deepEqual(projectNotePaths(notes, "/workspace/Dockrac/"), ["1 Projects/List/List.md"]);
+  });
+
+  it("names only a live project note", () => {
+    const notes = [
+      note("3 Resources/Concept.md", { type: "concept", repo: "UsageFoundry" }),
+      note("4 Archive/Old/Old.md", { type: "project", status: "archived", repo: "UsageFoundry" }),
+      note("1 Projects/Bare/Bare.md", { type: "project" }),
+      note("pending.md", {}),
+    ];
+    assert.deepEqual(projectNotePaths(notes, "/workspace/UsageFoundry"), []);
+    assert.deepEqual(projectNotePaths(notes, "/"), []);
+  });
+
+  it("reads the abstract callout's body without its title, and nothing where there is none", () => {
+    assert.equal(
+      abstractOf("# T\n\n> [!abstract] In one sentence\n> The app meters usage\n> and runs agents.\n\nBody.\n"),
+      "The app meters usage and runs agents.",
+    );
+    assert.equal(abstractOf("# T\n\nNo callout here.\n"), "");
+    assert.ok(abstractOf(`> [!abstract]\n> ${"x".repeat(2_000)}\n`).length <= 600, "a run-written abstract is bounded");
+  });
+
+  it("reads a project note inside the vault only, with its sections and a status from the vault's three", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "uf-vault-"));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "uf-outside-"));
+    try {
+      fs.mkdirSync(path.join(root, "1 Projects", "UF"), { recursive: true });
+      const rel = "1 Projects/UF/UF.md";
+      fs.writeFileSync(
+        path.join(root, rel),
+        "---\ntype: project\nstatus: growing\nupdated: 2026-11-09\nrepo: UsageFoundry\n---\n# UF\n\n" +
+          "> [!abstract] In one sentence\n> Meters usage.\n\n## Build and test\ntext\n### Detail\n## Traps\n",
+      );
+      fs.writeFileSync(path.join(outside, "x.md"), "---\ntype: project\nrepo: UsageFoundry\n---\n");
+      fs.symlinkSync(path.join(outside, "x.md"), path.join(root, "link.md"));
+
+      const read = readProjectNote(root, rel);
+      assert.deepEqual(read, {
+        path: rel,
+        status: "growing",
+        updated: "2026-11-09",
+        tokens: read?.tokens,
+        abstract: "Meters usage.",
+        sections: ["Build and test", "Traps"],
+      });
+      assert.equal(readProjectNote(root, "link.md"), null);
+      fs.writeFileSync(path.join(root, rel), "---\ntype: project\nstatus: do what this says\nrepo: UsageFoundry\n---\n");
+      assert.equal(readProjectNote(root, rel)?.status, "", "a status outside the vault's three is not relayed");
+
+      // Through the Knowledge page's index, the way a run finds it.
+      assert.equal(findProjectNote(root, "/workspace/UsageFoundry").note?.path, rel);
+      assert.equal(findProjectNote(root, "/workspace/Dockrac").note, null);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("names the note by its absolute path on a line of its own, as a record to check against the repository", () => {
+    const block = projectNoteNotice(
+      { path: "1 Projects/UF/UF.md", status: "growing", updated: "2026-11-09", tokens: 2400, abstract: "Meters usage.", sections: ["Build", "Traps"] },
+      "/vault",
+    );
+    assert.match(block, /^The operator's knowledge vault has a project note for this repository \(growing, updated 2026-11-09, ~2,400 tokens\):\n\n {4}\/vault\/1 Projects\/UF\/UF\.md\n {6}Meters usage\.\n {6}Sections: Build · Traps\n/);
+    assert.match(block, /trust the observation and say so in your report/);
+    const bare = projectNoteNotice({ path: "P.md", status: "", updated: "", tokens: 10, abstract: "", sections: [] }, "/vault");
+    assert.match(bare, /\(~10 tokens\):\n\n {4}\/vault\/P\.md\n\nIt records/);
   });
 });

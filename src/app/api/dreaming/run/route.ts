@@ -35,6 +35,7 @@ export const POST = auditMutation(async () => {
       reason: result.reason,
       runId: result.runId,
       selected: result.selected.length,
+      projects: result.projects.length,
     },
     { headers },
   );

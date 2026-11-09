@@ -117,13 +117,14 @@ export default function DreamingPage() {
       reason: string | null;
       runId: string | null;
       selected: number;
+      projects: number;
     }>("/api/dreaming/run", { method: "POST" });
     if (!res.ok) {
       setNotice(pollFailureMessage(res.status, res.error) ?? "The pass could not be started.");
     } else if (res.data.outcome === "quiet") {
-      setNotice("Nothing recurred that was not already written down.");
+      setNotice("Nothing recurred that was not already written down, and no finished run is unread.");
     } else if (res.data.outcome === "selected") {
-      setNotice(`Started a run for ${res.data.selected} signature(s).`);
+      setNotice(`Started a run for ${res.data.selected} signature(s) and ${res.data.projects} project(s).`);
     } else {
       setNotice(res.data.reason ?? "The pass did not run.");
     }

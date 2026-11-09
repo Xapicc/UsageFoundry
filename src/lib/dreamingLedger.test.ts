@@ -463,3 +463,72 @@ describe("liveDreamingRun", () => {
     }
   });
 });
+
+/**
+ * The project pass's ledger, on the signatures' rule: a night on a branch holds
+ * the runs it was shown until the branch lands, so a refused land does not lose
+ * them, and a land claims them so no later night is shown them again. Both
+ * failures are silent — a lost run is a report nobody reads, a run shown twice
+ * is one finding appended twice to the same note.
+ */
+describe("project runs", () => {
+  beforeEach(() => {
+    dbMod.db().exec("DELETE FROM dreaming_project_runs; DELETE FROM dreaming_pending;");
+  });
+
+  const shown = [
+    { runId: "work-1", repository: "/workspace/UsageFoundry" },
+    { runId: "work-2", repository: "/workspace/Dockrac" },
+  ];
+
+  it("holds a branch night's runs until it lands, then claims them once", () => {
+    ledger.recordPendingLanding("2026-11-10", "night-run", [rollup("sig-a", 2)], 1, shown);
+    assert.deepEqual([...ledger.learnedProjectRuns()], [], "nothing is read until the notes are in the vault");
+    assert.deepEqual(ledger.pendingLandings()[0].projectRuns, shown);
+
+    ledger.claimPendingLanding("night-run", 2);
+    assert.deepEqual([...ledger.learnedProjectRuns()].sort(), ["work-1", "work-2"]);
+    assert.equal(ledger.pendingLandings().length, 0);
+    assert.equal(ledger.claimPendingLanding("night-run", 3), 0, "a second settle is harmless");
+    assert.equal(ledger.claimProjectRuns("2026-11-11", "later", shown), 0, "a run is claimed by one night");
+  });
+
+  it("lets a purged night's runs go, so a later night reads them", () => {
+    ledger.recordPendingLanding("2026-11-10", "night-run", [], 1, shown);
+    ledger.dropPendingLanding("night-run");
+    assert.deepEqual([...ledger.learnedProjectRuns()], []);
+  });
+
+  it("reads finished work runs with their last report, and nothing a night should not read", async () => {
+    const { finishedProjectRuns, LOOKBACK_DAYS } = await import("./dreamingProjects");
+    const now = 1_800_000_000_000;
+    const add = (id: string, status: string, finishedAt: number | null, repo: string | null, originRef: string | null = null) =>
+      dbMod
+        .db()
+        .prepare(
+          "INSERT INTO runs (id, folder, prompt, status, budget, created_at, finished_at, folder_repo, origin_ref) VALUES (?,?,?,?,?,?,?,?,?)",
+        )
+        .run(id, repo ?? "/tmp/plain", `task of ${id}`, status, "{}", 1, finishedAt, repo, originRef);
+    add("done", "completed", now - 1_000, "/workspace/UsageFoundry");
+    add("live", "running", null, "/workspace/UsageFoundry");
+    add("dream", "completed", now - 1_000, "/workspace2", "dreaming:2026-11-09");
+    add("stale", "completed", now - (LOOKBACK_DAYS + 1) * 86_400_000, "/workspace/UsageFoundry");
+    add("plain", "completed", now - 1_000, null);
+    const event = dbMod.db().prepare("INSERT INTO run_events (run_id, ts, kind, payload) VALUES (?,?,?,?)");
+    event.run("done", 1, "assistant", JSON.stringify({ text: "a plan" }));
+    event.run("done", 2, "assistant", JSON.stringify({ text: "the report" }));
+    event.run("done", 3, "log", JSON.stringify({ message: "ended" }));
+
+    const runs = finishedProjectRuns(now);
+    assert.deepEqual(runs.map((r) => [r.runId, r.repository, r.report]), [["done", "/workspace/UsageFoundry", "the report"]]);
+  });
+
+  it("reads a pending row written before the project pass as holding no runs", () => {
+    dbMod
+      .db()
+      .prepare("INSERT INTO dreaming_pending (run_id, night, selected, created_at) VALUES (?, ?, ?, ?)")
+      .run("old-night", "2026-11-01", JSON.stringify([rollup("sig-b", 2)]), 1);
+    assert.deepEqual(ledger.pendingLandings()[0].projectRuns, []);
+    assert.equal(ledger.claimPendingLanding("old-night", 2), 1);
+  });
+});

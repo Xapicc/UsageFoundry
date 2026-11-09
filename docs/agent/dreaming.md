@@ -3,8 +3,8 @@
 > Each paragraph records a correctness or safety decision whose violation is
 > silent — nothing throws, nothing fails to typecheck, and the page looks right.
 > **Read before editing `src/lib/dreaming.ts`, `src/lib/dreamingLedger.ts`,
-> `src/lib/dreamingLanding.ts`, `src/lib/dreamingRun.ts`, `src/app/dreaming/`, or
-> `src/app/api/dreaming/`.**
+> `src/lib/dreamingLanding.ts`, `src/lib/dreamingRun.ts`, `src/lib/dreamingProjects.ts`,
+> `src/app/dreaming/`, or `src/app/api/dreaming/`.**
 > The reasoning behind the shape is `git show a74a1bb:"proposals/implemented - Dreaming/"`, whose figures every
 > constant here comes from.
 
@@ -41,6 +41,15 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - The writer is a run, never an assist.
 - `dreamingMaxCostUSD` has no way to express "no limit".
 - Everything the licence rests on lives in `buildDreamingPrompt`, which is why it is pure and tested.
+
+## [The project pass: a note per repository, from its runs' reports](dreaming/project-pass.md)
+
+- The project pass grows one vault note per repository from the reports of runs that finished there, and it rides the error half's night.
+- It deduplicates on the run, never on what a report says.
+- A repository's runs are shown newest first, twenty a night, from the last seven days, and the rest age out.
+- The note is found by its `repo:` field, which is the only link between a run and its project's note.
+- The prompt is the enforcement, as on the error half, and five of its sentences are asserted in `dreaming.test.ts`.
+- What this does not cover.
 
 ## [Landing: a night on a branch, and when its signatures are claimed](dreaming/landing.md)
 

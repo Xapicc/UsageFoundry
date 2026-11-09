@@ -87,6 +87,20 @@
 
 ## Not yet verified by hand
 
+- **The project pass (2026-11-09) has not run a real night, and no run has
+  been shown a project note.** Pinned only by `dreaming.test.ts` and
+  `dreamingLedger.test.ts` against seeded rows; no billed night has read real
+  reports, so it is unknown whether the writer finds or creates the note with
+  the exact `repo:` field, keeps it in topic sections, leaves out what the
+  repositories' own docs say, or fits twenty runs a repository in the night's
+  cost and cycle caps. Settle, after the first night on a build that carries
+  it, from a shell that can read `DATA_DIR`: `SELECT night, writer_run,
+  repository, count(*) FROM dreaming_project_runs GROUP BY night, repository`
+  in `usagefoundry.db` should show the night; `grep -rl "^repo:" "/workspace2/1
+  Projects"` should list a note per repository; and the next run started in
+  one of them should log "The opening prompt names <name>'s project note" and
+  carry `projectNote` on its first `iteration` event.
+
 - **No real Dreaming night has landed through the merge queue**: the code that
   queues a night's branch and claims after it (`dreamingLanding.ts`) has run only
   against fixtures. Unseen on the real vault at `/workspace2`: that the agent

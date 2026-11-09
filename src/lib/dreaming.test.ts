@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { dayKey, rollUp, selectWritable, signatureOf, type ErrorObservation } from "./dreaming";
+import { groupProjectRuns, type ProjectRun } from "./dreamingProjects";
 import {
   buildDreamingPrompt,
   parseNoteLines,
@@ -234,6 +235,102 @@ describe("buildDreamingPrompt", () => {
     // these are said outright.
     assert.match(prompt, /## Sources/);
     assert.match(prompt, /seeded_by/);
+  });
+});
+
+/**
+ * The project pass, the half of a night that grows each repository's note.
+ *
+ * Its prompt is its only enforcement, on the error half's grounds, and the
+ * grouping decides which note a run's report reaches: a run filed under the
+ * wrong name grows a note no run in its repository is ever shown, a run read
+ * twice is the same finding appended twice, and a run in the vault's own
+ * repository would make the vault a project about itself. None of it throws.
+ */
+describe("the project pass", () => {
+  const run = (runId: string, repository: string, finishedAt: number, extra: Partial<ProjectRun> = {}): ProjectRun => ({
+    runId,
+    repository,
+    status: "completed",
+    stopReason: null,
+    needsReviewReason: null,
+    landed: false,
+    finishedAt,
+    task: "Fix the flaky test",
+    report: "The flake was a shared tmpdir; fixed by keying it on the run.",
+    ...extra,
+  });
+
+  it("groups by folder name, newest first, without runs already read or the vault's own", () => {
+    const batches = groupProjectRuns(
+      [
+        run("old-uf", "/workspace/UsageFoundry", 1),
+        run("new-uf", "/workspace/UsageFoundry/", 3),
+        run("host-uf", "/Users/x/GIT/UsageFoundry", 2),
+        run("read", "/workspace/UsageFoundry", 4),
+        run("vault", "/workspace2", 5),
+        run("dock", "/workspace/Dockrac", 1),
+      ],
+      { learned: new Set(["read"]), vaultRoot: "/workspace2/" },
+    );
+    assert.deepEqual(
+      batches.map((b) => [b.name, b.runs.map((r) => r.runId)]),
+      [
+        ["Dockrac", ["dock"]],
+        ["UsageFoundry", ["new-uf", "host-uf", "old-uf"]],
+      ],
+    );
+    // A vault kept in a subfolder of a repository makes that repository the vault's.
+    assert.deepEqual(groupProjectRuns([run("in", "/workspace/Docs", 1)], { learned: new Set(), vaultRoot: "/workspace/Docs/vault" }), []);
+  });
+
+  it("caps each repository at its newest runs and leaves the rest unread", () => {
+    const runs = [1, 2, 3, 4].map((t) => run(`r${t}`, "/workspace/UsageFoundry", t));
+    const [batch] = groupProjectRuns(runs, { learned: new Set(), vaultRoot: null, perRepository: 2 });
+    assert.deepEqual(batch.runs.map((r) => r.runId), ["r4", "r3"]);
+  });
+
+  const batches = groupProjectRuns(
+    [run("abcdef0123", "/workspace/UsageFoundry", Date.parse("2026-11-09T10:00:00Z"), { stopReason: "budget", landed: true })],
+    { learned: new Set(), vaultRoot: null },
+  );
+  const projectOnly = buildDreamingPrompt([], "2026-11-10", batches);
+
+  it("keeps the opening for a night with only projects, and leaves the failure items out", () => {
+    assert.match(projectOnly, /^You are writing into this knowledge vault/);
+    assert.match(projectOnly, /before you write anything/i);
+    assert.match(projectOnly, /seeded_by/, "the conventions the first night got wrong hold for project notes too");
+    assert.doesNotMatch(projectOnly, /NOTE <item number>/);
+    assert.doesNotMatch(projectOnly, /failures observed/);
+    // And a night with only failures reads no project instructions.
+    const rows = rollUp([ob("bwrap denied", "2026-08-10"), ob("bwrap denied", "2026-08-12")]);
+    assert.doesNotMatch(buildDreamingPrompt(rows, "2026-08-12"), /## Projects/);
+  });
+
+  it("says the repo field must be exactly the name, because it is the only way a run finds the note", () => {
+    assert.match(projectOnly, /`repo: <name>`/);
+    assert.match(projectOnly, /must be exactly the name/);
+    assert.match(projectOnly, /### UsageFoundry \(1 run\)/);
+  });
+
+  it("grows a project note by appending in topic sections and never licenses rewriting it", () => {
+    assert.match(projectOnly, /§8/);
+    assert.match(projectOnly, /Superseded/);
+    assert.match(projectOnly, /second-level headings/);
+    assert.doesNotMatch(projectOnly, /in\s+place/i);
+  });
+
+  it("treats a report as what a run said, and keeps out what the repository's own docs say", () => {
+    assert.match(projectOnly, /\*\*said\*\*/);
+    assert.match(projectOnly, /Attribute/);
+    assert.match(projectOnly, /own `CLAUDE\.md` or docs already say/);
+  });
+
+  it("shows each run's task, ending and report, and asks for the notes back", () => {
+    assert.match(projectOnly, /#### Run abcdef01: completed, budget, landed, finished 2026-11-09/);
+    assert.match(projectOnly, /shared tmpdir/);
+    assert.match(projectOnly, /PROJECT <name> created </);
+    assert.match(projectOnly, /PROJECT <name> edited </);
   });
 });
 

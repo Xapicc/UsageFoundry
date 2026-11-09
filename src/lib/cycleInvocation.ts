@@ -477,6 +477,12 @@ export function nextPrompt(o: {
    * note to name, or null. Session-less only, for `priorReads`' reason.
    */
   vaultPointer: string | null;
+  /**
+   * `projectNoteNotice`'s block, for a run whose repository has a project note
+   * in the vault, in either arm of the pointer's holdout, or null.
+   * Session-less only, for `priorReads`' reason.
+   */
+  projectNote: string | null;
   continuation: string;
   donePushback: string;
   /**
@@ -533,6 +539,10 @@ export function nextPrompt(o: {
       // from where you stopped" before it has been told the work is not its own.
       o.continuedFrom ? continuedWorkNotice(o.continuedFrom, o.continuedWork) : null,
       o.priorCycles > 0 ? priorWorkNotice(o.priorCycles, o.worktreeBranch) : null,
+      // Ahead of both pointer blocks, because it is about the repository rather
+      // than the task, and because putting it anywhere nearer the task would
+      // move the slot each experiment's treatment was measured in.
+      o.projectNote,
       // Ahead of the prior-read pointer rather than after it, although it is the
       // block more about the task: that one is an experiment in flight whose
       // treatment is "directly ahead of the task", and moving it would change

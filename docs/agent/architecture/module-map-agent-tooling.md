@@ -120,7 +120,9 @@ vaultPointer.ts the vault's notes named in a run's opening prompt rather than le
                 for the skill to be asked about, because the skill was asked in
                 6 of 592 runs. The vault's own search proposes and a Haiku call
                 picks at most three or none; both children run as the agent uid,
-                since the search is a script runs can edit. Off wherever the
+                since the search is a script runs can edit. Also finds the
+                repository's own project note by its repo: field and names it
+                to every run there, judged by nothing. Off wherever the
                 vault skill is off. The rules are in
                 docs/agent/run-lifecycle/vault-pointer.md
 readGuard.ts    the second *generated* directory on that same --plugin-dir list

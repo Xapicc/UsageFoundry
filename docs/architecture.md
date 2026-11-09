@@ -160,6 +160,9 @@ src/lib/
                    schedules.ts, and it never catches up after a boot
   dreamingLanding.ts  carries such a night's branch from the run ending to the
                    merge queue, and claims its signatures only once it landed
+  dreamingProjects.ts  the night's project pass: unread finished runs grouped
+                   by repository with their last report, and the prompt
+                   section that grows each repository's project note
   knowledgeGraph.ts  what the graph view shows before anything draws it —
                    the search query, the colour groups, the filters, the
                    local-graph walk, and the settings the browser stores

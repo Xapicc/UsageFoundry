@@ -2813,6 +2813,27 @@ function migrate(db: Database.Database) {
     );
   `);
 
+  // The runs a night's project pass showed its writer, so that no run's report
+  // is read by two nights. Claimed on `dreaming_notes`' rule: when the night's
+  // branch lands, or at the start for a night that works in the vault itself,
+  // whether or not the writer found anything worth a line. `repository` is the
+  // path the run worked in, kept so a person can see which note a night grew.
+  // Never pruned: one short row per run, and a run older than the pass's look-
+  // back is never asked about again.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS dreaming_project_runs (
+      run_id      TEXT PRIMARY KEY,
+      night       TEXT NOT NULL,
+      writer_run  TEXT,
+      repository  TEXT NOT NULL,
+      claimed_at  INTEGER NOT NULL
+    );
+  `);
+  // A night on a branch holds its project runs here until the land, beside its
+  // signatures. JSON array of `{ runId, repository }`; null on rows written
+  // before the project pass, which held signatures only.
+  addColumn(db, "dreaming_pending", "project_runs", "TEXT");
+
   // Dreaming's cursor was a `YYYY-MM-DD` day key and is now an instant under a
   // different key, because a day key closed the whole day a boot landed in and
   // so stopped the nightly pass firing at all on any day the server restarted.

@@ -65,7 +65,7 @@ export interface PromptBlocks {
   priorReadBlock: string | null;
   /** `vaultPointerNotice`'s block, or null. */
   vaultBlock: string | null;
-  /** The prompt with both blocks taken out: the brief, and the app's own notices. */
+  /** The prompt with both blocks and the project note taken out: the brief, and the app's own notices. */
   rest: string;
 }
 
@@ -80,6 +80,12 @@ const PRIOR_READ_BLOCK =
 // with an indented line is not read as part of the block it follows.
 const VAULT_BLOCK =
   /^(?:One note|\d+ notes) in the operator's knowledge vault at [^\n]*(?:\n\n {4}[^\n]* \(confidence: [^\n]*\)(?:\n {6}[^\n]*)*)*/m;
+// The repository's project note, which every run is shown in both arms. Taken
+// out with the pointer blocks rather than left in the brief, because its
+// abstract is run-written text that names repository files, and a path in the
+// brief is set aside from the prior-read pointer's scoring.
+const PROJECT_BLOCK =
+  /^The operator's knowledge vault has a project note for this repository [^\n]*\n\n {4}[^\n]+(?:\n {6}[^\n]*)*\n\nIt records what earlier work here found[^\n]*/m;
 
 /**
  * Separates the two pointer blocks from the rest of a first prompt.
@@ -94,6 +100,7 @@ export function splitPromptBlocks(prompt: string): PromptBlocks {
   let rest = priorReadBlock === null ? prompt : prompt.replace(priorReadBlock, "");
   const vaultBlock = VAULT_BLOCK.exec(rest)?.[0] ?? null;
   if (vaultBlock !== null) rest = rest.replace(vaultBlock, "");
+  rest = rest.replace(PROJECT_BLOCK, "");
   return { priorReadBlock, vaultBlock, rest };
 }
 
