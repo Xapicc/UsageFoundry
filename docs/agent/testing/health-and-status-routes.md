@@ -2,7 +2,7 @@
 
 [← testing index](../testing.md)
 
-Read before adding or editing tests of the health and status routes, the read-only banner the health route drives, and `backupStore`'s reading on the status payload. Split out of [auth-config-and-status-routes.md](auth-config-and-status-routes.md) when that file reached 20 KB; the credential checks on both routes are there and in [sign-in-limits.md](sign-in-limits.md).
+Read before adding or editing tests of the health and status routes, the read-only banner the health route drives, `backupStore`'s reading on the status payload, and the storage card's reading of a checkout store. Split out of [auth-config-and-status-routes.md](auth-config-and-status-routes.md) when that file reached 20 KB; the credential checks on both routes are there and in [sign-in-limits.md](sign-in-limits.md).
 
 `src/app/api/health/route.test.ts` opens the database and drives that route in both directions against a throwaway database: the unhealthy one is the case worth having, because a probe that always answers 200 is indistinguishable from a working one right up to the day the database goes read-only — which is exactly when Docker is reporting the container as fine.
 
@@ -13,6 +13,8 @@ It also asserts what the payload does *not* carry, because `middleware.ts`'s exe
 It names `WORKSPACE_ROOTS` as well as the other three, because the report walks the checkout store for a byte count and any container this ships in has that variable set.
 
 `backupStore` is tested for a three-state reading rendered as two. An unreadable directory reported as a count of zero tells an operator "no backups have been taken" when the truth is "this process could not look" — a missing bind mount, or a directory Docker created as root under a server running as somebody else — and those need opposite actions while rendering identically. The second case is what counts as a snapshot: `--dest` takes any path ending in `.db`, so matching only the script's own generated name reports zero for an operator who names their own, and the cron in `docs/backup-and-restore.md` writes its log in the same directory, which is not one.
+
+The Settings card's checkout stores are tested on the same ground, in `retentionSweep.test.ts` beside it, for a store a run start can refuse: `storageReport` must read no store yet as a true zero and a store that is a symbolic link, or one this process cannot read (mode 000, restored in a `finally`, skipped as uid 0 where it does not bind), as `measured: false` with its reason and no figures. Read as zero, an unreadable store told the operator it was empty and fine while every isolated run on the mount failed at start on it. Both cases failed against `dce20c55`'s source — the first on the reading having no `measured` at all, the second on the store reading `count: 0, bytes: 0` — and passed after (2026-11-09).
 
 `src/app/api/status/route.test.ts` gained two more. `restartClosedOutstanding` is driven 2 → 1 → 0 across a pick-up and a set-aside, because the field exists precisely to de-latch and the one it replaces on the runbook never did — a monitor that goes red once and stays red is the fastest way to teach an operator to ignore the condition whose whole content is *somebody must act*. And the backup reading is asserted to carry **no path**, on the same ground as the prompt and the tokens beside it: this payload is retained and forwarded by whatever scrapes it.
 

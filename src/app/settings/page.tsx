@@ -1078,14 +1078,27 @@ function StorageFigures({
         <ListRow
           key={store.path}
           label={`Checkouts — ${store.label}`}
-          description={`${store.path} — ${store.count} checkout${store.count === 1 ? "" : "s"}`}
+          description={
+            store.measured
+              ? `${store.path} — ${store.count} checkout${store.count === 1 ? "" : "s"}`
+              : `${store.path} — ${store.reason}`
+          }
         >
           <span className="tabular-nums text-sm">
-            {/* "at least", because the walk is bounded: a store of installed
-                dependency trees is millions of files, and a figure that stopped
-                counting has to say so rather than read as the total. */}
-            {store.partial ? "≥ " : ""}
-            {fmtBytes(store.bytes)}
+            {store.measured ? (
+              <>
+                {/* "at least", because the walk is bounded: a store of
+                    installed dependency trees is millions of files, and a
+                    figure that stopped counting has to say so rather than read
+                    as the total. */}
+                {store.partial ? "≥ " : ""}
+                {fmtBytes(store.bytes)}
+              </>
+            ) : (
+              // The backups row's rule: a store nobody looked inside is not an
+              // empty one, and every run start on this mount refuses it.
+              <Badge tone="warn">not measured</Badge>
+            )}
           </span>
         </ListRow>
       ))}

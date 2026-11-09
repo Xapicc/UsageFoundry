@@ -1839,8 +1839,26 @@ function resolveInMount(
   let real: string;
   try {
     real = fs.realpathSync(candidate);
-  } catch {
-    return { error: `No such folder in the "${mount.label}" mount: ${input}` };
+  } catch (error) {
+    // Only these two mean nothing is there. A directory on the path that this
+    // server may not search is a folder that may well exist, and "No such
+    // folder" sent the operator looking for one that was where they left it.
+    // The sentences name the input and the errno and never the path the error
+    // carries, which past a link inside the mount is somewhere outside it.
+    const code = error instanceof Error && "code" in error ? String(error.code) : "no errno";
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return { error: `No such folder in the "${mount.label}" mount: ${input}` };
+    }
+    if (code === "EACCES") {
+      return {
+        error:
+          `Folder in the "${mount.label}" mount cannot be read by this server: ${input} ` +
+          "(permission denied on a directory along its path)",
+      };
+    }
+    return {
+      error: `Folder in the "${mount.label}" mount could not be resolved: ${input} (${code})`,
+    };
   }
 
   // Re-check after resolving symlinks: a symlink inside the root can still

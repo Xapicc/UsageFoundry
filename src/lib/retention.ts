@@ -862,6 +862,24 @@ export async function sweepTranscripts(now = Date.now()): Promise<{
 /* What each store currently holds                                     */
 /* ------------------------------------------------------------------ */
 
+/** What one checkout store holds, or why there is no figure for it. */
+type CheckoutStoreFigures =
+  | {
+      measured: true;
+      /** Top-level directories in the store. */
+      count: number;
+      bytes: number;
+      /** The walk hit its budget, so `bytes` is a floor rather than a total. */
+      partial: boolean;
+    }
+  | {
+      // No figures at all rather than zeroes, so that nothing can print an
+      // empty store for one this process did not look inside.
+      measured: false;
+      /** Why not, as the clause the card prints after the store's path. */
+      reason: string;
+    };
+
 export interface StorageReport {
   database: {
     path: string;
@@ -873,16 +891,7 @@ export interface StorageReport {
     telemetryRows: number;
   };
   /** One entry per mount's `.uf-worktrees`, deduplicated by real path. */
-  checkouts: Array<{
-    mountId: string;
-    label: string;
-    path: string;
-    /** Top-level directories in the store. */
-    count: number;
-    bytes: number;
-    /** The walk hit its budget, so `bytes` is a floor rather than a total. */
-    partial: boolean;
-  }>;
+  checkouts: Array<{ mountId: string; label: string; path: string } & CheckoutStoreFigures>;
   transcripts: {
     path: string;
     files: number;
@@ -1026,35 +1035,85 @@ export async function treeSize(
   return { bytes, partial };
 }
 
+function errnoOf(error: unknown): string {
+  return error instanceof Error && "code" in error && typeof error.code === "string"
+    ? error.code
+    : String(error);
+}
+
+function unreadableStore(error: unknown): string {
+  return `this server cannot read the directory (${errnoOf(error)})`;
+}
+
+/**
+ * Whether a mount's checkout store may be measured, and what it reads as when
+ * it may not.
+ *
+ * Three answers, because the two that look alike need opposite actions. No
+ * store yet is true and empty — the mount has had no isolated run, and the
+ * first one makes it — so it reads as zero. A store this process cannot read,
+ * or one that is a link, not a directory, or outside its mount, is one
+ * `prepareWorktreeStore` refuses every run on, and read as zero it told the
+ * operator the store was empty and fine while every isolated run on the mount
+ * failed at start. Those are not measured, and say why. A link is in that half
+ * although nothing this app would reclaim is behind it, because a gauge's zero
+ * is a claim about the disk and nobody looked at the far end, which is the
+ * point of not walking it. Readable is asked as `prepareWorktreeStore` asks it,
+ * so the reading is unknown exactly where a start would refuse.
+ */
+export async function checkoutStoreState(
+  store: string,
+): Promise<{ state: "absent" } | { state: "store" } | { state: "unmeasured"; reason: string }> {
+  let stat: fs.Stats;
+  try {
+    stat = await fsp.lstat(store);
+  } catch (error) {
+    if (errnoOf(error) === "ENOENT") return { state: "absent" };
+    return { state: "unmeasured", reason: unreadableStore(error) };
+  }
+  if (!isStoreDirectory(store)) {
+    const reason = stat.isSymbolicLink()
+      ? "a symbolic link, so no run can make a checkout in it"
+      : stat.isDirectory()
+        ? "a directory resolving outside its mount, so no run can make a checkout in it"
+        : "not a directory, so no run can make a checkout in it";
+    return { state: "unmeasured", reason };
+  }
+  try {
+    await fsp.access(store, fs.constants.R_OK | fs.constants.X_OK);
+  } catch (error) {
+    return { state: "unmeasured", reason: unreadableStore(error) };
+  }
+  return { state: "store" };
+}
+
 /** What each mount's checkout store holds. */
 async function checkoutSizes(): Promise<StorageReport["checkouts"]> {
   const out: StorageReport["checkouts"] = [];
   for (const store of worktreeStores()) {
-    // A store that is a link, or resolves out of its mount, holds nothing this
-    // app put there or would reclaim, and the walk below would size wherever it
-    // points, up to its whole budget. Read as no store, which is what every
-    // reader of a slot under it now reads it as.
-    if (!isStoreDirectory(store.path)) {
-      out.push({ ...store, count: 0, bytes: 0, partial: false });
-      continue;
-    }
-    let count = 0;
-    try {
-      count = (await fsp.readdir(store.path, { withFileTypes: true })).filter(
-        (e) => e.isDirectory(),
-      ).length;
-    } catch {
-      // No store yet is a real answer — this mount has had no isolated run —
-      // and it reads as zero rather than as a missing figure for that reason.
-      out.push({ ...store, count: 0, bytes: 0, partial: false });
-      continue;
-    }
-    const { bytes, partial } = await treeSize(store.path, {
-      left: MAX_WALK_ENTRIES,
-    });
-    out.push({ ...store, count, bytes, partial });
+    out.push({ ...store, ...(await checkoutStoreSize(store.path)) });
   }
   return out;
+}
+
+async function checkoutStoreSize(store: string): Promise<CheckoutStoreFigures> {
+  const empty = { measured: true, count: 0, bytes: 0, partial: false } as const;
+  const state = await checkoutStoreState(store);
+  if (state.state === "absent") return empty;
+  if (state.state === "unmeasured") return { measured: false, reason: state.reason };
+  let count: number;
+  try {
+    count = (await fsp.readdir(store, { withFileTypes: true })).filter((e) =>
+      e.isDirectory(),
+    ).length;
+  } catch (error) {
+    // `access` can say yes on a filesystem that then refuses the listing. A
+    // store removed since the `lstat` is no store, and zero is true of it.
+    if (errnoOf(error) === "ENOENT") return empty;
+    return { measured: false, reason: unreadableStore(error) };
+  }
+  const { bytes, partial } = await treeSize(store, { left: MAX_WALK_ENTRIES });
+  return { measured: true, count, bytes, partial };
 }
 
 /**
@@ -1087,13 +1146,16 @@ interface MeasuredStores {
  * `globalThis`-pinned for the sweeper's timer's reason: module state that is not
  * pinned silently resets on every request in dev, which is where a walk that
  * has just been made shareable would go back to being run once per reader.
+ * `V2` since a checkout reading became measured-or-not: a pre-upgrade value
+ * carries neither field, and the card would print it as unmeasured for no
+ * reason until the TTL ran out.
  */
 const storeSizes = ((globalThis as unknown as {
-  __ufStorageSizes?: {
+  __ufStorageSizesV2?: {
     value: MeasuredStores | null;
     inFlight: Promise<MeasuredStores> | null;
   };
-}).__ufStorageSizes ??= { value: null, inFlight: null });
+}).__ufStorageSizesV2 ??= { value: null, inFlight: null });
 
 async function measureStores(now: number): Promise<MeasuredStores> {
   // Sequential rather than concurrent: both walks are bounded at

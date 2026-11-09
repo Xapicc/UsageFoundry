@@ -91,7 +91,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 | `holdoutInference.test.ts` |  |
 | `holdoutReadback.test.ts` |  |
 | `retention.test.ts` | [harnesses] |
-| `retentionSweep.test.ts` |  |
+| `retentionSweep.test.ts` | [status] |
 | `schemaMigration.test.ts` |  |
 
 ## [Budgets and spend guards](testing/budgets-and-spend.md)

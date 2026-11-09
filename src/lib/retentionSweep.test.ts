@@ -709,3 +709,81 @@ describe("backupStore", () => {
     assert.equal(store.partial, false);
   });
 });
+
+/**
+ * The checkout stores on the same card: `backupStore`'s reading, over the one
+ * store a run start can refuse. Read as empty, a store this process could not
+ * look inside told the operator there was nothing there and nothing wrong,
+ * while every isolated run on the mount failed at start on it.
+ */
+describe("storageReport's checkout stores", () => {
+  const asRoot = process.getuid?.() === 0;
+  // Each reading steps past the card's five-minute cache, or it is served the
+  // one before it.
+  let clock = Date.now() + 60 * 60_000;
+  const reading = async () => {
+    clock += 10 * 60_000;
+    const { checkouts } = await retention.storageReport(clock);
+    assert.equal(checkouts.length, 1, "one mount, so one store");
+    return checkouts[0];
+  };
+  const store = () => path.join(root, MOUNT_DIR, ".uf-worktrees");
+
+  /** Runs `body` with the mount's store set aside, and puts it back. */
+  async function withoutStore(name: string, body: () => Promise<void>): Promise<void> {
+    const aside = `${store()}.aside-${name}`;
+    const had = fs.existsSync(store());
+    if (had) fs.renameSync(store(), aside);
+    try {
+      await body();
+    } finally {
+      fs.rmSync(store(), { recursive: true, force: true });
+      if (had) fs.renameSync(aside, store());
+    }
+  }
+
+  it("reads no store as empty, and a linked one as not measured", async () => {
+    await withoutStore("link", async () => {
+      const absent = await reading();
+      assert.equal(absent.measured, true, "no store yet is a true zero, not an unknown");
+      if (!absent.measured) return;
+      assert.equal(absent.count, 0);
+      assert.equal(absent.bytes, 0);
+
+      const outside = path.join(root, "store-elsewhere");
+      fs.mkdirSync(path.join(outside, "repo-1"), { recursive: true });
+      fs.writeFileSync(path.join(outside, "repo-1", "big"), "x".repeat(50_000));
+      fs.symlinkSync(outside, store());
+      const linked = await reading();
+      assert.equal(linked.measured, false, `a linked store read as ${JSON.stringify(linked)}`);
+      if (linked.measured) return;
+      assert.match(linked.reason, /symbolic link/);
+    });
+  });
+
+  it(
+    "reads a store it cannot read as not measured, not as empty",
+    { skip: asRoot ? "root ignores directory permissions, so mode 000 does not bind" : false },
+    async () => {
+      await withoutStore("unreadable", async () => {
+        fs.mkdirSync(path.join(store(), "repo-1"), { recursive: true });
+        fs.writeFileSync(path.join(store(), "repo-1", "a.bin"), "x".repeat(4096));
+        try {
+          fs.chmodSync(store(), 0);
+          const shut = await reading();
+          assert.equal(shut.measured, false, `an unreadable store read as ${JSON.stringify(shut)}`);
+          if (shut.measured) return;
+          assert.match(shut.reason, /cannot read the directory \(EACCES\)/);
+        } finally {
+          fs.chmodSync(store(), 0o755);
+        }
+        // The same store, readable, is measured: the case above is the mode.
+        const open = await reading();
+        assert.equal(open.measured, true);
+        if (!open.measured) return;
+        assert.equal(open.count, 1);
+        assert.ok(open.bytes >= 4096, `read ${open.bytes} bytes`);
+      });
+    },
+  );
+});

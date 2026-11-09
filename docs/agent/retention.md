@@ -25,10 +25,11 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - Every tick re-asks who owns the data directory, and this is the only sweep in the app for which that is a deletion question.
 - The taskboard rides no sweep at all, and the refusal is the decision rather than an omission.
 
-## [No VACUUM, and the storage card's cache](retention/vacuum-and-storage-card.md)
+## [No VACUUM, the storage card's cache, and a store it could not measure](retention/vacuum-and-storage-card.md)
 
 - What the sweep deliberately does **not** do is `VACUUM`.
 - The card's two store sizes are measured rather than counted, so they are cached — and which half of this module the cache sits on is a structural decision rather than a tuning one.
+- A checkout store this process did not look inside is not measured, and never reads as empty.
 
 ## [The transcript sweep and the checkout sweep](retention/transcript-and-checkout-sweeps.md)
 

@@ -4409,16 +4409,28 @@ export interface StorageReportDTO {
     runEvents: number;
     telemetryRows: number;
   };
-  /** One entry per mount's `.uf-worktrees`. */
-  checkouts: Array<{
-    mountId: string;
-    label: string;
-    path: string;
-    count: number;
-    bytes: number;
-    /** The walk hit its budget: `bytes` is a floor, never a total. */
-    partial: boolean;
-  }>;
+  /**
+   * One entry per mount's `.uf-worktrees`. `measured: false` is a store this
+   * process could not read, or would not because it is a link, not a directory
+   * or outside its mount — every one a store a run start refuses — and it
+   * carries no figures, because zero would say empty.
+   */
+  checkouts: Array<
+    { mountId: string; label: string; path: string } & (
+      | {
+          measured: true;
+          count: number;
+          bytes: number;
+          /** The walk hit its budget: `bytes` is a floor, never a total. */
+          partial: boolean;
+        }
+      | {
+          measured: false;
+          /** Why, as a clause that reads after the store's path. */
+          reason: string;
+        }
+    )
+  >;
   transcripts: {
     path: string;
     files: number;

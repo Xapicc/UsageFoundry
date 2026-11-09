@@ -53,7 +53,7 @@ assert.equal(
   "config was already loaded by another test file in this process — refusing to run against the real database",
 );
 
-const { createRun, getRun, promoteQueued, worktreeSlug } =
+const { createRun, getRun, promoteQueued, resolveWorkspaceFolder, worktreeSlug } =
   require("./orchestrator") as typeof import("./orchestrator");
 const { saveSettings } = require("./settings") as typeof import("./settings");
 const { db } = require("./db") as typeof import("./db");
@@ -279,6 +279,41 @@ describe("a checkout store the server cannot read", () => {
         fs.chmodSync(store, 0o755);
         fs.rmSync(store, { recursive: true, force: true });
         fs.renameSync(aside, store);
+      }
+    },
+  );
+
+  it(
+    "makes a folder under it read as one that cannot be read, not as no such folder",
+    { skip: asRoot ? "root ignores directory permissions, so mode 000 does not bind" : false },
+    () => {
+      // This is the sentence the pre-cycle containment check stops a run with,
+      // so a store that lost its permissions mid-run told the operator the
+      // checkout was gone while it sat there whole.
+      const slot = path.join(store, "unreadable-probe-1");
+      fs.mkdirSync(slot);
+      try {
+        fs.chmodSync(store, 0);
+        for (const mountId of ["main", undefined]) {
+          assert.throws(
+            () => resolveWorkspaceFolder(slot, mountId),
+            (error: Error) => {
+              assert.doesNotMatch(error.message, /No such folder/);
+              assert.match(error.message, /cannot be read by this server/);
+              assert.ok(error.message.includes(slot), error.message);
+              return true;
+            },
+          );
+        }
+        fs.chmodSync(store, 0o755);
+        // And the other side of the line: a folder that is not there still says so.
+        assert.throws(
+          () => resolveWorkspaceFolder(path.join(store, "never-made-1"), "main"),
+          /No such folder in the "Main" mount/,
+        );
+      } finally {
+        fs.chmodSync(store, 0o755);
+        fs.rmSync(slot, { recursive: true, force: true });
       }
     },
   );
