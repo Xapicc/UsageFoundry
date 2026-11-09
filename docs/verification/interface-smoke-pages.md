@@ -178,6 +178,29 @@ other page, the panels and the API payloads are in
   assertion, so the script still asserts about load and never about content; the
   text above was read by the cut-down copy, which is not committed.
 
+- **The dashboard's manual-reset note prints "usage before 11:31 AM", and the
+  pinned-reset visit asserts it by pattern, 2026-11-09.** `src/app/page.tsx`
+  printed the pin with `toLocaleString()` ("11/9/2026, 10:21:12 AM", month first,
+  with seconds, in whatever order the reader's locale gives) where the rest of
+  the card prints `fmtInstant`. It now calls `fmtInstant(startsAt, now)`: a bare
+  time when the pin is today, a date and time when it is not, never seconds.
+  Against `.next/standalone/server.js` (Next 15.5.24, headless Chromium),
+  `/ [typed ceilings + pinned reset + not projected]` printed "Window start set
+  by a manual reset: usage before 11:31 AM is excluded here and from the budget
+  guard." in all four skin and width combinations (the minute differs by run: the
+  fixture pins 150 minutes before the server's clock), the box 324px wide and 35px
+  tall at 390 — two lines where board task 3c8cbfe4 measured three (52px) before —
+  and 458 by 35 at 1280. `expectText` on that fixture gained a RegExp for the
+  line, because the instant is the server's clock and the harness's `expectText`
+  was strings only; `printed.includes` is now `text.test(printed)` for a
+  RegExp. The pattern was run against the old text, with and without seconds, and
+  matched neither; the full pass is 132/132 clean. **Caveat:** the pattern
+  assumes the harness browser's en-US 12-hour clock, which is Playwright's
+  default and what every other time on the page already assumes, and it accepts
+  a bare time or "Nov 8, 11:58 PM", but the date branch was not drawn on a page
+  (it needs a run in the first 150 minutes of a day); `windowOutlook.test.ts`
+  pins it, this visit does not. I did not check how Settings prints the same pin.
+
 ## Not yet verified by hand
 
 - **The install card in the warn fill, a window meter past 100% and the `ok`
