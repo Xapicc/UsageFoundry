@@ -2,7 +2,7 @@
 
 [← testing index](testing.md)
 
-This page is the second half of the index at [testing.md](testing.md), which holds the bar every test is held to, the check that the index is complete and the first sections. It is built the same way: one section per topic file under `testing/`, each with a table of the test files whose grounds that file holds. A test file's row is on the page that holds its section, and its "Also in" cell names the other topic files that hold grounds for it, as there.
+This page is the second half of the index at [testing.md](testing.md), which holds the bar every test is held to, the check that the index is complete and the first sections. It is built the same way: one section per topic file under `testing/`, each with a table of the test files whose grounds that file holds. A test file's row is on the page that holds its section, and its "Also in" cell names the other topic files that hold grounds for it, as there. The rule for the cell is *grounds, by name*: a file is cited when a paragraph in it states what the test earned against the bar **and** spells the test's own name, because the name is how a reader and the completeness check at the foot of [testing.md](testing.md) find that paragraph. A file that only lists the test among others (`test-harnesses.md`'s database-opening list), says whose harness another test is driven on, or discusses the functions the test exercises without naming the test is not cited. `src/lib/docClaims.test.ts` fails a cell that cites a file which does not name the test, matching the name at both ends so that `agents.test.ts` is not found inside `liveSubagents.test.ts`. The converse is not checked and not promised: a file that holds grounds may be missing from a cell. Mentions are left out on purpose, not for want of a check — a cell complete by mention would carry twenty labels on `orchestrator.test.ts` and send a reader to files that only list it.
 
 ## [Stream parsers, assist output and the outbound webhook](testing/stream-parsers-and-webhook.md)
 
@@ -11,7 +11,7 @@ This page is the second half of the index at [testing.md](testing.md), which hol
 | `codexRollout.test.ts` |  |
 | `mcpStatus.test.ts` |  |
 | `notify.test.ts` |  |
-| `review.test.ts` | [pricing], [landing], [stacks], [argv], [sandbox] |
+| `review.test.ts` | [pricing], [argv], [sandbox] |
 | `toolComposition.test.ts` |  |
 
 Units that are about no test file in the tree:
