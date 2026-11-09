@@ -134,6 +134,7 @@ The paragraphs themselves live in `docs/agent/taskboard/`, one topic file per he
 - A run's checks run one at a time, and a claim on a second task waits its turn rather than closing unchecked.
 - The judge is never told that a run claims to be finished, and the prompt is a measuring instrument rather than a setting.
 - What the judge is shown is the branch, and uncommitted work is named as not delivered.
+- The validator is started where a reviewer is, and never in a slot that has stopped being the run's.
 - An unfinished verdict buys work cycles, and it may extend exactly one guard.
 
 ## [The validator's budget, its verdict row and what kind of verifier it is](taskboard/completion-validation-verifier.md)

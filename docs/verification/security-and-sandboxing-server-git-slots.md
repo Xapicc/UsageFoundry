@@ -76,6 +76,34 @@ Split out of [security-and-sandboxing-server-git-directories.md](security-and-sa
   holding a checkout of the branch at `<slug>-1`, `commitPending` on the
   changed build still committed there (measured, board task `f21be77c`).
 
+- **Every reader of a finished run's slot ran git outside the mount through
+  a linked store, and none does with the change, 2026-11-09.** Board task
+  `f21be77c`, branch off `533e498a`, git 2.39.5. Driven through the
+  compiled exports with `spawn`/`spawnSync` wrapped, over completed
+  isolated runs recorded at `<mount>/.uf-worktrees/<slug>-1`, each a real
+  checkout of the run's branch with one commit and an uncommitted
+  `README.md`, after `.uf-worktrees` was renamed out of the mount and a
+  link to it left in its place. At `533e498a`: `commitPending` ran
+  `status`, `add -A` and `commit` at the far end and moved the branch;
+  `resolveCheckout` ran `rev-parse`, `MERGE_HEAD` and `status` there and
+  refused on its uncommitted change; `abortInterruptedResolutions` ran
+  `rev-parse` and `MERGE_HEAD` through it; `landState` read its ` M
+  README.md`; `runDiff` and `startReview` ran `status` there and the
+  review's `rev-parse` for its cwd; `sweepCheckouts` probed and ran
+  `status` in all six, and kept them only because they were dirty. With
+  `isSlotDirectory` also refusing a store that is a link or resolves
+  outside the mount the path names, none of the seven ran a git child at
+  the far end or through the link: Commit was refused with "The checkout
+  this run worked in is gone", the branch unmoved; `resolveCheckout` was
+  refused by `prepareWorktreeStore`'s "it is a symlink"; `uncommitted` came
+  back empty and the review started. `resolveCheckout.test.ts`' case "a
+  run's own slot under a store replaced by a link out of the mount" failed
+  against `533e498a`'s source with that `add -A` and `commit` in the far
+  checkout, and passes; `npm test` passed whole on the branch. Caveat: the probe for the six other readers is not
+  committed, the link was planted from the test, and a store swapped
+  between this check and git's own resolution of the path still gets
+  through, as the leaf does.
+
 ## Not yet verified by hand
 
 - **Where a link planted between a slot's `lstat` and git's own `mkdir`
@@ -92,11 +120,3 @@ Split out of [security-and-sandboxing-server-git-directories.md](security-and-sa
   replaces the slot with a link to another checkout of the branch when the
   first `rev-parse --abbrev-ref HEAD` in it is spawned, then read where
   `commitPending`'s `add -A` ran.
-
-- **Whether the other readers follow a linked store as Commit does.** Board
-  task `f21be77c`. Inferred from `lstat` following every component but the
-  last: `resolveCheckout`, the boot cleanup, `reviewCwd`, `uncommittedIn`
-  and the sweep would all act at the far end. Settle with a scratch mount
-  whose `.uf-worktrees` is renamed out of it and replaced by a link, a
-  completed isolated run recorded at `<slug>-1` there, and `spawn` wrapped
-  to record each git child's cwd while each reader is called.

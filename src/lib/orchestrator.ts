@@ -4642,7 +4642,20 @@ function allocateSlotPath(repoRoot: string): SlotAllocation {
     // write the store can plant one, so it is skipped and counted, never
     // probed. Not memoised: an `lstat` costs no subprocess, and a link removed
     // by hand is then a free slot at once.
-    const leaf = fs.lstatSync(candidate, { throwIfNoEntry: false });
+    //
+    // `throwIfNoEntry` silences ENOENT and nothing else: a store that is a
+    // regular file answers ENOTDIR and an unreadable one EACCES. `existsSync`
+    // read both as "not there", and that is kept, because the store is not this
+    // walk's to judge — `prepareWorktreeStore` refuses it at start in its own
+    // sentence, and calling it from here would make admission create the store
+    // (a `mkdir` and a `chown`) inside `createRun`'s no-`await` window for a
+    // run that may only be queued.
+    let leaf: fs.Stats | undefined;
+    try {
+      leaf = fs.lstatSync(candidate, { throwIfNoEntry: false });
+    } catch {
+      leaf = undefined;
+    }
     if (!leaf) return { slot: candidate };
     if (leaf.isSymbolicLink()) {
       census.linked = (census.linked ?? 0) + 1;
@@ -11615,8 +11628,13 @@ export async function startRun(id: string): Promise<void> {
       // this app already gives an instance limit it cannot read and a live
       // spending limit whose telemetry never arrived, because ending the run
       // instead turns one endpoint's outage into a stopped fleet. The condition
-      // is refused where there is a person: `POST /api/runs` and the reopen
-      // route both call `windowGuardRefusal` before anything is created.
+      // is refused where there is a person: every door a person presses that
+      // makes a run or puts one back asks `windowGuardRefusal` (directly, or
+      // through `fractionGuardRefusal`) before anything is created. The doors
+      // are listed in docs/agent/budgets-and-guards/window-guard-doors.md, which
+      // also names the later workflow creators (`advanceInstanceRound`,
+      // `stepPass`, `settleBlock`'s emitted runs, `driveReviewItem`'s fix round)
+      // that do not ask, on purpose.
       //
       // Not silent, and no longer a second sentence beside the record: the
       // event above carries `enforceable`, and both consumers read it — the

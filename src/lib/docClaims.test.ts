@@ -6,9 +6,10 @@ import { describe, it } from "node:test";
 /**
  * The completeness claims in `CLAUDE.md` and `docs/agent/`, held against the
  * code they are about — the sentences that say "there are 22 tables", "the list
- * is closed at ten", "all five", "which is the whole of that class" — and one
- * table outside them, `docs/verification.md`'s index of per-area files, held
- * against the directory it indexes.
+ * is closed at ten", "all five", "which is the whole of that class" — and two
+ * tables outside them, `docs/verification.md`'s index of per-area files, held
+ * against the directory it indexes, and the testing index's "Also in" cells,
+ * held against the topic files they cite.
  *
  * Not pure functions, and they earn a place here on the grounds the rest of
  * this suite exists for: the failure is silent. A claim decays the moment
@@ -571,6 +572,78 @@ describe("docs/agent/testing's rendering tests", () => {
         `"${claim[1]} are renderings rather than functions … the whole of that class"`,
         `find src -name '*.test.tsx' answers ${renderings.length}: ${renderings.join(", ")}`,
       ),
+    );
+  });
+});
+
+/**
+ * Whether `text` names the test file `name`, which is the whole of what the
+ * completeness check in `docs/agent/testing.md` looks for. A plain substring
+ * answers yes for `agents.test.ts` in a paragraph that names only
+ * `liveSubagents.test.ts`, and for `foo.test.ts` in one that names
+ * `foo.test.tsx`, so the name must start where a file name starts and end
+ * where one ends. A `/` may stand before a basename because a paragraph may
+ * spell `src/lib/x.test.ts` for the row `x.test.ts`.
+ */
+function namesTestFile(text: string, name: string): boolean {
+  const before = name.includes("/") ? "(?<![\\w./-])" : "(?<![\\w.-])";
+  return new RegExp(before + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\w)").test(text);
+}
+
+describe("docs/agent/testing's \"Also in\" cells", () => {
+  const pages = ["docs/agent/testing.md", "docs/agent/testing-edges-and-pages.md"];
+  const rowPattern = /^\| `([^`]+)` \| ([^|]*) \|$/;
+  const labelPattern = /^\[([^\]]+)\]: (testing\/\S+\.md)$/;
+
+  it("matches a test file's name at both ends and nowhere inside another name", () => {
+    assert.equal(namesTestFile("`liveSubagents.test.ts` pins", "agents.test.ts"), false);
+    assert.equal(namesTestFile("`agents.test.ts` pins", "agents.test.ts"), true);
+    assert.equal(namesTestFile("`foo.test.tsx` pins", "foo.test.ts"), false);
+    assert.equal(namesTestFile("pinned in foo.test.ts.", "foo.test.ts"), true);
+    assert.equal(namesTestFile("`src/lib/foo.test.ts`", "foo.test.ts"), true);
+    assert.equal(
+      namesTestFile("`src/app/api/workflows/route.test.ts`", "src/app/api/mcp/route.test.ts"),
+      false,
+    );
+  });
+
+  // The rule is written in testing-edges-and-pages.md's intro: a cell names the
+  // topic files that hold grounds for the test, and a file that only lists it or
+  // names the harness it is driven on does not count. "Holds grounds" is a
+  // reading and cannot be checked; "names the test at all" can, and a cell that
+  // fails it points a reader at a file with nothing about the test they are
+  // editing. Omissions are not checked: a file that names a test in passing and
+  // one that holds its grounds are the same string to this case.
+  it("names only topic files that name the test", () => {
+    const wrong: string[] = [];
+    let rows = 0;
+    for (const page of pages) {
+      const lines = read(page).split("\n");
+      const labels = new Map<string, string>();
+      for (const line of lines) {
+        const label = labelPattern.exec(line);
+        if (label) labels.set(label[1], path.join("docs", "agent", label[2]));
+      }
+      assert.ok(labels.size > 0, unpinned(page, labelPattern));
+      for (const line of lines) {
+        const row = rowPattern.exec(line);
+        if (!row) continue;
+        rows += 1;
+        // A cell cites a label the page defines, or links the file inline.
+        for (const [, label, link] of row[2].matchAll(/\[([^\]]+)\](?:\(([^)]+)\))?/g)) {
+          const file = link ? path.join("docs", "agent", link) : labels.get(label);
+          if (!file) wrong.push(`${page}: \`${row[1]}\` cites [${label}], which the page does not define`);
+          else if (!namesTestFile(read(file), row[1])) {
+            wrong.push(`${page}: \`${row[1]}\` cites [${label}] (${file}), which does not name it`);
+          }
+        }
+      }
+    }
+    assert.ok(rows > 0, unpinned(pages.join(" and "), rowPattern));
+    assert.deepEqual(
+      wrong,
+      [],
+      `an "Also in" cell names the other topic files that hold grounds for the test (see the intro of docs/agent/testing-edges-and-pages.md):\n  ${wrong.join("\n  ")}\n  Correct the cell, or write the test's grounds in the file it names.`,
     );
   });
 });

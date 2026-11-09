@@ -211,3 +211,34 @@ describe("a symbolic link at a checkout slot's path", () => {
     }
   });
 });
+
+describe("a checkout store that is not a directory", () => {
+  it("is admitted, then refused at start in the store's own words, not by a raw ENOTDIR", async () => {
+    const { slot1 } = makeRepo("store-is-file");
+    // Moved aside rather than removed: the cases above left slots in it.
+    const aside = `${store}.aside`;
+    fs.renameSync(store, aside);
+    fs.writeFileSync(store, "not a directory\n");
+    saveSettings({ maxConcurrentRuns: 0 });
+    try {
+      // `lstat` of a path below a regular file throws ENOTDIR, which
+      // `throwIfNoEntry: false` does not silence.
+      const run = admit("store-is-file");
+      assert.equal(run.isolation, "worktree");
+      assert.equal(run.worktree_path, slot1, "admission did not give the first slot");
+
+      db().prepare("DELETE FROM runs WHERE id != ?").run(run.id);
+      saveSettings({ maxConcurrentRuns: 4 });
+      promoteQueued();
+      const row = await settled(run.id);
+
+      assert.equal(row.status, "failed");
+      assert.match(row.stop_reason ?? "", /Refusing to use .*: it is not a directory\./);
+      assert.doesNotMatch(row.stop_reason ?? "", /ENOTDIR/);
+    } finally {
+      saveSettings({ maxConcurrentRuns: 0 });
+      fs.rmSync(store, { force: true });
+      fs.renameSync(aside, store);
+    }
+  });
+});

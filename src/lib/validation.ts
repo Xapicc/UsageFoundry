@@ -11,6 +11,7 @@ import {
   type RunRow,
 } from "./orchestrator";
 import {
+  assistCwd,
   assistRefusal,
   assistRunning,
   latestAssist,
@@ -776,6 +777,7 @@ async function startCheck(
     // Read ahead of the stop check below, whose point is that nothing is
     // awaited between it and the start.
     const history = refusal === null ? await deliveredBefore(run, task, diff) : null;
+    const cwd = refusal === null ? await assistCwd(run, run.worktree_path ?? run.folder) : null;
 
     // After the last await and ahead of every close as well as the start: a
     // Stop that landed while those read has no child to reach, and either a
@@ -812,12 +814,20 @@ async function startCheck(
       return closeNow(task.id, runId, `no check could be started (${refusal})`);
     }
 
+    if (cwd === null) {
+      return closeNow(
+        task.id,
+        runId,
+        "no check could be started (this run's checkout and folder are both gone)",
+      );
+    }
+
     const { text, truncated } = diffAsText(diff, VALIDATION_DIFF_BYTES);
 
     const started = startAssist({
       run,
       kind: "validate",
-      cwd: run.worktree_path ?? run.folder,
+      cwd,
       // The one guarantee that a validator cannot change what it is judging,
       // and the reason the same mode is chosen for a review: a named mode
       // survives a CLI upgrade where a deny list has to grow an entry for every

@@ -1760,17 +1760,44 @@ export function gitFailureReason(
  * for. Any error reads the same way because that is what `existsSync`, which
  * this replaces, answered for one (`ENOTDIR` once the store is a file, `ELOOP`).
  *
- * The leaf only: a store that is itself a link is still followed here, and
- * `prepareWorktreeStore` refuses one only where a checkout is made (board task
- * f21be77c). A check and not a guarantee, as at admission: a link planted
- * between this and git's own resolution of the path still gets through.
+ * The store too, because an `lstat` follows every component but the last: with
+ * `.uf-worktrees` moved out of the mount and a link left in its place, a real
+ * directory at the far end passed the leaf check and Commit ran `add -A` and
+ * `commit` there (driven, board task f21be77c). So the store is held to what
+ * `prepareWorktreeStore` holds it to where a checkout is made — not a link, a
+ * directory, and resolving inside the mount the recorded path names — and the
+ * slot must resolve to the store's realpath plus its own name, which is the
+ * directory `git()` spawns in. A check and not a guarantee, as at admission: a
+ * link planted between this and git's own resolution of the path still gets
+ * through.
  */
 export function isSlotDirectory(slot: string): boolean {
   try {
-    return fs.lstatSync(slot, { throwIfNoEntry: false })?.isDirectory() === true;
+    if (fs.lstatSync(slot, { throwIfNoEntry: false })?.isDirectory() !== true) return false;
+    const store = path.dirname(slot);
+    if (fs.lstatSync(store, { throwIfNoEntry: false })?.isDirectory() !== true) return false;
+    const realStore = fs.realpathSync(store);
+    if (fs.realpathSync(slot) !== path.join(realStore, path.basename(slot))) return false;
+    return WORKSPACE_MOUNTS.some((mount) => {
+      const realMount = realpathOrNull(mount.path);
+      return realMount !== null && isWithin(realMount, store) && isWithin(realMount, realStore);
+    });
   } catch {
     return false;
   }
+}
+
+function realpathOrNull(p: string): string | null {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function isWithin(root: string, p: string): boolean {
+  const rel = path.relative(root, p);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 /**

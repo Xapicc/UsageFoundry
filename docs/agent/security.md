@@ -139,12 +139,14 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - A sandbox `denyRead` would not have done it, and neither would a deny rule.
 - What it costs is a judge's reads of anything but its own checkout, and on this install that is almost nothing.
 - The resolver is left without it, and its `Grep` and `Glob` are granted for its checkout instead.
+- The resolver's sandbox approves none of its `Bash` commands for being sandboxed, through `autoAllowBashIfSandboxed: false` beside its write set.
+- What a granted command can run is accepted, and the stacks' interpreter grants stay on the resolver.
 - What it does not cover.
 
 ## [What a reviewer or validator may run](security/assist-bash-writes.md)
 
 - A reviewer or validator runs no `Bash` command the CLI does not read as read-only, through `useAutoModeDuringPlan: false` in the assist's one `--settings`, because `plan` refuses none.
-- `autoAllowBashIfSandboxed: false` rides beside the write set, and on the pin it changed nothing that was measured.
+- `autoAllowBashIfSandboxed: false` rides beside the write set, and under `plan` on the pin it changed nothing that was measured.
 - What it leaves, under the managed sandbox, is a read-only command's output redirected into the write set outside the checkout, and that reach is accepted.
 - What it costs is a judge that checks by running things.
 - What it does not cover.

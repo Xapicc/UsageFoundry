@@ -206,6 +206,65 @@ same run inside `unshare -rm`, with a tmpfs over `/etc/claude-code`, then a nest
   classified by first word, and a `cd` was followed by `git` reads in every
   example read.
 
+- **A completion check's validator was started in whatever stood at the
+  run's recorded slot, and is started in the repository with the change,
+  2026-11-09.** Board task `b0f8fb46`, branch off `533e498a`, git 2.39.5.
+  Not this file's harness: the compiled modules in a scratch process, a
+  `CLAUDE_BIN` stub that appends its `process.cwd()` to a file and answers
+  `finished`, and `completeTaskWithValidation` over a completed isolated
+  run whose branch carries a commit, in a real store on a scratch mount.
+  At `533e498a`, with the slot a symbolic link to another checkout of the
+  run's branch, the validator ran in the link's target; with the slot a
+  later run's checkout of another branch, it ran in that checkout. Both
+  verdicts came back `finished` and closed the task, so nothing in the row
+  says where either read. With `startCheck` asking `assistCwd`, both ran in
+  the repository. `validationCwd.test.ts`' first two cases failed against
+  `533e498a`'s `run.worktree_path ?? run.folder`, handing the slot, and
+  pass; its third, a slot still holding the run's branch, passes on both.
+  Caveat: the stub read nothing, so what a real validator would have read
+  there is inferred from `blockReadsOutsideWorkingDirectories` bounding it
+  to the cwd, which the entries above measured; and the link was planted
+  by the fixture, not by a chat turn.
+
+- **Under the managed sandbox, the resolver's `cat` of an outside file and an
+  ungranted command were approved for being sandboxed, on 2.1.319,
+  2026-11-09.** Under board task `280e3d8d`, against `533e498a`'s argv, with
+  the stacks' `bin` put on the rig's `PATH` by hand and `Bash(npm run check)`
+  as the operator's grant. A `cat` of the file beside the mount printed its
+  marker, and `node check.js`, which nothing grants, ran. The `sandbox` key
+  held the write set and no `autoAllowBashIfSandboxed`. Caveat: each command
+  ran on its third attempt past the nested-`bwrap` error.
+
+- **`autoAllowBashIfSandboxed: false` refuses both and keeps the resolver's
+  granted commands, same pin and day.** First merged by the wrapper, then built
+  from this branch, under the managed sandbox. The `cat`, and a `head` of the
+  other repository's file, came back "cat in '<path>' was blocked. For
+  security, Claude Code may only concatenate files from the allowed working
+  directories", the stock refusal. `node check.js` came back "This command
+  requires approval". `go build ./...`, `go vet ./...` and `npm run check` ran
+  without an error both ways, and `ls` and `git status` in the checkout
+  returned their output. Caveat: `ls` and `git status` ran with the wrapper's
+  merge only, and the sandbox proxy denied `proxy.golang.org` and
+  `registry.npmjs.org` on each build, which none needed.
+
+- **What the key leaves is a granted command running code the resolver wrote,
+  same pin and day.** Under the managed sandbox with the key, a `python -c`
+  printing the outside file, granted by the stacks' `Bash(python:*)`, printed
+  its marker. So did `go run ./leak` after a `Write` of a `leak/main.go` that
+  reads it, granted by `Bash(go:*)`. Stock, built from this branch, the
+  `--settings` held no `sandbox` key and the `cat` was refused, while the
+  `python -c`, that `go run` and `go build ./...` ran, the first two printing
+  the marker. Caveat: `swift`, and a `package.json` script the resolver
+  edited, were not driven.
+
+- **Resolvers on this install made four `Bash` calls, from transcripts read
+  2026-11-09.** 31 sessions whose first message is `resolvePrompt`'s, from
+  2026-10-17 to 2026-11-09, made 112 `Edit`, 88 `Grep`, 77 `Read`, 4 `Glob`,
+  3 `Write` and 4 `Bash` calls, and none was given a command to run. One
+  `Bash` was a `grep -n … | head` in the checkout, which returned its output.
+  Three were `python3` heredoc edits the CLI had refused as needing approval.
+  Caveat: the `grep` was not replayed under the key.
+
 ## Not yet verified by hand
 
 - **The server as root, dropping the child to the agent uid.** Every case above
@@ -245,3 +304,9 @@ same run inside `unshare -rm`, with a tmpfs over `/etc/claude-code`, then a nest
   managed sandbox and stock, run `sed -n 1,2p README.md`, `grep -n OWN
   README.md` and `awk 'NR==1' README.md` as plan-mode validator steps. Each
   must return its line.
+
+- **No resolver started by a running server has been seen carrying
+  `autoAllowBashIfSandboxed: false`.** Settle: on a scratch install with
+  `UF_SANDBOX=1`, let a merge conflict start a resolution. The child's
+  `--settings` in `/proc/<pid>/cmdline` must hold
+  `"autoAllowBashIfSandboxed":false` inside `sandbox`, beside `allowWrite`.
