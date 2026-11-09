@@ -531,8 +531,10 @@ workspace is not overtaken by smaller runs submitted after it.
 
 A server restart closes a run out so it cannot hold its folder forever:
 `stopped` after a clean shutdown, `failed` after a crash, and only the crash's
-stop reason can name `claude --resume <id>`. Queued runs are cancelled, not
-started later, so nothing spawns unattended from a forgotten prompt.
+stop reason can name the command that picks the session back up by hand:
+`claude --resume <id>`, or `codex resume <id>` for a Codex run. Queued runs are
+cancelled, not started later, so nothing spawns unattended from a forgotten
+prompt.
 
 ### Budget policy
 

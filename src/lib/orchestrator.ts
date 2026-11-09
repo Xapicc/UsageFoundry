@@ -2649,15 +2649,27 @@ const SESSION_CANNOT_CONTINUE = [
 ] as const;
 
 /**
+ * The command that picks a run's recorded session back up by hand.
+ *
+ * One place for the rule because two stop reasons name it — `exitStopReason`
+ * for a cycle that could not resume, and `reconcileOnBoot` for a run a crash
+ * left `running` — and a Codex run's `runs.session_id` is a Codex thread id,
+ * so "claude --resume <thread id>" sends the operator to a command that has
+ * never heard of it. `codex resume` is the subcommand the pinned 0.153.4 lists
+ * for picking a recorded session back up by hand (`codex exec resume` is the
+ * non-interactive one this app spawns). A local run, and a row that predates
+ * the `provider` column, is Claude Code.
+ */
+function handResumeCommand(provider: RunProviderDTO | null, sessionId: string): string {
+  return provider === "codex" ? `codex resume ${sessionId}` : `claude --resume ${sessionId}`;
+}
+
+/**
  * What a run's row says when its CLI exited non-zero with no refusal sentence,
  * or could not resume the session it was handed (`resumeTarget` non-null).
  *
- * Named for the CLI that exited, `refusalStopReason`'s rule: a Codex run's
- * `runs.session_id` is a Codex thread id, and "claude --resume <thread id>"
- * sent the operator to a command that has never heard of it. `codex resume`
- * is the subcommand the pinned 0.153.4 lists for picking a recorded session
- * back up by hand (`codex exec resume` is the non-interactive one this app
- * spawns). A local run is still Claude Code.
+ * Named for the CLI that exited, `refusalStopReason`'s rule; the hand command
+ * follows the same rule through `handResumeCommand`.
  *
  * `cliSentence` is the CLI's own account of why, when it gave one — a startup
  * failure's stderr line, or the text or `errors` of a result that said
@@ -2686,7 +2698,7 @@ export function exitStopReason(
   if (!codex && cliSentence !== null && SESSION_CANNOT_CONTINUE.some((s) => cliSentence.includes(s))) {
     return `${cli} cannot resume this run's session ${resumeTarget} (exit ${exitCode}), and picking the run up again or resuming it by hand would end the same way. Its work is still on disk. To start the task over, use “Start another like this” on this run's page: it opens the new-run form with the same task, folder and limits. ${cli} said: “${cliSentence}”.`;
   }
-  const command = codex ? `codex resume ${resumeTarget}` : `claude --resume ${resumeTarget}`;
+  const command = handResumeCommand(provider, resumeTarget);
   const pickUp = `Could not resume this run's ${cli} session (exit ${exitCode}). Its work is still on disk; pick it up by hand with: ${command}`;
   return cliSentence ? `${pickUp}. ${cli} said: “${cliSentence}”.` : pickUp;
 }
@@ -16331,7 +16343,7 @@ export async function reconcileOnBoot(): Promise<void> {
     // Deliberately `failed` even for a run that was set to resume: the child is
     // gone with unknown state, and mapping that to `paused` would be guessing.
     const resume = run.session_id
-      ? ` To pick up where it left off: claude --resume ${run.session_id}`
+      ? ` To pick up where it left off: ${handResumeCommand(run.provider, run.session_id)}`
       : "";
     setStatus(run.id, "failed", {
       finished_at: Date.now(),
