@@ -116,12 +116,15 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - What it does not cover.
 - What is still open.
 
-## [What a work cycle's Grep and Glob may read](security/cycle-search-tools.md)
+## [What a work cycle's Grep and Glob may read, and a plan-mode cycle's file tools](security/cycle-search-tools.md)
 
 - A work cycle names `Grep(./**)` and `Glob(./**)`, never the bare names, because an allow rule with no path covers every path.
 - `./**` is the checkout because it is relative to the child's cwd.
 - The scoped entries take away no read a cycle's `Read` had.
 - The entries decide nothing under `plan` or `bypassPermissions`.
+- Under `plan`, a work cycle refuses a file-tool read outside its working directories, through `permissions.blockReadsOutsideWorkingDirectories` in its one `--settings`, because `plan` refuses no read.
+- Only `plan` gets it.
+- What it costs is a plan-mode cycle's reads of anything but its working directories.
 - This stops the search tools granting more than `Read`; it does not confine a cycle's reads.
 - The chat keeps the bare `SEARCH_TOOLS`.
 

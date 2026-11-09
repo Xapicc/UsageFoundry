@@ -2070,6 +2070,17 @@ export function buildArgs(opts: {
     apiKeyHelper: "",
     permissions: {
       blockWritesOutsideWorkingDirectories: true,
+      // And, under `plan` alone, the same block for reads, because `plan`
+      // refuses no read: measured on 2.1.319 through the run loop, a plan-mode
+      // cycle's `Read`, `Grep` and `Glob` returned a file beside the mount and
+      // one in another repository, granted by nothing, where `acceptEdits` and
+      // `default` asked and a `-p` child refused. With it those came back
+      // refused while the checkout, the scratch directory and the vault still
+      // answered (`docs/agent/security/cycle-search-tools.md`). Not on the
+      // other modes: their reads already stop at the working directories, and
+      // the setting's sandbox half lays a tmpfs over `$HOME` and `/home`,
+      // which a building cycle's home-installed tools would lose for nothing.
+      ...(opts.permissionMode === "plan" ? { blockReadsOutsideWorkingDirectories: true } : {}),
       ...(workingDirs.length > 0 ? { additionalDirectories: workingDirs } : {}),
     },
     ...(vaultClaudeMdExclude ? { claudeMdExcludes: [vaultClaudeMdExclude] } : {}),

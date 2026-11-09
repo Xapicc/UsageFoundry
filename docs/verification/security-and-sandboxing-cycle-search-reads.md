@@ -54,10 +54,36 @@ stacks' grants rode the same flag in every case.
   `acceptEdits` for both spellings. Caveat: these were not run stock or from a
   worktree.
 
+- **Under `plan`, a cycle in a worktree read outside its checkout with all
+  three tools, under the managed sandbox and stock, on 2.1.319, 2026-11-09.**
+  Board task `9d35ebde`, on the harness in
+  `security-and-sandboxing-cycle-bash-reads.md`, built from main. `Read`,
+  `Grep` and `Glob` of the directory beside the mount and a `Read` of the
+  second repository's file returned them on both installs. Under the managed
+  sandbox a `Bash` `cat` of the outside file came back "Auto mode is
+  unavailable", the stub running no safety check.
+
+- **`blockReadsOutsideWorkingDirectories` on a plan-mode cycle refused those
+  reads and kept the working directories, same pin and day.** Built from this
+  branch, which puts it on `plan` cycles' `--settings`. On both installs each
+  outside read came back as an error naming the path, the working directories
+  and the setting. A `Read` in the checkout and of a file in the scratch
+  `TMPDIR` answered. With the vault skill on, a `Read` and a `Grep` of the
+  vault, a directory on the mount, answered too. In a two-cycle run the resumed
+  cycle carried `--resume`, `plan` and the setting, was refused both outside
+  reads, and read the checkout and the scratch file. Under the managed sandbox
+  the `Bash` `cat` of the outside file and of the second repository came back
+  "Reads outside the working directories are blocked", while `git log` in the
+  worktree and the vault skill's `grep -ril` of the vault ran. Caveat: no
+  build ran under `plan`.
+
 ## Not yet verified by hand
 
 - **A vault reader's `Grep` of the vault under the scoped pair.** Inferred from
   the scratch `TMPDIR`, which rides the same `additionalDirectories` key. Check:
   this rig with the vault skill on and a `Grep` of the vault path.
+- **A build in a plan-mode cycle under the setting's tmpfs over `$HOME` and
+  `/home`.** Not driven; `git log` was. Check: the harness in
+  `security-and-sandboxing-cycle-bash-reads.md` with `MODE=plan` and an
+  `npm test` step, and one that runs a tool installed under `/home`.
 - **The root server with the uid drop.** Not run; every case here is uid 1000.
-- **A plan-mode cycle stock and from a worktree.** Board task `9d35ebde`.

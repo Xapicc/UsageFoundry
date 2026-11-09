@@ -4291,6 +4291,53 @@ describe("blockWritesOutsideWorkingDirectories — the file tools' write boundar
 });
 
 /**
+ * The read half, for `plan` alone.
+ *
+ * Measured: a plan-mode cycle's `Read`, `Grep` and `Glob` returned another
+ * repository's file with no rule granting it, stock and under the managed
+ * sandbox, while the other modes asked. Dropped, nothing fails and the cycle
+ * reads the mount; spread to the other modes, its sandbox half lays a tmpfs
+ * over `$HOME` under every building cycle.
+ */
+describe("blockReadsOutsideWorkingDirectories — a plan-mode cycle's reads", () => {
+  const roots = ["/w/repo", "/w/repo/.git", "/tmp"];
+  const base = {
+    prompt: "do the thing",
+    model: null,
+    resumeSessionId: null,
+    isolated: true,
+    maxRunCostUSD: null,
+    spentGuardUSD: 0,
+    headroomUSD: null,
+  };
+  const blockReadsOf = (args: string[]) =>
+    (JSON.parse(args[args.indexOf("--settings") + 1]) as { permissions: Record<string, unknown> }).permissions
+      .blockReadsOutsideWorkingDirectories;
+
+  it("is on in a plan-mode cycle's --settings, fresh or resumed, sandbox or none", () => {
+    for (const opts of [
+      { writableRoots: null },
+      { writableRoots: roots, envPins: cycleEnvPins({}) },
+      { writableRoots: roots, resumeSessionId: "session-1" },
+      { writableRoots: roots, vaultSkill: { pluginDir: "/p/vault", vaultPath: "/v" }, scratchDir: "/tmp" },
+    ]) {
+      assert.equal(blockReadsOf(buildArgs({ ...base, permissionMode: "plan", ...opts })), true);
+    }
+  });
+
+  it("is absent under every other mode", () => {
+    for (const permissionMode of ["default", "acceptEdits", "bypassPermissions"] as const) {
+      assert.equal(blockReadsOf(buildArgs({ ...base, permissionMode, writableRoots: roots })), undefined);
+    }
+  });
+
+  it("is never handed to Codex", () => {
+    const args = buildCodexArgs({ ...base, permissionMode: "plan", workDir: "/w/repo", writableRoots: ["/w/repo"] });
+    assert.doesNotMatch(args.join("\n"), /blockReadsOutsideWorkingDirectories/);
+  });
+});
+
+/**
  * The whole Codex argv, pinned per permission mode.
  *
  * `buildArgs`' grounds one provider over, plus one this file's Claude half does
