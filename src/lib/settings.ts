@@ -290,6 +290,17 @@ export interface Settings {
    */
   readGuardMaxTokens: number | null;
   /**
+   * Give work cycles Claude Code's own auto-memory: its memory instructions and
+   * the repository's `MEMORY.md` index in every request, and the memory files
+   * on request. **Off**, measured: over twelve tasks each run twice from one
+   * commit on 2026-11-09, the runs carrying it and the vault's project note
+   * spent 3,300–4,900 more tokens on every request, cost about 10% more, and
+   * finished the same work no better. What a run needs from a repository's
+   * memory is folded into the vault's project note by Dreaming instead, and
+   * reaches a run as the one section that bears on its task.
+   */
+  runAutoMemory: boolean;
+  /**
    * Load Microsoft's TokenEconomizer plugin into every Claude Code work cycle.
    *
    * `tokenEconomizer.ts` carries what it does and what it is given. **Off**,
@@ -1097,6 +1108,7 @@ export const DEFAULTS: Settings = {
   runEffort: null,
   readGuard: false,
   readGuardMaxTokens: null,
+  runAutoMemory: false,
   tokenEconomizer: false,
   tokenEconomizerToolprune: "auto",
   tokenEconomizerMicroskills: "off",

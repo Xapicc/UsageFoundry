@@ -4205,6 +4205,8 @@ export interface SettingsDTO {
    * whole field is inert while `readGuard` is off.
    */
   readGuardMaxTokens: number | null;
+  /** Give work cycles Claude Code's own auto-memory. See `settings.runAutoMemory`. */
+  runAutoMemory: boolean;
   /** Load TokenEconomizer into Claude work cycles. See `settings.tokenEconomizer`. */
   tokenEconomizer: boolean;
   tokenEconomizerToolprune: TokenEconomizerToolprune;

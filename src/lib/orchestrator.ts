@@ -8358,7 +8358,9 @@ export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv 
 }
 
 /**
- * What a cycle's environment adds for a run started with knowledge off.
+ * What a cycle's environment adds to keep Claude Code's auto-memory out: for a
+ * run started with knowledge off, and for every run while `runAutoMemory` is
+ * off, which is the default (`settings.runAutoMemory` says why).
  *
  * Claude Code's auto-memory is the CLI's own and is read from the main
  * checkout's project directory whatever the cwd, so the switch is the CLI's
@@ -8366,8 +8368,8 @@ export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv 
  * for its test: a run meant to be the no-knowledge half of a comparison that
  * silently kept its memory would make the comparison measure nothing.
  */
-export function knowledgeEnv(knowledge: string | null): Record<string, string> {
-  return knowledge === "none" ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {};
+export function knowledgeEnv(knowledge: string | null, runAutoMemory: boolean): Record<string, string> {
+  return knowledge === "none" || !runAutoMemory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {};
 }
 
 /**
@@ -9098,7 +9100,7 @@ export function runIteration(
         ...(backgroundWaitMs === null ? {} : { [BACKGROUND_WAIT_ENV]: backgroundWaitMs }),
         ...pluginEnv,
         ...cycleHomeEnv,
-        ...knowledgeEnv(getRun(runId)?.knowledge ?? null),
+        ...knowledgeEnv(getRun(runId)?.knowledge ?? null, getSettings().runAutoMemory),
       },
       local,
     );
@@ -11369,6 +11371,7 @@ export function claimTasksForRun(id: string): void {
 async function vaultPointerFor(
   id: string,
   run: RunRow,
+  projectNote: { note: ProjectNote; vaultRoot: string } | null,
 ): Promise<(VaultPointer & { vaultRoot: string }) | null> {
   if (run.provider === "codex" || run.provider === "local") return null;
   if (run.origin_ref?.startsWith("dreaming:")) return null;
@@ -11395,8 +11398,17 @@ async function vaultPointerFor(
     taskTitles: tasksLinkedToRun(id).flatMap((t) => (t.title ? [t.title] : [])),
     vaultRoot: skill.vaultPath,
     searchScript: skill.searchScript,
+    project: projectNote ? { note: projectNote.note, repoName: path.basename(run.folder_repo ?? run.repo_root ?? "") } : null,
   });
   const cost = `$${pointer.costUsd.toFixed(4)}`;
+  if (pointer.projectPicks.length > 0) {
+    log(
+      id,
+      `The opening prompt carries ${pointer.projectPicks.length === 1 ? "one section" : `${pointer.projectPicks.length} sections`} of the project note: ` +
+        pointer.projectPicks.map((p) => `“${p.heading}”`).join(", ") + ".",
+      { projectNote: { sections: pointer.projectPicks.map((p) => p.heading) } },
+    );
+  }
   const named = pointer.picks.map((p) => `“${p.title}”`).join(", ");
   // Every outcome carries the same meta, so how often the vault says "nothing
   // relevant" is a count of log rows as well as of the export's.
@@ -12039,10 +12051,11 @@ export async function startRun(id: string): Promise<void> {
     // changed. Before the loop rather than beside `nextPrompt`, so that a Stop
     // pressed while the gate is answering is read by the loop's first check
     // and no cycle is spawned behind it.
-    const vaultPointer = sessionId === null ? await vaultPointerFor(id, run) : null;
-    // The repository's own note, on the same terms and for every run there
-    // rather than half: it is about the repository, not this task.
+    // The repository's own note first, for every run there rather than half,
+    // because its sections are judged beside the vault's notes below and the
+    // ones that bear on this task are inlined in both arms.
     const projectNote = sessionId === null ? projectNoteFor(id, run) : null;
+    const vaultPointer = sessionId === null ? await vaultPointerFor(id, run, projectNote) : null;
 
     if (github.scope === "repository") {
       log(id, `GitHub credential scoped to ${github.key}`, { githubScope: github.key });
@@ -12581,7 +12594,9 @@ export async function startRun(id: string): Promise<void> {
           vaultPointer?.arm === "pointer" && vaultPointer.picks.length > 0
             ? vaultPointerNotice(vaultPointer.picks, vaultPointer.vaultRoot)
             : null,
-        projectNote: projectNote ? projectNoteNotice(projectNote.note, projectNote.vaultRoot) : null,
+        projectNote: projectNote
+          ? projectNoteNotice(projectNote.note, projectNote.vaultRoot, vaultPointer?.projectPicks ?? [])
+          : null,
         continuation: settings.continuationPrompt,
         donePushback: settings.donePushbackPrompt,
         // Consumed here and cleared below, exactly as `followUp` is: a verdict
@@ -12667,7 +12682,13 @@ export async function startRun(id: string): Promise<void> {
           // read of the repository's note, which every run was shown, from a
           // read of a judged pick.
           ...(sessionId === null && projectNote
-            ? { projectNote: { path: projectNote.note.path, root: projectNote.vaultRoot } }
+            ? {
+                projectNote: {
+                  path: projectNote.note.path,
+                  root: projectNote.vaultRoot,
+                  sections: (vaultPointer?.projectPicks ?? []).map((p) => p.heading),
+                },
+              }
             : {}),
         },
       });

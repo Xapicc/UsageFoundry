@@ -6609,10 +6609,12 @@ describe("agentCanCreateIn — read as root, for a different uid", () => {
 describe("knowledgeEnv", () => {
   // The no-knowledge half of a comparison that kept its auto-memory would make
   // the comparison measure nothing, and nothing on the run would say so.
-  it("turns the CLI's auto-memory off for a run started with knowledge off, and only for one", () => {
-    assert.deepEqual(knowledgeEnv("none"), { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
-    assert.deepEqual(knowledgeEnv(null), {});
-    assert.deepEqual(knowledgeEnv("default"), {});
+  it("keeps the CLI's auto-memory out unless the setting lets it in, and always for a run with knowledge off", () => {
+    const off = { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
+    assert.deepEqual(knowledgeEnv(null, false), off);
+    assert.deepEqual(knowledgeEnv("none", true), off);
+    assert.deepEqual(knowledgeEnv(null, true), {});
+    assert.deepEqual(knowledgeEnv("default", true), {});
   });
 });
 

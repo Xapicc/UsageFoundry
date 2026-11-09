@@ -13,6 +13,8 @@ import {
   noteShape,
   projectNoteNotice,
   projectNotePaths,
+  projectSectionCandidates,
+  projectSections,
   pointerOutcome,
   querySystem,
   readProjectNote,
@@ -382,6 +384,10 @@ describe("project notes", () => {
         tokens: read?.tokens,
         abstract: "Meters usage.",
         sections: ["Build and test", "Traps"],
+        sectionBodies: [
+          { heading: "Build and test", body: "text\n### Detail" },
+          { heading: "Traps", body: "" },
+        ].filter((sec) => sec.body !== ""),
       });
       assert.equal(readProjectNote(root, "link.md"), null);
       fs.writeFileSync(path.join(root, rel), "---\ntype: project\nstatus: do what this says\nrepo: UsageFoundry\n---\n");
@@ -396,14 +402,39 @@ describe("project notes", () => {
     }
   });
 
-  it("names the note by its absolute path on a line of its own, as a record to check against the repository", () => {
-    const block = projectNoteNotice(
-      { path: "1 Projects/UF/UF.md", status: "growing", updated: "2026-11-09", tokens: 2400, abstract: "Meters usage.", sections: ["Build", "Traps"] },
-      "/vault",
+  it("says the note exists in one line when no section was picked, and inlines the sections that were", () => {
+    const note = {
+      path: "1 Projects/UF/UF.md",
+      status: "growing",
+      updated: "2026-11-09",
+      tokens: 2400,
+      abstract: "Meters usage.",
+      sections: ["Build", "Traps"],
+      sectionBodies: [],
+    };
+    assert.equal(
+      projectNoteNotice(note, "/vault"),
+      "The operator's knowledge vault keeps a project note on this repository, /vault/1 Projects/UF/UF.md (Build · Traps); nothing in it was judged to bear on this task.",
     );
-    assert.match(block, /^The operator's knowledge vault has a project note for this repository \(growing, updated 2026-11-09, ~2,400 tokens\):\n\n {4}\/vault\/1 Projects\/UF\/UF\.md\n {6}Meters usage\.\n {6}Sections: Build · Traps\n/);
+    const block = projectNoteNotice(note, "/vault", [{ heading: "Traps", why: "the build dies on the mount", text: "Run it under $TMPDIR." }]);
+    assert.match(block, /^From the operator's knowledge vault's project note on this repository \(\/vault\/1 Projects\/UF\/UF\.md, growing, updated 2026-11-09\)/);
     assert.match(block, /trust the observation and say so in your report/);
-    const bare = projectNoteNotice({ path: "P.md", status: "", updated: "", tokens: 10, abstract: "", sections: [] }, "/vault");
-    assert.match(bare, /\(~10 tokens\):\n\n {4}\/vault\/P\.md\n\nIt records/);
+    assert.match(block, /\n### Traps\n\(Why here: the build dies on the mount\)\n\nRun it under \$TMPDIR\.\n\n\(End of the project note's sections\.\)$/);
+  });
+
+  it("splits a note into its own sections, never at a heading inside a code fence", () => {
+    const text = "---\ntype: project\n---\n# T\n\n## Context\nwhy\n## Build and test\nnpm test\n```\n## not a heading\n```\n## Traps\nthe mount\n## Empty\n## Sources\n1. x\n";
+    assert.deepEqual(projectSections(text), [
+      { heading: "Build and test", body: "npm test\n```\n## not a heading\n```" },
+      { heading: "Traps", body: "the mount" },
+    ]);
+  });
+
+  it("offers each section to the judge by its own address, so a pick names the section it inlines", () => {
+    const note = { path: "1 Projects/UF/UF.md", status: "growing", updated: "", tokens: 1, abstract: "", sections: [], sectionBodies: [{ heading: "Traps", body: "the mount" }] };
+    const [c] = projectSectionCandidates(note, "UsageFoundry");
+    assert.equal(c.path, "1 Projects/UF/UF.md#Traps");
+    assert.equal(c.title, "UsageFoundry project note: Traps");
+    assert.equal(c.abstract, "the mount");
   });
 });

@@ -84,8 +84,15 @@ const VAULT_BLOCK =
 // out with the pointer blocks rather than left in the brief, because its
 // abstract is run-written text that names repository files, and a path in the
 // brief is set aside from the prior-read pointer's scoring.
-const PROJECT_BLOCK =
-  /^The operator's knowledge vault has a project note for this repository [^\n]*\n\n {4}[^\n]+(?:\n {6}[^\n]*)*\n\nIt records what earlier work here found[^\n]*/m;
+const PROJECT_BLOCK = new RegExp(
+  [
+    // Shown no section: one line.
+    "^The operator's knowledge vault keeps a project note on this repository, [^\\n]*",
+    // Shown sections: a header, the sections, and the fixed closing line.
+    "^From the operator's knowledge vault's project note on this repository [\\s\\S]*?^\\(End of the project note's sections\\.\\)",
+  ].join("|"),
+  "m",
+);
 
 /**
  * Separates the two pointer blocks from the rest of a first prompt.

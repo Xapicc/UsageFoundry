@@ -124,6 +124,7 @@ const PROBES: Record<keyof Settings, Probe> = {
   forwardSubAgentText: { send: false },
   runEffort: { send: "xhigh" },
   readGuard: { send: true },
+  runAutoMemory: { send: true },
   tokenEconomizer: { send: true },
   tokenEconomizerToolprune: { send: "propose" },
   tokenEconomizerMicroskills: { send: "envfacts" },

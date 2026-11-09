@@ -112,16 +112,20 @@ describe("the prompt's two pointer blocks", () => {
     // Every run is shown its repository's note, in both arms, so the note read
     // as a pick would make the holdout arm look treated, and read as a brief's
     // path would set a repository file of the same name aside.
-    const project = vaultPointer.projectNoteNotice(
-      { path: "1 Projects/repo/repo.md", status: "growing", updated: "", tokens: 900, abstract: "About src/lib/a.ts.", sections: [] },
-      VAULT,
-    );
-    const split = exportMod.splitPromptBlocks(
-      [project, vaultPointer.vaultPointerNotice([pick], VAULT), "Fix src/other.ts."].join("\n\n"),
-    );
-    assert.ok(split.vaultBlock?.includes("3 Resources/Note.md"));
-    assert.ok(!split.vaultBlock?.includes("1 Projects/repo/repo.md"));
-    assert.deepEqual(exportMod.promptPaths(split.rest, REPO), ["src/other.ts"]);
+    const note = { path: "1 Projects/repo/repo.md", status: "growing", updated: "", tokens: 900, abstract: "", sections: ["Traps"], sectionBodies: [] };
+    for (const project of [
+      vaultPointer.projectNoteNotice(note, VAULT),
+      vaultPointer.projectNoteNotice(note, VAULT, [
+        { heading: "Traps", why: "", text: "Edit src/lib/a.ts with care.\n\n    an indented line\n\nAnother paragraph." },
+      ]),
+    ]) {
+      const split = exportMod.splitPromptBlocks(
+        [project, vaultPointer.vaultPointerNotice([pick], VAULT), "Fix src/other.ts."].join("\n\n"),
+      );
+      assert.ok(split.vaultBlock?.includes("3 Resources/Note.md"));
+      assert.ok(!split.vaultBlock?.includes("1 Projects/repo/repo.md"));
+      assert.deepEqual(exportMod.promptPaths(split.rest, REPO), ["src/other.ts"]);
+    }
   });
 
   it("finds nothing in a prompt without either block", () => {

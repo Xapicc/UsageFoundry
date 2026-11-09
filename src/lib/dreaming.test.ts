@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fsMod from "node:fs";
+import osMod from "node:os";
+import pathMod from "node:path";
 import { describe, it } from "node:test";
 import { dayKey, rollUp, selectWritable, signatureOf, type ErrorObservation } from "./dreaming";
 import {
@@ -6,6 +9,7 @@ import {
   citedTaskIds,
   groupProjectRuns,
   isTestPath,
+  memoryDirOf,
   parseRegressionLines,
   regressionTaskBody,
   regressionVerdict,
@@ -453,6 +457,22 @@ describe("the project pass's board half", () => {
       { task: "11112222", earlier: "7b444070" },
       { task: "33334444", earlier: "55556666" },
     ]);
+  });
+
+  it("finds a repository's auto-memory where the CLI keeps it, and points the writer at it", () => {
+    const home = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), "uf-claude-"));
+    try {
+      const dir = pathMod.join(home, "projects", "-workspace-UsageFoundry", "memory");
+      fsMod.mkdirSync(dir, { recursive: true });
+      assert.equal(memoryDirOf("/workspace/UsageFoundry/", home), null, "an empty directory is no memory");
+      fsMod.writeFileSync(pathMod.join(dir, "MEMORY.md"), "- [x](x.md)\n");
+      assert.equal(memoryDirOf("/workspace/UsageFoundry/", home), dir);
+      assert.equal(memoryDirOf("/workspace/Dockrac", home), null);
+      const section = buildProjectSection([{ name: "UsageFoundry", runs: [], tasks: [], memoryDir: dir }], "2026-11-10");
+      assert.match(section, /Claude Code memory directory is `[^`]+memory`\. Runs no longer load it/);
+    } finally {
+      fsMod.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("knows a test by the layouts of the repositories here", () => {

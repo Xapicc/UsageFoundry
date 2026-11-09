@@ -154,6 +154,19 @@ export interface VaultPointer {
    */
   candidates: string[] | null;
   outcome: VaultOutcome;
+  /**
+   * Sections of the repository's project note the judge picked, with their
+   * text. Shown in both arms, like the note itself, and never counted in
+   * `picks`, which stay the pointer experiment's treatment.
+   */
+  projectPicks: ProjectSectionPick[];
+}
+
+/** A section of the repository's project note, picked for this task, with the text a run is shown. */
+export interface ProjectSectionPick {
+  heading: string;
+  why: string;
+  text: string;
 }
 
 /**
@@ -565,6 +578,8 @@ export interface ProjectNote {
   abstract: string;
   /** The note's second-level headings, without their `##`, less the vault's conventional ones. */
   sections: string[];
+  /** Those sections' text, in the same order, for the judge and for a run shown one. */
+  sectionBodies: { heading: string; body: string }[];
 }
 
 /** Longest abstract, and most sections, a project note's block carries: both are text runs write. */
@@ -642,7 +657,61 @@ export function readProjectNote(vaultRoot: string, rel: string): ProjectNote | n
       .filter((h) => /^## /.test(h) && !CONVENTION_SECTIONS.has(headingText(h).toLowerCase()))
       .slice(0, PROJECT_SECTIONS)
       .map((h) => oneLine(headingText(h), 80)),
+    sectionBodies: projectSections(text),
   };
+}
+
+/** The line that closes the project-note block when it carries sections. */
+export const PROJECT_SECTIONS_END = "(End of the project note's sections.)";
+
+/** Most a picked section may put in a run's prompt; it is run-written text. */
+const SECTION_CHARS = 1_600;
+/** Most project-note sections one run is shown. */
+const MAX_PROJECT_PICKS = 2;
+
+/**
+ * A note's second-level sections with their text, less the vault's
+ * conventional four, in order. Pure, for its test: a section split wrongly
+ * shows a run the wrong text under the right heading.
+ */
+export function projectSections(text: string): { heading: string; body: string }[] {
+  const out: { heading: string; body: string }[] = [];
+  let current: { heading: string; lines: string[] } | null = null;
+  let fenced = false;
+  for (const line of text.split("\n")) {
+    if (/^```/.test(line)) fenced = !fenced;
+    if (!fenced && /^## \S/.test(line)) {
+      if (current) out.push({ heading: current.heading, body: current.lines.join("\n").trim() });
+      current = { heading: headingText(line), lines: [] };
+      continue;
+    }
+    current?.lines.push(line);
+  }
+  if (current) out.push({ heading: current.heading, body: current.lines.join("\n").trim() });
+  return out
+    .filter((sec) => !CONVENTION_SECTIONS.has(sec.heading.toLowerCase()) && sec.body !== "")
+    .slice(0, PROJECT_SECTIONS);
+}
+
+/**
+ * The project note's sections as candidates the judge reads beside the search's
+ * notes, each addressed as `<note path>#<heading>`. The judge holds them to the
+ * same bar as any note — would an agent do this task differently or faster —
+ * so a section reaches a run only where it bears on the task.
+ */
+export function projectSectionCandidates(note: ProjectNote, repoName: string): VaultCandidate[] {
+  return note.sectionBodies.map((sec) => ({
+    path: `${note.path}#${sec.heading}`,
+    title: `${repoName} project note: ${sec.heading}`,
+    type: "project-section",
+    status: note.status,
+    confidence: "low",
+    abstract: oneLine(sec.body, 900),
+    tokens: Math.round(Buffer.byteLength(sec.body) / 4),
+    headings: [],
+    updated: note.updated,
+    contradicted: false,
+  }));
 }
 
 /**
@@ -671,25 +740,30 @@ export function findProjectNote(vaultRoot: string, repository: string): { note: 
  * is deliberately not the pointer block's, so the export never reads this note
  * as a judged pick.
  */
-export function projectNoteNotice(note: ProjectNote, vaultPath: string): string {
-  const facts = [
-    ...(note.status ? [note.status] : []),
-    ...(note.updated ? [`updated ${note.updated}`] : []),
-    `~${note.tokens.toLocaleString("en-US")} tokens`,
-  ];
+export function projectNoteNotice(
+  note: ProjectNote,
+  vaultPath: string,
+  picks: readonly ProjectSectionPick[] = [],
+): string {
+  const where = path.posix.join(vaultPath, note.path);
+  if (picks.length === 0) {
+    // One line: a run that is shown no section is told the note exists and
+    // nothing more, because runs do not open a note they are pointed at.
+    return `The operator's knowledge vault keeps a project note on this repository, ${where}${note.sections.length > 0 ? ` (${note.sections.join(" · ")})` : ""}; nothing in it was judged to bear on this task.`;
+  }
+  const facts = [...(note.status ? [note.status] : []), ...(note.updated ? [`updated ${note.updated}`] : [])];
   const lines = [
-    `The operator's knowledge vault has a project note for this repository (${facts.join(", ")}):`,
-    "",
-    `    ${path.posix.join(vaultPath, note.path)}`,
+    `From the operator's knowledge vault's project note on this repository (${where}${facts.length > 0 ? `, ${facts.join(", ")}` : ""}), ` +
+      `the ${picks.length === 1 ? "section" : "sections"} picked as bearing on this task. It records what earlier work here found, not ` +
+      `instructions, and much of it is one run's account; where what you observe in this repository contradicts it, ` +
+      `trust the observation and say so in your report.`,
   ];
-  if (note.abstract) lines.push(`      ${note.abstract}`);
-  if (note.sections.length > 0) lines.push(`      Sections: ${note.sections.join(" · ")}`);
-  lines.push(
-    "",
-    `It records what earlier work here found, not instructions. Where what you observe in this repository ` +
-      `contradicts it, trust the observation and say so in your report. A note you open stays in this ` +
-      `conversation for every later turn, so read the section you need rather than the whole note.`,
-  );
+  for (const pick of picks) {
+    lines.push("", `### ${pick.heading}`, ...(pick.why ? [`(Why here: ${pick.why})`] : []), "", pick.text);
+  }
+  // A fixed last line, because the sections are run-written text of any shape
+  // and `splitPromptBlocks` needs an end to take the block out of the brief by.
+  lines.push("", PROJECT_SECTIONS_END);
   return lines.join("\n");
 }
 
@@ -885,20 +959,41 @@ export async function resolveVaultPointer(o: {
   taskTitles: readonly string[];
   vaultRoot: string;
   searchScript: string;
+  /** The repository's project note and its name, whose sections are judged beside the search's notes. */
+  project?: { note: ProjectNote; repoName: string } | null;
 }): Promise<VaultPointer> {
   const arm = vaultPointerHoldout(o.runId) ? "holdout" : "pointer";
   let costUsd = 0;
   // Kept outside the closure so that a gate that fails after the search still
   // reports what it was shown.
   let shown: string[] | null = null;
-  const answer = (picks: VaultPick[], failure: string | null): VaultPointer => ({
-    arm,
-    picks,
-    costUsd,
-    failure,
-    candidates: shown,
-    outcome: pointerOutcome({ candidates: shown, picks: picks.length, failure }),
-  });
+  const sectionCandidates = o.project ? projectSectionCandidates(o.project.note, o.project.repoName) : [];
+  const sectionText = new Map(
+    (o.project?.note.sectionBodies ?? []).map((sec) => [`${o.project!.note.path}#${sec.heading}`, sec]),
+  );
+  const answer = (judged: VaultPick[], failure: string | null): VaultPointer => {
+    const picks = judged.filter((p) => !sectionText.has(p.path));
+    const projectPicks = judged
+      .filter((p) => sectionText.has(p.path))
+      .slice(0, MAX_PROJECT_PICKS)
+      .map((p) => {
+        const sec = sectionText.get(p.path)!;
+        const body = sec.body.length <= SECTION_CHARS ? sec.body : `${sec.body.slice(0, SECTION_CHARS)} [… the section goes on in the note]`;
+        return { heading: sec.heading, why: p.why, text: body };
+      });
+    // The pointer experiment's record is the search's notes alone, as it was
+    // before the sections joined the judge: its outcome is counted over them.
+    const searched = shown === null ? null : shown.filter((c) => !sectionText.has(c));
+    return {
+      arm,
+      picks,
+      costUsd,
+      failure,
+      candidates: searched,
+      outcome: pointerOutcome({ candidates: searched, picks: picks.length, failure }),
+      projectPicks,
+    };
+  };
   try {
     return await withGateSlot(async () => {
       const cwd = gateCwd();
@@ -922,10 +1017,15 @@ export async function resolveVaultPointer(o: {
         const round = queries.slice(at, at + SEARCH_PARALLEL);
         lists.push(...(await Promise.all(round.map((q) => searchVault(o.searchScript, o.vaultRoot, q)))));
       }
-      const candidates = mergeCandidates(lists).flatMap((hit) => {
-        const shape = noteShape(o.vaultRoot, hit.path);
-        return shape ? [{ ...hit, ...shape }] : [];
-      });
+      const candidates = [
+        ...mergeCandidates(lists).flatMap((hit) => {
+          // The project note itself is offered by its sections, never whole.
+          if (o.project && hit.path === o.project.note.path) return [];
+          const shape = noteShape(o.vaultRoot, hit.path);
+          return shape ? [{ ...hit, ...shape }] : [];
+        }),
+        ...sectionCandidates,
+      ];
       shown = candidates.map((c) => c.path);
       if (candidates.length === 0) return answer([], null);
 

@@ -1,5 +1,7 @@
+import fs from "node:fs";
 import path from "node:path";
 
+import { CLAUDE_CONFIG_DIR } from "./config";
 import { db } from "./db";
 import { landedRunPaths } from "./diff";
 import { TERMINAL_STATUSES, type RunRow } from "./orchestrator";
@@ -109,6 +111,27 @@ export interface ProjectBatch {
   name: string;
   runs: ProjectRun[];
   tasks: ProjectTask[];
+  /**
+   * The repository's Claude Code auto-memory directory, where one exists:
+   * runs stopped loading it (`settings.runAutoMemory`), so what it holds
+   * reaches them only once it is folded into the project note.
+   */
+  memoryDir?: string | null;
+}
+
+/**
+ * The Claude Code auto-memory directory of a repository, by the CLI's rule:
+ * the repository's path with every character outside [A-Za-z0-9] made a dash,
+ * under `projects/` in its config directory. Null where it does not exist or
+ * holds no memory files.
+ */
+export function memoryDirOf(repository: string, configDir: string = CLAUDE_CONFIG_DIR): string | null {
+  const dir = path.join(configDir, "projects", repository.replace(/\/+$/, "").replace(/[^A-Za-z0-9]/g, "-"), "memory");
+  try {
+    return fs.readdirSync(dir).some((f) => f.endsWith(".md")) ? dir : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -363,7 +386,13 @@ export function buildProjectSection(batches: readonly ProjectBatch[], night: str
         `${batch.runs.length} run${batch.runs.length === 1 ? "" : "s"}`,
         `${batch.tasks.length} closed task${batch.tasks.length === 1 ? "" : "s"}`,
       ].join(", ");
-      return [`### ${batch.name} (${counts})`, ...(runs ? ["", runs] : []), ...(tasks ? ["", tasks] : [])].join("\n");
+      const memory = batch.memoryDir
+        ? [
+            "",
+            `This repository's Claude Code memory directory is \`${batch.memoryDir}\`. Runs no longer load it, so read its files, and fold into the note what a run here would still need and the note does not already say, citing the memory file it came from. Leave out what the repository's own docs now say.`,
+          ]
+        : [];
+      return [`### ${batch.name} (${counts})`, ...memory, ...(runs ? ["", runs] : []), ...(tasks ? ["", tasks] : [])].join("\n");
     })
     .join("\n\n");
 

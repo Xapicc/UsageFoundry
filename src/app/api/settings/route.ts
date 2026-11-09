@@ -588,6 +588,10 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
     patch.readGuard = Boolean(body.readGuard);
   }
 
+  if ("runAutoMemory" in body) {
+    patch.runAutoMemory = Boolean(body.runAutoMemory);
+  }
+
   if ("tokenEconomizer" in body) {
     patch.tokenEconomizer = Boolean(body.tokenEconomizer);
   }

@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import { db, getJSON, setJSON } from "./db";
 import { dayKey, scanDreaming, selectWritable, type SignatureRollup } from "./dreaming";
 import {
@@ -6,6 +8,7 @@ import {
   fileRegressionTasks,
   finishedProjectRuns,
   groupProjectRuns,
+  memoryDirOf,
   withProjectTasks,
   type ProjectBatch,
 } from "./dreamingProjects";
@@ -482,11 +485,19 @@ export async function runDreamingNight(opts: {
   ).slice(0, Math.max(1, settings.dreamingMaxPerNight));
   // Read after the settle above for the same reason as the signatures: a land
   // it just claimed has taken its project runs off the list.
+  const runs = finishedProjectRuns(now);
+  const tasks = closedProjectTasks(now);
   const projects = withProjectTasks(
-    groupProjectRuns(finishedProjectRuns(now), { learned: learnedProjectRuns(), vaultRoot: root.root }),
-    closedProjectTasks(now),
+    groupProjectRuns(runs, { learned: learnedProjectRuns(), vaultRoot: root.root }),
+    tasks,
     { learned: learnedProjectTasks(), vaultRoot: root.root },
-  );
+  ).map((batch) => {
+    const repository =
+      runs.find((r) => path.posix.basename(r.repository.replace(/\/+$/, "")) === batch.name)?.repository ??
+      tasks.find((t) => path.posix.basename(t.folder.replace(/\/+$/, "")) === batch.name)?.folder ??
+      null;
+    return { ...batch, memoryDir: repository ? memoryDirOf(repository) : null };
+  });
 
   if (selected.length === 0 && projects.length === 0) {
     // The success case for a write-on-recurrence policy, and the one the pane

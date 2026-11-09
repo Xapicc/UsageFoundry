@@ -4,6 +4,8 @@
 
 ## Verified
 
+- **Repository knowledge, as first delivered, made runs no better and about 10% dearer (2026-11-09, Claude Code 2.1.319, `claude-sonnet-5-5[1m]`, builds `5c20ca8d` and `43f07b6e`).** Twelve tasks were each run twice at the same moment from the same commit through `POST /api/runs`, once as usual (the CLI's auto-memory plus the vault project note block and pointer) and once with `knowledge: "none"`: six open board tasks with their full briefs, three by title alone, and three written to hit a trap the note or memory records (a screenshot under `next dev`, rustfmt missing for `make libkrun-check`, Swift app code that does not compile on Linux). Every run completed in one cycle. No run opened the project note it was named; memory files were opened only on the three trap tasks. The knowledge cost 3,300 tokens (Dockrac) to 4,900 (UsageFoundry) on every request, gave the larger peak context in 10 of 12 pairs, and spent $8.10 against $6.97 (mean paired log ratio +0.10, standard error 0.06). Outcomes matched; on the rustfmt task the run without knowledge installed rustfmt from the repository's README and also found a `variants/` patch the other missed. Caveat: twelve pairs and Sonnet only, so a small effect either way is not ruled out; a large benefit is. This is why `runAutoMemory` ships off and the note reaches a run as a picked section.
+
 - **The pane shows a night waiting to land, 2026-10-25**, standalone build at
   `dbd4774e`, served over a scratch `DATA_DIR` and a scratch vault that is a git
   repository, one night started with `startDreamingWriter` and read in Chromium
