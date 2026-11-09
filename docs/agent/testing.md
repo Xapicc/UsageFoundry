@@ -275,6 +275,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | Test file | Also in |
 |---|---|
 | `validation.test.ts` |  |
+| `validationCwd.test.ts` |  |
 | `validationQueue.test.ts` |  |
 | `validationSettle.test.ts` |  |
 | `validationStop.test.ts` |  |

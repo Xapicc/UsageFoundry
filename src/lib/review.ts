@@ -831,23 +831,35 @@ export async function windowRefusal(): Promise<string | null> {
 }
 
 /**
- * The checkout the reviewer reads from.
- *
- * The run's own, but only while it still holds this run's branch: slots are
- * reused, so the directory a finished run worked in can be a later run's
- * checkout of an unrelated branch. Reading that one for context while reviewing
- * *this* diff is worse than reading the repository, because everything it says
- * looks like it is about the change.
+ * The checkout the reviewer reads from: the run's work directory in it. See
+ * `assistCwd`.
  */
 async function reviewCwd(run: RunRow): Promise<string | null> {
-  const work = workDirOf(run);
-  // The slot's own leaf as well as the work directory under it: through a link
-  // there `headBranchOf` answers for the checkout it points at, and a review
-  // was started with that as its cwd (driven, board task 9e0badc3).
+  return assistCwd(run, workDirOf(run));
+}
+
+/**
+ * Where an assist judging a run's branch is started: `own`, a directory in the
+ * run's checkout, but only while that checkout still holds this run's branch.
+ *
+ * Slots are reused, so the directory a finished run worked in can be a later
+ * run's checkout of an unrelated branch. Reading that one for context while
+ * judging *this* diff is worse than reading the repository, because everything
+ * it says looks like it is about the change. The slot's own leaf is asked as
+ * well as `own` under it: through a link there `headBranchOf` answers for the
+ * checkout it points at, and a review was started with that as its cwd
+ * (driven, board task 9e0badc3). The completion check's validator was handed
+ * the stored slot with no check at all, and a link there or a later run's
+ * checkout became its cwd (driven, board task b0f8fb46), which is why this is
+ * shared rather than copied. Each caller keeps its own `own` — the reviewer
+ * its work directory, the validator the slot's top level — because under
+ * `blockReadsOutsideWorkingDirectories` the cwd is what a judge may read.
+ */
+export async function assistCwd(run: RunRow, own: string): Promise<string | null> {
   const slotStands = run.worktree_path === null || isSlotDirectory(run.worktree_path);
-  if (slotStands && fs.existsSync(work)) {
-    const { branch } = await headBranchOf(work);
-    if (!run.worktree_branch || branch === run.worktree_branch) return work;
+  if (slotStands && fs.existsSync(own)) {
+    const { branch } = await headBranchOf(own);
+    if (!run.worktree_branch || branch === run.worktree_branch) return own;
   }
   if (run.repo_root && fs.existsSync(run.repo_root)) return run.repo_root;
   return fs.existsSync(run.folder) ? run.folder : null;

@@ -206,6 +206,26 @@ same run inside `unshare -rm`, with a tmpfs over `/etc/claude-code`, then a nest
   classified by first word, and a `cd` was followed by `git` reads in every
   example read.
 
+- **A completion check's validator was started in whatever stood at the
+  run's recorded slot, and is started in the repository with the change,
+  2026-11-09.** Board task `b0f8fb46`, branch off `533e498a`, git 2.39.5.
+  Not this file's harness: the compiled modules in a scratch process, a
+  `CLAUDE_BIN` stub that appends its `process.cwd()` to a file and answers
+  `finished`, and `completeTaskWithValidation` over a completed isolated
+  run whose branch carries a commit, in a real store on a scratch mount.
+  At `533e498a`, with the slot a symbolic link to another checkout of the
+  run's branch, the validator ran in the link's target; with the slot a
+  later run's checkout of another branch, it ran in that checkout. Both
+  verdicts came back `finished` and closed the task, so nothing in the row
+  says where either read. With `startCheck` asking `assistCwd`, both ran in
+  the repository. `validationCwd.test.ts`' first two cases failed against
+  `533e498a`'s `run.worktree_path ?? run.folder`, handing the slot, and
+  pass; its third, a slot still holding the run's branch, passes on both.
+  Caveat: the stub read nothing, so what a real validator would have read
+  there is inferred from `blockReadsOutsideWorkingDirectories` bounding it
+  to the cwd, which the entries above measured; and the link was planted
+  by the fixture, not by a chat turn.
+
 ## Not yet verified by hand
 
 - **The server as root, dropping the child to the agent uid.** Every case above
