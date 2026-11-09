@@ -4407,13 +4407,14 @@ export function startWorkflow(
     // this pass creates: a block a loop repeats and an orchestrator block's
     // emitted runs are created hours later, with nobody here, and take the same
     // template's guards — so this is the only moment a refusal can reach a
-    // person for them. The three later creators (`advanceInstanceRound`,
-    // `stepPass`, `emitBlockRuns`) deliberately do not ask: a reading that
-    // lapses under a running instance is a provider outage and not a guard the
-    // operator failed to set, `blocked` is terminal and cascades down the chain
-    // behind it, and they are synchronous with no reading in hand. The member's
-    // own pre-cycle check records it on its feed, which is the same answer the
-    // instance budget's `no_ceiling` gets after this door (`INSTANCE_ENFORCEABLE_CODES`).
+    // person for them. The later creators (`advanceInstanceRound`,
+    // `stepPass`, `settleBlock`'s emitted runs, `driveReviewItem`'s fix round)
+    // deliberately do not ask: a reading that lapses under a running instance is
+    // a provider outage and not a guard the operator failed to set, `blocked` is
+    // terminal and cascades down the chain behind it, and they are synchronous
+    // with no reading in hand. The member's own pre-cycle check records it on
+    // its feed, which is the same answer the instance budget's `no_ceiling` gets
+    // after this door (`INSTANCE_ENFORCEABLE_CODES`).
     const unread = fractionGuardRefusal(
       { provider: ready.input.provider ?? null },
       budgetRecordOf(ready.input.budget),

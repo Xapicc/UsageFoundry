@@ -11615,8 +11615,13 @@ export async function startRun(id: string): Promise<void> {
       // this app already gives an instance limit it cannot read and a live
       // spending limit whose telemetry never arrived, because ending the run
       // instead turns one endpoint's outage into a stopped fleet. The condition
-      // is refused where there is a person: `POST /api/runs` and the reopen
-      // route both call `windowGuardRefusal` before anything is created.
+      // is refused where there is a person: every door a person presses that
+      // makes a run or puts one back asks `windowGuardRefusal` (directly, or
+      // through `fractionGuardRefusal`) before anything is created. The doors
+      // are listed in docs/agent/budgets-and-guards/window-guard-doors.md, which
+      // also names the later workflow creators (`advanceInstanceRound`,
+      // `stepPass`, `settleBlock`'s emitted runs, `driveReviewItem`'s fix round)
+      // that do not ask, on purpose.
       //
       // Not silent, and no longer a second sentence beside the record: the
       // event above carries `enforceable`, and both consumers read it — the
