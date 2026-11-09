@@ -1775,9 +1775,28 @@ export function isSlotDirectory(slot: string): boolean {
   try {
     if (fs.lstatSync(slot, { throwIfNoEntry: false })?.isDirectory() !== true) return false;
     const store = path.dirname(slot);
+    if (!isStoreDirectory(store)) return false;
+    return fs.realpathSync(slot) === path.join(fs.realpathSync(store), path.basename(slot));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a checkout store is a directory standing at that path itself and
+ * resolving inside the mount the path names: `prepareWorktreeStore`'s rules,
+ * asked without creating anything.
+ *
+ * For the readers that list a store rather than start from one recorded slot —
+ * the Branches page's slot census and the storage card's sizes — because
+ * `readdir` and a git cwd follow a link at the store as they follow one at a
+ * slot, and every figure those pages printed was then the far end's. False on
+ * any error, absence included, for `isSlotDirectory`'s reason.
+ */
+export function isStoreDirectory(store: string): boolean {
+  try {
     if (fs.lstatSync(store, { throwIfNoEntry: false })?.isDirectory() !== true) return false;
     const realStore = fs.realpathSync(store);
-    if (fs.realpathSync(slot) !== path.join(realStore, path.basename(slot))) return false;
     return WORKSPACE_MOUNTS.some((mount) => {
       const realMount = realpathOrNull(mount.path);
       return realMount !== null && isWithin(realMount, store) && isWithin(realMount, realStore);

@@ -126,6 +126,29 @@ Split out of [security-and-sandboxing-server-git-directories.md](security-and-sa
   before the removal narrows the window to `git()`'s probe and git's own
   resolution of the path without closing it.
 
+- **The Branches page, its slot census and the storage card read through
+  a link at a slot or at the store, and none does with the change,
+  2026-11-09.** Board task `ef98fb69`, branch off `c1f91e44` with
+  `30e8ae28` applied, git 2.39.5. Driven through the compiled
+  `branchInventory`, `checkoutStores` and `storageReport` over a scratch
+  mount, with `spawn`/`spawnSync` wrapped. A completed run's registered
+  slot `<slug>-1` replaced by a link to a directory outside the mount
+  holding a copy of its `.git` file and one untracked file: before,
+  `branchInventory` ran nine git children through it and its row read
+  `uncommitted: 2`, and `checkoutStores` ran four and listed the slot as 2
+  uncommitted paths; after, no child, the row `uncommitted: null`
+  (`heldByCheckout` still true, from the registry) and the slot listed as
+  could not be read, `free` 63 either way. With `.uf-worktrees` renamed
+  out of the mount and a link left in its place, over a real checkout
+  holding a 1 MB file: before, `checkoutStores` ran four git children at
+  the far end and returned a row, and `storageReport`'s checkouts read
+  `count: 1, bytes: 1000105`; after, no child, no row, and `count: 0,
+  bytes: 0`. No test was added: each is a figure on a read-only page,
+  which `docs/agent/testing/the-bar.md` does not name. Caveat: the probe
+  is not committed and planted every link itself, and each check precedes
+  git's own resolution of the path, so a link swapped in between still
+  gets through.
+
 ## Not yet verified by hand
 
 - **Where a link planted between a slot's `lstat` and git's own `mkdir`

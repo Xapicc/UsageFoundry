@@ -3,7 +3,14 @@ import { runVerify, verifyCommandFor, type VerifyOutcome } from "./landGate";
 import { runTrailers, trailerFlags, trailerParagraph, type Trailer } from "./runTrailers";
 import { openPullRequest, planDelivery, type DeliveryRequest } from "./delivery";
 import path from "node:path";
-import { addWorktree, BLANKED_MERGE_DRIVER_NOTE, git, headBranchOf, isSlotDirectory } from "./git";
+import {
+  addWorktree,
+  BLANKED_MERGE_DRIVER_NOTE,
+  git,
+  headBranchOf,
+  isSlotDirectory,
+  isStoreDirectory,
+} from "./git";
 import { withRepoAdmin } from "./repoLock";
 import { checkoutWriter, claimCheckout, releaseCheckout } from "./checkoutClaim";
 import { db } from "./db";
@@ -6057,7 +6064,10 @@ export async function checkoutStores(
 
   for (const repoRoot of repoRoots) {
     const store = worktreeStore(repoRoot);
-    if (!store) continue;
+    // A store that is a link, or resolves out of its mount, is not one this app
+    // would put a checkout in, and `readdir` and every `status` below would
+    // answer for wherever it points. Skipped as an unreadable store is.
+    if (!store || !isStoreDirectory(store)) continue;
 
     let entries: string[];
     try {
@@ -6106,6 +6116,13 @@ export async function checkoutStores(
       }
       const name = `${slug}-${n}`;
       const slotPath = path.join(store, name);
+      // A link, or anything else that is not a directory of its own, is never
+      // handed out by `allocateSlotPath` and never given to git here: listed as
+      // a slot that could not be read, so `free` does not count it either.
+      if (!isSlotDirectory(slotPath)) {
+        dirty.push({ name, uncommitted: null });
+        continue;
+      }
       if (probes >= MAX_SLOT_PROBES) {
         capped = true;
         continue;
@@ -6564,13 +6581,19 @@ export async function branchInventory(
         exists && !holder && run.worktree_path && detached.has(run.worktree_path)
           ? run.worktree_path
           : null;
+      // Asked before any git is run there, for `heldCheckoutRefusal`'s reason:
+      // through a link this row's uncommitted count, merge and operation were
+      // the far end's. A link reads as no checkout to ask, which is what a row
+      // whose probe was never run already says.
+      const checkout = holder ?? stopped;
+      const slot = checkout && registeredCheckoutStands(checkout, repoRoot) ? checkout : null;
 
       pending.push({
         repoRoot,
         aheadRange: exists
           ? aheadRangeFor({ target, base: run.worktree_base, branch })
           : null,
-        slot: holder ?? stopped,
+        slot,
         held: holder !== null,
         landed: exists ? { tip: tips.get(branch), chain: chainRuns(run) } : null,
         summary: {
