@@ -338,8 +338,22 @@ describe("one pending request per name", () => {
   });
 });
 
+function repoRoot(): string {
+  let dir = __dirname;
+  while (!fs.existsSync(path.join(dir, "package.json"))) {
+    const parent = path.dirname(dir);
+    assert.notEqual(parent, dir, `no package.json above ${__dirname}`);
+    dir = parent;
+  }
+  return dir;
+}
+
 describe("the draft check, asked of the applier the boot runs", () => {
-  const applier = path.join(__dirname, "..", "..", "scripts", "apply-stacks.mjs");
+  // Found from `package.json` rather than by counting `..` from `__dirname`:
+  // the compiled file sits one directory deeper under `--outDir
+  // .test-build/<tag>` than under `npm test`'s `.test-build`, which the repo's
+  // own notes recommend for running one file.
+  const applier = path.join(repoRoot(), "scripts", "apply-stacks.mjs");
   // `01b-stack-format.md` §5's worked example, the one `applyStacks.test.ts`
   // parses, so the draft is known-good against this parser.
   const draft = JSON.stringify({
