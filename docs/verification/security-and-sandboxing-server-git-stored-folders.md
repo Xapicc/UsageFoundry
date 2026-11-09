@@ -45,6 +45,20 @@ The slot a run worked in has its own file, [security-and-sandboxing-server-git-s
   `<link>/.git` was not measured and is now moot; and the write set is on the
   argv only under a managed sandbox, so elsewhere only the cycle count binds.
 
+- **A loop pass's dirt check now reads a tail's repository root that has
+  become a link as a folder that could not be read, and opens no pass,
+  2026-11-09.** Board task `3f3050f6`, branch off `dce20c55`, git 2.39.5,
+  Node 22.23, in `loopSection.test.ts` through the real workflow engine over
+  a real repository in a scratch mount: an orchestrator tail's edit left in
+  the checkout, then the checkout moved aside and a link to a clean clone
+  left at its path. Before, measured with the same case compiled against
+  `dce20c55`'s source: `git status` ran through the link, read the clone
+  clean, and pass 2's members were created over the dirty checkout. Now the
+  loop fails with "Pass 2 … was not started: the folder … could not be read
+  (<root> no longer resolves to itself inside its mount)" and no pass-2
+  row. Caveat: the press of *Carry on*, which asks the same function through
+  `loopPassDirt`, was not driven with a link.
+
 ## Not yet verified by hand
 
 - **Whether a link swapped in between `repoPathFor` and a reader's git call
