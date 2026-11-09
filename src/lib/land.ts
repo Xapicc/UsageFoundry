@@ -3,7 +3,14 @@ import { runVerify, verifyCommandFor, type VerifyOutcome } from "./landGate";
 import { runTrailers, trailerFlags, trailerParagraph, type Trailer } from "./runTrailers";
 import { openPullRequest, planDelivery, type DeliveryRequest } from "./delivery";
 import path from "node:path";
-import { addWorktree, BLANKED_MERGE_DRIVER_NOTE, git, headBranchOf, isSlotDirectory } from "./git";
+import {
+  addWorktree,
+  BLANKED_MERGE_DRIVER_NOTE,
+  git,
+  headBranchOf,
+  isSlotDirectory,
+  isStoreDirectory,
+} from "./git";
 import { withRepoAdmin } from "./repoLock";
 import { checkoutWriter, claimCheckout, releaseCheckout } from "./checkoutClaim";
 import { db } from "./db";
@@ -5325,6 +5332,8 @@ export async function deleteBranch(runId: string): Promise<LandOutcome> {
 
       const held = await worktreeHolding(repoRoot, state.branch);
       if (held) {
+        const unsafe = heldCheckoutRefusal(held, repoRoot);
+        if (unsafe) return { ok: false, reason: unsafe };
         const status = await git(held, ["status", "--porcelain"]);
         if (!status.ok || status.stdout !== "") {
           return {
@@ -5341,6 +5350,12 @@ export async function deleteBranch(runId: string): Promise<LandOutcome> {
           "Nothing was deleted.",
         );
         if (underCheck) return { ok: false, reason: underCheck };
+        // Asked again immediately before the path is handed to git, for
+        // `sweepCheckouts`' reason: the status read is an await in which the
+        // directory read clean can be swapped for a link. `git()`'s probe still
+        // runs between the two, so the window is narrowed, not closed.
+        const swapped = heldCheckoutRefusal(held, repoRoot);
+        if (swapped) return { ok: false, reason: swapped };
         // Load-bearing, not tidiness: `update-ref` below deletes a ref a
         // checkout is standing on without a word, where `git branch` refused.
         // Removing the holder — and git refusing to remove the operator's own
@@ -5458,6 +5473,45 @@ async function worktreeHolding(
   branch: string,
 ): Promise<string | null> {
   return (await worktreeBranches(repoRoot)).get(branch) ?? null;
+}
+
+/**
+ * Whether a checkout git's registry names may be read by this app's git: the
+ * operator's own, which `repoPathFor` proved inside its mount, or a directory
+ * `isSlotDirectory` passes. The registry records a path, and a link planted
+ * there, or at the store above it, is followed by every git call made in it.
+ */
+function registeredCheckoutStands(checkout: string, repoRoot: string): boolean {
+  return checkout === repoRoot || isSlotDirectory(checkout);
+}
+
+/**
+ * Why Delete or Purge may not hand the checkout holding a branch to git, or
+ * null when it may.
+ *
+ * Every hold check ahead of the removal is keyed on the registry's string, so a
+ * link at a slot passed them all, and Purge ran `status` at the far end and
+ * then `worktree remove --force <link>`, which emptied the directory the link
+ * pointed at before failing on the link itself (driven, board task 964bcbca).
+ * Refused rather than unlinked, as the sweep skips one: this app never makes a
+ * link at a slot, and the person who pressed the button should hear that one
+ * is there before anything is removed. Nothing at the path is let through,
+ * because there is nothing to delete through, and `worktree remove` then drops
+ * only the registration (measured, git 2.39.5) — which is what a slot deleted
+ * by hand needs before its branch can go.
+ */
+function heldCheckoutRefusal(held: string, repoRoot: string): string | null {
+  if (registeredCheckoutStands(held, repoRoot)) return null;
+  try {
+    if (fs.lstatSync(held, { throwIfNoEntry: false }) === undefined) return null;
+  } catch {
+    // Not absence (`ENOTDIR`, `ELOOP`), so not a reading that it is gone.
+  }
+  return (
+    `The checkout at ${held} is not a directory standing at that path inside a workspace ` +
+    "mount (a symbolic link there or above it is not), so this app will not read or remove it. " +
+    "Nothing was deleted."
+  );
 }
 
 /** A checkout stopped part-way through an operation it will finish on a branch. */
@@ -5766,6 +5820,8 @@ async function purgeClaimedBranch(
             reason: `Run ${holder.id.slice(0, 8)} has that checkout. Wait for it to finish.`,
           };
         }
+        const unsafe = heldCheckoutRefusal(held, repoRoot);
+        if (unsafe) return { ok: false, reason: unsafe };
 
         const status = await git(held, ["status", "--porcelain", "-z"], { trim: false });
         lost = status.ok ? parseStatusZ(status.stdout).length : null;
@@ -5781,6 +5837,10 @@ async function purgeClaimedBranch(
           "Nothing was deleted.",
         );
         if (underCheck) return { ok: false, reason: underCheck };
+        // Again immediately before the removal, for `deleteBranch`'s reason;
+        // here a link swapped in costs the far directory's whole contents.
+        const swapped = heldCheckoutRefusal(held, repoRoot);
+        if (swapped) return { ok: false, reason: swapped };
 
         // `--force` is the whole difference from `deleteBranch`, which leaves a
         // checkout with work in it alone. Here that work is what is being purged.
@@ -6006,7 +6066,10 @@ export async function checkoutStores(
 
   for (const repoRoot of repoRoots) {
     const store = worktreeStore(repoRoot);
-    if (!store) continue;
+    // A store that is a link, or resolves out of its mount, is not one this app
+    // would put a checkout in, and `readdir` and every `status` below would
+    // answer for wherever it points. Skipped as an unreadable store is.
+    if (!store || !isStoreDirectory(store)) continue;
 
     let entries: string[];
     try {
@@ -6055,6 +6118,13 @@ export async function checkoutStores(
       }
       const name = `${slug}-${n}`;
       const slotPath = path.join(store, name);
+      // A link, or anything else that is not a directory of its own, is never
+      // handed out by `allocateSlotPath` and never given to git here: listed as
+      // a slot that could not be read, so `free` does not count it either.
+      if (!isSlotDirectory(slotPath)) {
+        dirty.push({ name, uncommitted: null });
+        continue;
+      }
       if (probes >= MAX_SLOT_PROBES) {
         capped = true;
         continue;
@@ -6513,13 +6583,19 @@ export async function branchInventory(
         exists && !holder && run.worktree_path && detached.has(run.worktree_path)
           ? run.worktree_path
           : null;
+      // Asked before any git is run there, for `heldCheckoutRefusal`'s reason:
+      // through a link this row's uncommitted count, merge and operation were
+      // the far end's. A link reads as no checkout to ask, which is what a row
+      // whose probe was never run already says.
+      const checkout = holder ?? stopped;
+      const slot = checkout && registeredCheckoutStands(checkout, repoRoot) ? checkout : null;
 
       pending.push({
         repoRoot,
         aheadRange: exists
           ? aheadRangeFor({ target, base: run.worktree_base, branch })
           : null,
-        slot: holder ?? stopped,
+        slot,
         held: holder !== null,
         landed: exists ? { tip: tips.get(branch), chain: chainRuns(run) } : null,
         summary: {

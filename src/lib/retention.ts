@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { BACKUP_DIR, DB_PATH, PROJECTS_DIR } from "./config";
 import { db, getJSON, setJSON } from "./db";
-import { git, isSlotDirectory } from "./git";
+import { git, isSlotDirectory, isStoreDirectory } from "./git";
 import { exportHoldoutEvidence, type HoldoutExportSummary } from "./holdoutExport";
 import { chainRuns, isLandedTip } from "./land";
 import {
@@ -1030,6 +1030,14 @@ export async function treeSize(
 async function checkoutSizes(): Promise<StorageReport["checkouts"]> {
   const out: StorageReport["checkouts"] = [];
   for (const store of worktreeStores()) {
+    // A store that is a link, or resolves out of its mount, holds nothing this
+    // app put there or would reclaim, and the walk below would size wherever it
+    // points, up to its whole budget. Read as no store, which is what every
+    // reader of a slot under it now reads it as.
+    if (!isStoreDirectory(store.path)) {
+      out.push({ ...store, count: 0, bytes: 0, partial: false });
+      continue;
+    }
     let count = 0;
     try {
       count = (await fsp.readdir(store.path, { withFileTypes: true })).filter(
