@@ -308,6 +308,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 |---|---|
 | `landAfterVerify.test.ts` | [contention] |
 | `landMovedBranch.test.ts` |  |
+| `landResolverRechecks.test.ts` |  |
 | `landUnwind.test.ts` | [contention] |
 | `landView.test.ts` | [cards] |
 | `repoLock.test.ts` |  |

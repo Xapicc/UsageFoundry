@@ -355,6 +355,27 @@ function repoPathFor(dir: string): string | null {
   }
 }
 
+/**
+ * Why Land or Deliver may not write in the operator's checkout `landState`
+ * proved, asked again where nothing awaits before the write, or null when it
+ * may.
+ *
+ * `landState` proves `run.folder` once, and the operator's verify command and a
+ * run of git reads come after it. Whatever can write the mount root — a run on
+ * it with isolation off, a chat turn — can put a link at the folder in that
+ * time, and `landRecheck` reads through one: a clone with the target out and a
+ * clean tree passed it, and the merge, its commit and the push with the GitHub
+ * credential went to the clone. Synchronous, so it shares a turn with the spawn.
+ */
+function checkoutMovedRefusal(run: RunRow, folder: string, exit: "land" | "deliver"): string | null {
+  if (repoPathFor(run.folder) === folder) return null;
+  return (
+    `Your checkout at ${folder} is no longer the folder this run recorded inside its ` +
+    `workspace mount — something moved or replaced it while the ${exit === "land" ? "land" : "delivery"} ` +
+    `was under way — so ${exit === "land" ? "nothing was merged" : "nothing was pushed and no pull request was opened"}.`
+  );
+}
+
 /** Conflicted files whose merged content is read. Each costs a `git show`. */
 const MAX_CONTENT_FILES = 10;
 /** Regions rendered per file. */
@@ -2047,6 +2068,12 @@ export async function landRun(
       verified = verify.commit;
     }
 
+    // Before the first git in the folder after the command, which may have run
+    // for `VERIFY_TIMEOUT_MS`: a link planted in it is otherwise read through
+    // by everything below. `mergeIntoCheckout` asks again beside the write.
+    const moved = checkoutMovedRefusal(run, folder, "land");
+    if (moved) return { ok: false, reason: moved };
+
     // The commit every check below is asked of, and the one the merge takes.
     // Read before the merge: after a squash there is nothing in the target's
     // history that points back at these commits, and this is what makes them
@@ -2175,6 +2202,9 @@ async function mergeIntoCheckout(job: {
   // `landRecheck`. The status read is the last `await` before the merge, so
   // the overlap check below and the merge's spawn share one turn.
   const checkout = await checkoutStateOf(folder);
+  // First, because a status read through a link describes the link's target.
+  const moved = checkoutMovedRefusal(run, folder, "land");
+  if (moved) return { ok: false, reason: moved, passing: false };
   const busyRunId = runWorkingIn(folder)?.id ?? null;
   const refusal = landRecheck({ target, checkout, busyRunId });
   // `landRecheck` names a working run ahead of the checkout, so with one
@@ -3233,6 +3263,39 @@ export async function resolveConflicts(
   }
 }
 
+/**
+ * Why a resolution may not hand its checkout to the resolver, or run git in it
+ * once the resolver is done, or null when it may. Asked where nothing awaits
+ * before either.
+ *
+ * `startResolution` proves the repository root, and `resolveCheckout` the slot,
+ * before awaiting the merge and the conflict reads; `after` runs minutes later,
+ * once the resolver has exited. Whatever can write the mount root or the store
+ * can put a link at either in that time, and the resolver was then spawned with
+ * `acceptEdits` in the link's target and its commit made there. Nothing is
+ * rolled back on a refusal, because `merge --abort` and `worktree remove
+ * --force` through a link act on whatever it points at.
+ */
+function resolutionMovedRefusal(
+  repoRoot: string,
+  checkout: ResolveCheckout,
+  branch: string,
+  at: "spawn" | "commit",
+): string | null {
+  const moved =
+    repoPathFor(repoRoot) !== repoRoot
+      ? `This run's repository at ${repoRoot} is no longer the folder it recorded inside its workspace mount`
+      : !isSlotDirectory(checkout.path)
+        ? `${path.basename(checkout.path)}, the checkout the merge was opened in, is no longer a directory in the checkout store`
+        : null;
+  if (!moved) return null;
+  return (
+    `${moved}, so ${at === "spawn" ? "no resolver was started" : "the resolution was not committed"} ` +
+    `and nothing was rolled back through it. The merge may still be open where it was made: ` +
+    `look at ${path.basename(checkout.path)} and at ${branch} before landing.`
+  );
+}
+
 /** The body of `resolveConflicts`, bracketed by its claim. */
 async function startResolution(
   run: RunRow,
@@ -3410,6 +3473,11 @@ async function startResolution(
   // none.
   const verifyTools = checkout.temporary ? [] : getSettings().resolveAllowedTools;
 
+  // Last, so nothing awaits between this and the spawn: the merge and the
+  // conflict reads above came after both were proved.
+  const movedBeforeSpawn = resolutionMovedRefusal(repoRoot, checkout, branch, "spawn");
+  if (movedBeforeSpawn) return { ok: false, reason: movedBeforeSpawn };
+
   const outcome = startAssist({
     run,
     kind: "resolve",
@@ -3432,6 +3500,11 @@ async function startResolution(
     // at the spawn rather than when the batch was queued, the read guard's rule.
     maxBudgetUSD: getSettings().resolutionBudgetUSD,
     after: async (result) => {
+      // Before any read or git, on every outcome: the resolver ran for
+      // minutes, and the rollback below runs git in both paths too.
+      const moved = resolutionMovedRefusal(repoRoot, checkout, branch, "commit");
+      if (moved) return { status: "failed" as const, error: moved };
+
       // The spawn itself failed — a crash, a timeout, a refusal. Roll back and
       // keep its own error: reporting "markers are still in f.txt" would be
       // true and useless, because the agent never ran.
@@ -7286,6 +7359,11 @@ async function pushAndOpen(a: {
     verified = verify.commit;
   }
 
+  // `landRun`'s ask after its command, for its reason: the second
+  // `originPushUrls` would otherwise read a link's target's remotes.
+  const movedAfterCheck = checkoutMovedRefusal(run, folder, "deliver");
+  if (movedAfterCheck) return { ok: false, reason: movedAfterCheck };
+
   // Read again after the check, because the check is the branch's own code run
   // in a worktree that shares this checkout's `.git/config`: a `pushInsteadOf`
   // it wrote there would send the push, and the token, where the read above
@@ -7332,6 +7410,10 @@ async function pushAndOpen(a: {
   if (resolutionHolds(current)) {
     return { ok: false, reason: deliverResolutionRefusal(plan.head) };
   }
+  // And the folder the push runs in, with the credential, since `seededOnBranch`
+  // and the reads before it awaited after the ask above.
+  const moved = checkoutMovedRefusal(run, folder, "deliver");
+  if (moved) return { ok: false, reason: moved };
   // A branch with an open pull request whose tip has moved is pushed and not
   // opened again: GitHub refuses a second open as already existing, and the
   // push is what the pull request was missing.
