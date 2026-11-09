@@ -271,6 +271,7 @@ point; the *conditions* are the ones that have gone wrong here.
 | The weekly allowance is nearly spent | `windows.weekly.guardFraction` | `> 0.9` |
 | The database is growing without bound (#62) | `stores.databaseBytes` | `> 2e9` |
 | Checkouts are filling the disk (#69) | `stores.checkoutsBytes` | site-specific — compare against free space |
+| A checkout store cannot be measured | `stores.checkoutsUnmeasured` | `> 0` — a store this server cannot read, or a link, not a directory or outside its mount. Every isolated run on that mount is refused at start, and its bytes are in no figure, so `checkoutsBytes` is a floor while this is above zero |
 | Transcripts are filling the disk (#95) | `stores.transcriptsBytes` | site-specific |
 | A restart terminated runs and they are still sitting there | `restartClosedOutstanding` | `> 0` — each one needs picking up by hand. **Not `lastBootReconcile.closed`**, which is the newest reconciliation whenever it happened and so never clears; this one falls to zero as the runs are picked up or set aside |
 | Nothing has been backed up lately | `stores.backups.newestAgeSeconds` | `> 172800`, or `null` — the only store here this app does not write, and the only one whose failure is silence |
