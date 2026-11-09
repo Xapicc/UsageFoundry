@@ -245,6 +245,24 @@ test("a band nobody draws is announced as nothing at all", () => {
   assert.match(html, /aria-valuenow="40"/);
 });
 
+test("a reading at or past the end of the track is spoken, not the 100 it is capped to", () => {
+  // `aria-valuenow` cannot exceed `aria-valuemax`, so a window at 105% reads to
+  // a screen reader as exactly full while the head says 105.0%.
+  const over = renderToStaticMarkup(<Meter label="w" fraction={1.05} />);
+  assert.match(over, /aria-valuenow="100"/);
+  assert.equal(announced(over), "105.0%");
+
+  // A caller's own words are the head, so they are what is spoken.
+  const worded = renderToStaticMarkup(
+    <Meter label="w" fraction={1.25} value="Limit reached" />,
+  );
+  assert.equal(announced(worded), "Limit reached");
+
+  // Short of the end of the track the bare value is the whole reading.
+  const under = renderToStaticMarkup(<Meter label="w" fraction={0.99} />);
+  assert.equal(announced(under), null);
+});
+
 test("a supplied value is suppressed when the fraction is unknown", () => {
   // `value` exists for readings where the raw pair says more than the ratio
   // ("2/5"). With no ceiling there is no pair, and any number in that slot

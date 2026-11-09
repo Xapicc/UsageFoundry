@@ -949,11 +949,12 @@ const USAGE_FIXTURES = {
     drew: "the warn and danger fills and the install card over its limit",
     // Every figure here is a number the fixture set, but what is asserted is
     // that the page printed it: the two heads are what say which side of 0.7
-    // and 0.9 a meter was drawn on, and "125.0%" is the head past a full bar.
+    // and 0.9 a meter was drawn on, and "Limit reached" is the install's head
+    // once its bar is full, where it used to print a range the bar could not show.
     expectText: [
       "78.0%",
       "93.0% – 97.0%",
-      "125.0% – 134.0%",
+      "Limit reached",
       "$12.50 of $10.00; the guard reads $13.40",
     ],
   },

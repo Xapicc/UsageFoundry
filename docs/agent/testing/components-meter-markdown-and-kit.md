@@ -16,6 +16,8 @@ The head's own two readings are the same argument once more, and the one case wh
 
 `UsagePeriods.test.tsx` carries the only *caller-level* assertion of it the suite can reach — the three meters where the old sentence was false are all inside pages that no `renderToStaticMarkup` here can build — so a caller silently dropping its hint is caught at one site and understated at the rest.
 
+The end-of-track case is the announcement's other half: `aria-valuenow` cannot pass 100, so a window at 105% read to a screen reader as exactly full while the head said 105.0%, and a caller that replaced the head with words ("Limit reached" on the install card, which `InstallSpendCard.test.tsx` pins from the caller's end, at the limit and not before it) would have its words heard by nobody. The reading is spoken whenever the fill is full and no band sentence is.
+
 `LiveTelemetry`'s provenance case is that same file's grounds once the card moved into the row of meters — "beside it" stopped being a figure of speech — and what carries it is no longer a sentence: the three-line footnote that stated the separation was deleted in the operator's VisualEdit pass of 2026-09-04, on the reasoning `ContextOccupancy`'s standing caption was deleted for one commit earlier.
 
 So the assertion is on the title. `— first-party` is now the whole of the card's provenance to a sighted reader, which makes shortening the heading to `Live from runs` the silent edit this file exists to fail, and the hazard the deleted footnote spelled out is on record in the component's module doc instead.
