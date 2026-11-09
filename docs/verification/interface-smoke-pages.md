@@ -9,6 +9,42 @@ other page, the panels and the API payloads are in
 
 ## Verified
 
+- **`npm run smoke-pages` draws typed ceilings, a pinned reset, "Reset since
+  this reading" and a trailing "Not projected to run out", 2026-11-09.** Two
+  more visits to `/`, built by `withTypedCeilingWindows` with `plan` and
+  `currentPlan` set null, so a sandbox that one day held a credential would not
+  turn the pin into a provider reset and leave its note undrawn unnoticed.
+  `/ [typed ceilings + pinned reset + not projected]`: a session cost ceiling
+  of $50.00 less a 20% reserve (effective $40.00) at 46.0% with a token ceiling
+  at 38.0% beside it and a run-out in 1h 30m; a week on a 1.50M token ceiling
+  less the reserve at 52.0% with no reset, so "Trailing 7 days", "No reset · old
+  turns age out" and "Not projected to run out"; `sessionResetOverrideAt` 150
+  minutes out, which prints "Window start set by a manual reset: usage before
+  11/9/2026, 10:21:12 AM is excluded here and from the budget guard".
+  `/ [reset since reading + ceilings without a reserve]`: a session on a
+  600.0k token ceiling whose reset is 12 minutes behind the response's `now`
+  (head "Reset 12m ago", line "Reset since this reading") and a week on a
+  $300.00 cost ceiling that "Lasts to reset". Together they draw all four
+  `ceilingDetail` lines: "Ceiling $40.00 API-equivalent: your $50.00 less 20.0%
+  reserve · token ceiling 38.0%", "Ceiling 1.20M raw tokens: your 1.50M less
+  20.0% reserve", "Ceiling 600.0k raw tokens" and "Ceiling $300.00
+  API-equivalent, your estimate". The ceilings are in the browser, not through
+  `PUT /api/settings`. Against the standalone bundle: 33 visits, **132/132
+  clean**, exit 0; all eight screenshots read, the 390 ones at 2400px. At 390 the
+  ceiling line, the run-out line (35px in a 324px box) and, in the ascii skin,
+  the week's token-ceiling line wrap to two lines, the pinned note to three
+  (52px), and every one has `scrollWidth` equal to `clientWidth`, so nothing
+  clips. The session still reads "69% left" beside "Reset 12m ago": the
+  stale-reading state `windowOutlook` documents, with the line under the meter
+  saying so. The guards were exercised in throwaway copies: with
+  `pinSessionReset` false exactly the four typed-ceiling loads failed with "the
+  page never printed "Window start set by a manual reset"", and with a
+  nonexistent key on the `meta.configuredCeilings` list both visits failed in
+  all four combinations with "GET /api/usage no longer carries …".
+  **Caveat:** invented figures. Filed from this reading: board task 3c8cbfe4
+  (the pinned note prints `toLocaleString()`, a numeric date with seconds,
+  where the rest of the card prints `fmtInstant`).
+
 - **`npm run smoke-pages` draws a warn fill, a danger fill and the install
   card over its limit, 2026-11-09.** A sixth visit to `/`, `/ [warn + danger
   meters + install over limit]` (`usageWithSeverityAndInstallOverLimit`), built
@@ -150,9 +186,11 @@ other page, the panels and the API payloads are in
   the raw figure, which no window fixture sets. Contrast for the green fill:
   `getComputedStyle` on `[data-sev="ok"]` against `.uf-meter`, in both themes.
 
-- **No visit draws a typed ceiling, a pinned session reset, "Reset since this
-  reading" or a trailing "Not projected to run out".** The window card is drawn
-  only with no ceiling or provider-backed (board task f70ecd30).
+- **The other ceiling pairings are undrawn.** A weekly cost ceiling with a
+  reserve and a session token ceiling with one print the same two shapes as the
+  lines drawn, with other figures. A pinned reset beside a provider reading
+  cannot be drawn, by design: the provider's instant outranks the pin
+  (`windowCardNotes`).
 
 - **The Codex card's *limit reached* badge and a six-run live-telemetry list are
   unseen at 390px.** Both need a second invented fixture beside

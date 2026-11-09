@@ -30,15 +30,18 @@
  * equal to `clientWidth` and assertion 3 green. `clippedOverflow` below carries
  * the measurement that proved it.
  *
- * `/` is visited six times. The five after the plain one have their
+ * `/` is visited eight times. The seven after the plain one have their
  * `/api/usage` poll answered from a fixture (`USAGE_FIXTURES`), so the states the
  * sandbox cannot produce are drawn under the same four assertions: the second
  * carries `CodexWindows` and `LiveTelemetry` with a run working, the third the
  * window meters filled with a percentage and a run-out line (an install that is
  * signed in or has a ceiling), the fourth the window card's per-model weekly
  * line, the guard's hatched band and a window that "lasts to reset", the fifth
- * the install card with a limit set, and the sixth a meter in the warn fill, one
- * in the danger fill and the install card over its limit. The plain visit stays as it is — no
+ * the install card with a limit set, the sixth a meter in the warn fill, one in
+ * the danger fill and the install card over its limit, the seventh typed
+ * ceilings with a reserve, a pinned 5-hour reset and a trailing "Not projected to
+ * run out", and the eighth "Reset since this reading" over the two ceiling lines
+ * the seventh leaves out. The plain visit stays as it is — no
  * credential, no ceiling, hatched meters — because that is what most installs
  * see. It is still a load check: nothing is clicked and nothing on the interface
  * is read; the only extra checks are on the harness, that the fixture was in fact
@@ -707,6 +710,212 @@ function usageWithSeverityAndInstallOverLimit(real) {
 }
 
 /**
+ * What `/api/usage` answers on an install with typed ceilings and no provider
+ * reading, a 20% reserve and a pinned 5-hour reset: the window card's
+ * `ceilingDetail` lines for a cost ceiling with a reserve and a token ceiling
+ * beside it, and for a token ceiling with a reserve, plus the "Window start set
+ * by a manual reset" note and the week's trailing "Not projected to run out".
+ *
+ * The session is the longest line under any meter on the dashboard — "Ceiling
+ * $40.00 API-equivalent: your $50.00 less 20.0% reserve · token ceiling 38.0%" —
+ * and so the likeliest to wrap at 390; the pinned note, which prints a full
+ * locale date-time with seconds, is the second.
+ *
+ * One visit for the pin and the typed ceilings because they are one install:
+ * `windowCardNotes` calls a reset "pinned" only while the provider named no
+ * instant, which is exactly the install with no credential that types its
+ * ceilings. `plan` and `currentPlan` are set to null here rather than left to
+ * the sandbox, so a sandbox that one day held a credential would not turn the pin
+ * into a "provider" reset and leave the note undrawn without the visit noticing.
+ * The week has no reset (`endsInMs` 0, `weeklyResets` false on the page) and a
+ * ceiling, so it is projectable with nothing to project: the trailing
+ * "Not projected to run out", which no other visit draws.
+ *
+ * Invented figures. `limit` is the effective ceiling, the typed one less the
+ * reserve, as `limitConfig()` hands it to `makeWindow`.
+ */
+function usageWithTypedCeilingsAndPinnedReset(real) {
+  const minute = 60_000;
+  return withTypedCeilingWindows(real, "usageWithTypedCeilingsAndPinnedReset", {
+    reserve: 0.2,
+    configuredCeilings: {
+      sessionCost: 50,
+      weeklyCost: null,
+      sessionTokens: 600_000,
+      weeklyTokens: 1_500_000,
+    },
+    pinSessionReset: true,
+    session: {
+      metric: "cost",
+      fraction: 0.46,
+      costFraction: 0.46,
+      tokenFraction: 0.38,
+      limit: 40,
+      endsInMs: 150 * minute,
+      projectedInMs: 90 * minute,
+    },
+    weekly: {
+      metric: "tokens",
+      fraction: 0.52,
+      costFraction: null,
+      tokenFraction: 0.52,
+      limit: 1_200_000,
+      endsInMs: 0,
+      projectedInMs: null,
+    },
+  });
+}
+
+/**
+ * What `/api/usage` answers when a window's reset has passed since the reading
+ * and no reserve is held: "Reset since this reading" under the session, and the
+ * other two `ceilingDetail` lines, which carry no reserve — a token ceiling
+ * ("Ceiling 600.0k raw tokens") and a cost ceiling ("Ceiling $300.00
+ * API-equivalent, your estimate") — the pair the visit above cannot draw
+ * because it holds a reserve.
+ *
+ * The session's `endsAt` is twelve minutes behind the response's own `now`, which
+ * is what `windowOutlook` reads as "reset" before it looks at any projection; the
+ * head beside the meter then says "Reset 12m ago", so the two lines are drawn
+ * together. The week resets in three days and is not projected to run out.
+ */
+function usageWithResetSinceReading(real) {
+  const minute = 60_000;
+  const day = 24 * 60 * minute;
+  return withTypedCeilingWindows(real, "usageWithResetSinceReading", {
+    reserve: 0,
+    configuredCeilings: {
+      sessionCost: null,
+      weeklyCost: 300,
+      sessionTokens: 600_000,
+      weeklyTokens: null,
+    },
+    pinSessionReset: false,
+    session: {
+      metric: "tokens",
+      fraction: 0.31,
+      costFraction: null,
+      tokenFraction: 0.31,
+      limit: 600_000,
+      endsInMs: -12 * minute,
+      projectedInMs: null,
+    },
+    weekly: {
+      metric: "cost",
+      fraction: 0.24,
+      costFraction: 0.24,
+      tokenFraction: null,
+      limit: 300,
+      endsInMs: 3 * day,
+      projectedInMs: null,
+    },
+  });
+}
+
+/**
+ * Both windows as `buildWindow` emits them for a typed ceiling, built from the
+ * real response and a description of each.
+ *
+ * The counterpart of `withProviderWindows` for an install the provider has not
+ * read: `fractionMetric` and `limitMetric` are "cost" or "tokens", `planFraction`
+ * is null, `limit` is the effective ceiling, and `guardFraction` equals `fraction`
+ * because nothing here holds a model with no price. `spec.<window>.endsInMs` is
+ * the window's reset from the response's own `now` — negative for one that has
+ * passed, 0 for a trailing total, which is what `buildSnapshot` emits for a week
+ * with no reset — and `projectedInMs` is the run-out from the same instant, or
+ * null for one that is not projected.
+ */
+function withTypedCeilingWindows(real, fixtureName, spec) {
+  const snapshot = real?.snapshot;
+  const now = snapshot?.now;
+  if (typeof now !== "number") {
+    throw new Error(
+      `GET /api/usage answered a snapshot.now of ${JSON.stringify(now)}, so ${fixtureName} has no instant ` +
+        "to put the resets and the run-outs after.",
+    );
+  }
+  const windowKeys = [
+    "label",
+    "startsAt",
+    "endsAt",
+    "fraction",
+    "planFraction",
+    "guardFraction",
+    "fractionMetric",
+    "costFraction",
+    "tokenFraction",
+    "limit",
+    "limitMetric",
+    "projectedExhaustionAt",
+  ];
+  requireKeys(snapshot.session, windowKeys, "snapshot.session", fixtureName);
+  requireKeys(snapshot.weekly, windowKeys, "snapshot.weekly", fixtureName);
+  requireKeys(snapshot, ["plan", "currentPlan"], "snapshot", fixtureName);
+  requireKeys(
+    real.meta,
+    [
+      "hasSessionCeiling",
+      "hasWeeklyCeiling",
+      "planUsageFromApi",
+      "reservedHeadroomFraction",
+      "configuredCeilings",
+      "sessionResetOverrideAt",
+    ],
+    "meta",
+    fixtureName,
+  );
+  requireKeys(
+    real.meta.configuredCeilings,
+    ["sessionCost", "weeklyCost", "sessionTokens", "weeklyTokens"],
+    "meta.configuredCeilings",
+    fixtureName,
+  );
+
+  const hour = 60 * 60_000;
+  const day = 24 * hour;
+  const typedWindow = (base, label, length, window) => ({
+    ...base,
+    label,
+    startsAt: now + window.endsInMs - length,
+    endsAt: now + window.endsInMs,
+    fraction: window.fraction,
+    planFraction: null,
+    costFraction: window.costFraction,
+    tokenFraction: window.tokenFraction,
+    guardFraction: window.fraction,
+    fractionMetric: window.metric,
+    limit: window.limit,
+    limitMetric: window.metric,
+    projectedExhaustionAt: window.projectedInMs === null ? null : now + window.projectedInMs,
+  });
+  return {
+    ...real,
+    snapshot: {
+      ...snapshot,
+      session: typedWindow(snapshot.session, snapshot.session.label, 5 * hour, spec.session),
+      weekly: typedWindow(
+        snapshot.weekly,
+        // `buildSnapshot`'s own pair of names, for the reason `withProviderWindows` gives.
+        spec.weekly.endsInMs > 0 ? "Weekly quota" : "Trailing 7 days",
+        7 * day,
+        spec.weekly,
+      ),
+      plan: null,
+      currentPlan: null,
+    },
+    meta: {
+      ...real.meta,
+      hasSessionCeiling: true,
+      hasWeeklyCeiling: true,
+      planUsageFromApi: false,
+      reservedHeadroomFraction: spec.reserve,
+      configuredCeilings: spec.configuredCeilings,
+      sessionResetOverrideAt: spec.pinSessionReset ? now + spec.session.endsInMs : null,
+    },
+  };
+}
+
+/**
  * The `/api/usage` answers a visit can be given, each with the sentence the
  * harness uses when the page never asked for it.
  *
@@ -746,6 +955,28 @@ const USAGE_FIXTURES = {
       "93.0% – 97.0%",
       "125.0% – 134.0%",
       "$12.50 of $10.00; the guard reads $13.40",
+    ],
+  },
+  typedCeilingsAndPinnedReset: {
+    build: usageWithTypedCeilingsAndPinnedReset,
+    drew: "the typed ceilings with a reserve, the pinned reset note and the trailing outlook",
+    // The provider-backed fixtures hand the page `plan` and `currentPlan`; this
+    // one hands it null, so all four lines come from keys `requireKeys` can see
+    // only as present — what is asserted here is that the page printed them.
+    expectText: [
+      "Ceiling $40.00 API-equivalent: your $50.00 less 20.0% reserve · token ceiling 38.0%",
+      "Ceiling 1.20M raw tokens: your 1.50M less 20.0% reserve",
+      "Window start set by a manual reset",
+      "Not projected to run out",
+    ],
+  },
+  resetSinceReading: {
+    build: usageWithResetSinceReading,
+    drew: "the reset-since-reading outlook and the two ceiling lines without a reserve",
+    expectText: [
+      "Reset since this reading",
+      "Ceiling 600.0k raw tokens",
+      "Ceiling $300.00 API-equivalent, your estimate",
     ],
   },
 };
@@ -1486,7 +1717,7 @@ async function main() {
     const pages = [
       ...routes(patterns, seeds),
       // The visits to `/` after the plain one, named apart so a failure says which
-      // of the six it was. Appended rather than replacing the plain one: that
+      // of the eight it was. Appended rather than replacing the plain one: that
       // visit is the only one that draws the idle line where the live card goes,
       // no Codex section, and the hatched meters under the "No percentages
       // available" notice, which is what most installs see.
@@ -1514,6 +1745,16 @@ async function main() {
         pattern: "/ [warn + danger meters + install over limit]",
         url: "/",
         usageFixture: USAGE_FIXTURES.severityAndInstallOverLimit,
+      },
+      {
+        pattern: "/ [typed ceilings + pinned reset + not projected]",
+        url: "/",
+        usageFixture: USAGE_FIXTURES.typedCeilingsAndPinnedReset,
+      },
+      {
+        pattern: "/ [reset since reading + ceilings without a reserve]",
+        url: "/",
+        usageFixture: USAGE_FIXTURES.resetSinceReading,
       },
     ];
     console.log(
