@@ -53,6 +53,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - A task that names an earlier one is shown that task, and a regression the writer reports goes in the note's `## Keeps breaking` section.
 - A regression whose fixes changed no test file gets a board task for one, and the app files it, not the writer.
 - Each repository's Claude Code auto-memory is folded into its note, because runs no longer load it.
+- A night's prompt is fitted under one argument's limit before anything in it is claimed.
 - What this does not cover.
 
 ## [Landing: a night on a branch, and when its signatures are claimed](dreaming/landing.md)

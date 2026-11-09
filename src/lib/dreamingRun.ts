@@ -6,6 +6,7 @@ import {
   buildProjectSection,
   closedProjectTasks,
   fileRegressionTasks,
+  fitBatches,
   finishedProjectRuns,
   groupProjectRuns,
   memoryDirOf,
@@ -549,7 +550,9 @@ export function startDreamingWriter(opts: {
   projects?: ProjectBatch[];
 }): NightResult {
   const { night, now, root, settings, selected } = opts;
-  const projects = opts.projects ?? [];
+  // Fitted before anything is claimed from it, so a run or task cut for room
+  // stays unread and a later night is shown it.
+  const projects = fitBatches(opts.projects ?? [], (batches) => buildDreamingPrompt(selected, night, batches));
   const projectRuns = projects.flatMap((batch) =>
     batch.runs.map((run) => ({ runId: run.runId, repository: run.repository })),
   );

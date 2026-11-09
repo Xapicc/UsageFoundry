@@ -209,6 +209,39 @@ export function citedTaskIds(text: string, selfId: string, ids: readonly string[
 }
 
 /**
+ * The most a night's whole prompt may be, in characters.
+ *
+ * The prompt reaches the CLI as one argument, and Linux refuses any single
+ * argument over 128 KiB (`MAX_ARG_STRLEN`) with `E2BIG` before the CLI starts:
+ * the night of 2026-11-09 built 172,508 characters and failed in nine seconds,
+ * having written nothing. 100,000 leaves room for multi-byte text.
+ */
+export const MAX_PROMPT_CHARS = 100_000;
+
+/**
+ * `batches` cut until `render` of them fits `max`: the oldest run or task of the
+ * repository holding the most is dropped first, one at a time, so every
+ * repository keeps its newest work. What is dropped is not shown, so not
+ * claimed, and a later night reads it while it is inside the look-back.
+ */
+export function fitBatches(
+  batches: readonly ProjectBatch[],
+  render: (batches: readonly ProjectBatch[]) => string,
+  max: number = MAX_PROMPT_CHARS,
+): ProjectBatch[] {
+  let fitted = batches.map((b) => ({ ...b, runs: [...b.runs], tasks: [...b.tasks] }));
+  while (fitted.length > 0 && render(fitted).length > max) {
+    const largest = fitted.reduce((a, b) => (b.runs.length + b.tasks.length > a.runs.length + a.tasks.length ? b : a));
+    if (largest.runs.length + largest.tasks.length === 0) break;
+    // Runs and tasks are held newest first; the last of the longer list goes.
+    if (largest.runs.length >= largest.tasks.length) largest.runs.pop();
+    else largest.tasks.pop();
+    fitted = fitted.filter((b) => b.runs.length + b.tasks.length > 0);
+  }
+  return fitted;
+}
+
+/**
  * Tasks closed within the look-back on a folder, with their last two notes,
  * their runs and the earlier tasks they name. `learned` is filtered by
  * `withProjectTasks`, so the query does not need the ledger.

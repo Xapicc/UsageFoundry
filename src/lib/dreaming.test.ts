@@ -7,7 +7,9 @@ import { dayKey, rollUp, selectWritable, signatureOf, type ErrorObservation } fr
 import {
   buildProjectSection,
   citedTaskIds,
+  fitBatches,
   groupProjectRuns,
+  MAX_PROMPT_CHARS,
   isTestPath,
   memoryDirOf,
   parseRegressionLines,
@@ -473,6 +475,27 @@ describe("the project pass's board half", () => {
     } finally {
       fsMod.rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  it("cuts a night's batches to fit one argument, oldest work first, and never below empty", () => {
+    // The prompt is one argv string, and Linux refuses one over 128 KiB with
+    // E2BIG: a night that does not fit writes nothing at all.
+    const runs = (n: number): ProjectRun[] =>
+      Array.from({ length: n }, (_, i) => ({
+        runId: `r${i}`, repository: "/workspace/UsageFoundry", status: "completed", stopReason: null,
+        needsReviewReason: null, landed: false, finishedAt: 100 - i, task: "t", report: "x".repeat(1_000),
+      }));
+    const big = [{ name: "UsageFoundry", runs: runs(30), tasks: [] }, { name: "Dockrac", runs: runs(5), tasks: [] }];
+    const render = (b: readonly { runs: unknown[] }[]) => "y".repeat(b.reduce((n, x) => n + x.runs.length * 1_000, 0));
+    const fitted = fitBatches(big, render, 20_000);
+    assert.equal(render(fitted).length <= 20_000, true);
+    assert.deepEqual(fitted.map((b) => [b.name, b.runs.length]), [["UsageFoundry", 15], ["Dockrac", 5]]);
+    assert.equal(fitted[0].runs[0].runId, "r0", "the newest run is kept");
+    assert.equal(big[0].runs.length, 30, "the batches passed in are not changed");
+    assert.deepEqual(fitBatches(big, () => "z".repeat(50), 10), [], "nothing fits: nothing is shown, so nothing is claimed");
+    // The real prompt, at the real limit, with the real caps.
+    const real = buildDreamingPrompt([], "2026-11-10", fitBatches(big.map((b) => ({ ...b, runs: runs(20).map((r) => ({ ...r, report: "z".repeat(5_000), task: "t".repeat(2_000) })) })), (b) => buildDreamingPrompt([], "2026-11-10", b)));
+    assert.equal(real.length <= MAX_PROMPT_CHARS, true);
   });
 
   it("knows a test by the layouts of the repositories here", () => {
