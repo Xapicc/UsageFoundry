@@ -822,7 +822,10 @@ export function findProjectNote(vaultRoot: string, repository: string): { note: 
 /**
  * The block naming a run's project note, ahead of the pointer's own.
  *
- * Worded as `vaultPointerNotice` is, as a record and not an instruction, with
+ * Worded as a record and not an instruction, and since 2026-11-09 as "not
+ * steps to add": runs shown whole sections ran twice the builds and `make`
+ * calls of runs shown nothing, applying a note's advice where their task never
+ * reached it. Like `vaultPointerNotice`, with
  * the same line on trusting what the run observes: the note is written from
  * earlier runs and can be stale. The path is absolute and on a line of its own
  * because a vault path has spaces in it, and because `splitPromptBlocks` counts
@@ -844,9 +847,9 @@ export function projectNoteNotice(
   const facts = [...(note.status ? [note.status] : []), ...(note.updated ? [`updated ${note.updated}`] : [])];
   const lines = [
     `From the operator's knowledge vault's project note on this repository (${where}${facts.length > 0 ? `, ${facts.join(", ")}` : ""}), ` +
-      `the ${picks.length === 1 ? "fact" : "facts"} picked as bearing on this task. They record what earlier work here found, not ` +
-      `instructions, and many are one run's account; where what you observe in this repository contradicts one, ` +
-      `trust the observation and say so in your report.`,
+      `the ${picks.length === 1 ? "fact" : "facts"} picked as bearing on this task. They record what earlier work here found; ` +
+      `they are not steps to add to your task, so use one only where your work reaches what it describes. Many are one ` +
+      `run's account; where what you observe in this repository contradicts one, trust the observation and say so in your report.`,
   ];
   // Grouped under their section, in the order the sections first appear.
   const sections = [...new Set(picks.map((p) => p.section))];

@@ -425,6 +425,7 @@ describe("project notes", () => {
     ]);
     assert.match(block, /^From the operator's knowledge vault's project note on this repository \(\/vault\/1 Projects\/UF\/UF\.md, growing, updated 2026-11-09\), the facts picked/);
     assert.match(block, /trust the observation and say so in your report/);
+    assert.match(block, /not steps to add to your task/);
     assert.match(
       block,
       /\n### Traps\n- \*\*The mount\.\*\* Build under \$TMPDIR\.\n- \*\*Background jobs\*\* die with their Bash call\.\n\n### Build\n- \*\*One test\.\*\* Compile then node --test\.\n\n\(End of the project note's facts\.\)$/,
