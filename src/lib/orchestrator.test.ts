@@ -147,6 +147,7 @@ const {
   selectCycleAdapter,
   agentCanCreateIn,
   codexWritableRoots,
+  cycleReadBoundary,
   startsFresh,
   selectPromotable,
   stopRun,
@@ -6258,6 +6259,97 @@ describe("sandboxSettings — what one child may write", () => {
       // with no off switch an operator can reach.
       assert.equal("enabled" in overlay.sandbox, false);
     }
+  });
+});
+
+/**
+ * What a work cycle's sandboxed `Bash` may not read.
+ *
+ * `sandboxSettings`' grounds for the read side: under the managed sandbox the
+ * CLI's auto-allow approved a cycle's `cat` of another repository on the mount
+ * and printed it, so an entry missing here is a reach nothing reports, and one
+ * too many is a build failing inside a tool call nothing reads. The case that
+ * withholds the boundary is the one measured to fail every command.
+ */
+describe("cycleReadBoundary — what a cycle's Bash may not read", () => {
+  const ws2 = path.join(tmp, "ws2");
+  const repo = `${ws}/RepoOne`;
+  const own = `${ws}/.uf-worktrees/repoone-1`;
+  const isolatedSet = [own, `${repo}/.git`, "/tmp"];
+  const base = { workspaceRoots: [ws, ws2], vaultPath: null, folderRepo: null };
+
+  it("denies every slot and gives an isolated run back its worktree and .git, never the main checkout", () => {
+    const boundary = cycleReadBoundary({ ...base, writableRoots: isolatedSet, workDir: own, repoRoot: repo, folderRepo: repo });
+    assert.deepEqual(boundary, { denyRead: [ws, ws2], allowRead: [own, `${repo}/.git`] });
+  });
+
+  it("gives a folder run its folder and the vault, and drops a slot that is inside them", () => {
+    const vault = `${ws}/Notes`;
+    assert.deepEqual(
+      cycleReadBoundary({ ...base, writableRoots: [repo], workDir: repo, repoRoot: null, folderRepo: repo, vaultPath: vault }),
+      { denyRead: [ws, ws2], allowRead: [repo, vault] },
+    );
+    // A run on the whole slot reads it all: nothing on that slot is outside it.
+    assert.deepEqual(
+      cycleReadBoundary({ ...base, writableRoots: [ws], workDir: ws, repoRoot: null }),
+      { denyRead: [ws2], allowRead: [ws] },
+    );
+    assert.equal(cycleReadBoundary({ ...base, workspaceRoots: [ws], writableRoots: [ws], workDir: ws, repoRoot: null }), null);
+  });
+
+  it("withholds it where an entry read back would land on a path the cycle writes", () => {
+    // Measured: a run on a subdirectory given its repository back had its own
+    // folder bound read-only over, and bwrap failed every command.
+    const sub = `${repo}/packages/a`;
+    assert.equal(cycleReadBoundary({ ...base, writableRoots: [sub], workDir: sub, repoRoot: null, folderRepo: repo }), null);
+    // A vault writer working inside the vault, and an isolated one whose `.git` is.
+    assert.equal(
+      cycleReadBoundary({ ...base, writableRoots: [sub], workDir: sub, repoRoot: null, folderRepo: null, vaultPath: repo }),
+      null,
+    );
+    assert.equal(cycleReadBoundary({ ...base, writableRoots: isolatedSet, workDir: own, repoRoot: repo, vaultPath: repo }), null);
+    // An entry inside a writable one is never bound read-only, so it hides nothing.
+    assert.deepEqual(
+      cycleReadBoundary({ ...base, writableRoots: [repo], workDir: repo, repoRoot: null, vaultPath: `${repo}/notes` }),
+      { denyRead: [ws, ws2], allowRead: [repo, `${repo}/notes`] },
+    );
+  });
+
+  it("is withheld with the write set, and for a path the CLI reads as a glob", () => {
+    assert.equal(cycleReadBoundary({ ...base, writableRoots: null, workDir: repo, repoRoot: null }), null);
+    assert.equal(cycleReadBoundary({ ...base, writableRoots: [], workDir: repo, repoRoot: null }), null);
+    assert.equal(
+      cycleReadBoundary({ ...base, workspaceRoots: [ws, `${tmp}/w[2]`], writableRoots: [repo], workDir: repo, repoRoot: null }),
+      null,
+    );
+  });
+
+  it("rides the cycle's one --settings beside the write set, and never without it", () => {
+    const opts = {
+      prompt: "do the thing",
+      model: null,
+      permissionMode: "acceptEdits" as const,
+      resumeSessionId: null,
+      isolated: true,
+      maxRunCostUSD: null,
+      spentGuardUSD: 0,
+      headroomUSD: null,
+    };
+    const readBoundary = { denyRead: [ws], allowRead: [own] };
+    const filesystemOf = (args: string[]) =>
+      (JSON.parse(args[args.indexOf("--settings") + 1]) as { sandbox?: { filesystem: Record<string, unknown> } })
+        .sandbox?.filesystem;
+    for (const resumeSessionId of [null, "session-1"]) {
+      assert.deepEqual(filesystemOf(buildArgs({ ...opts, resumeSessionId, writableRoots: isolatedSet, readBoundary })), {
+        allowWrite: isolatedSet,
+        denyRead: [ws],
+        allowRead: [own],
+      });
+    }
+    assert.equal(filesystemOf(buildArgs({ ...opts, writableRoots: null, readBoundary })), undefined);
+    assert.deepEqual(filesystemOf(buildArgs({ ...opts, writableRoots: isolatedSet, readBoundary: null })), {
+      allowWrite: isolatedSet,
+    });
   });
 });
 

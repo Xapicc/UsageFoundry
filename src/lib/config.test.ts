@@ -6,6 +6,7 @@ import {
   matchFolderKey,
   selectGithubToken,
   unmountedWorkspaceRefusal,
+  workspaceSlotPaths,
 } from "./config";
 
 /**
@@ -176,5 +177,25 @@ describe("matchFolderKey", () => {
     // Segment-wise rather than by prefix: `acme/web` must not claim
     // `acme/web-legacy`, which is a different repository with a different token.
     assert.equal(matchFolderKey("/workspace/acme/web-legacy", ["acme/web"], mounts), null);
+  });
+});
+
+/**
+ * Every slot a work cycle's sandbox denies, which is not the picker's list.
+ *
+ * Compose mounts all four slots and points an unset one at the first
+ * workspace, so a slot switched off by its empty label is a second path into
+ * that workspace. Left off this list it is a read nothing reports.
+ */
+describe("workspaceSlotPaths", () => {
+  it("keeps the slots an empty label switches off, once each", () => {
+    const mounts = [{ id: "workspace", label: "Workspace", path: "/workspace" }];
+    assert.deepEqual(
+      workspaceSlotPaths("Workspace=/workspace|=/workspace2|=/workspace3|=/workspace4", mounts),
+      ["/workspace", "/workspace2", "/workspace3", "/workspace4"],
+    );
+    assert.deepEqual(workspaceSlotPaths("Code=/srv/code\n/srv/other/\n", []), ["/srv/code", "/srv/other"]);
+    // With WORKSPACE_ROOTS unset the one mount is WORKSPACE_ROOT's.
+    assert.deepEqual(workspaceSlotPaths("", mounts), ["/workspace"]);
   });
 });

@@ -1739,6 +1739,14 @@ export function buildArgs(opts: {
    */
   writableRoots?: readonly string[] | null;
   /**
+   * What the cycle's sandboxed `Bash` may not read, and what it reads back
+   * inside that: `cycleReadBoundary` in `orchestrator.ts`, which carries why.
+   * Emitted beside the write set and withheld wherever it is, for
+   * `sandboxOverlay`'s reason with `denyRead`. Ignored by `buildCodexArgs`,
+   * whose sandbox takes no read list.
+   */
+  readBoundary?: { denyRead: readonly string[]; allowRead: readonly string[] } | null;
+  /**
    * `cycleEnvPins` of the environment this cycle is spawned with, which
    * `buildArgs` puts in the same `--settings` as the write set. Ignored by
    * `buildCodexArgs`: `codex exec` reads no `.claude/settings.json`. Null or
@@ -2068,9 +2076,13 @@ export function buildArgs(opts: {
     ...(opts.writableRoots && opts.writableRoots.length > 0
       ? {
           sandbox: {
-            filesystem: vaultReadOnly
-              ? { allowWrite: opts.writableRoots, denyWrite: [vaultReadOnly] }
-              : { allowWrite: opts.writableRoots },
+            filesystem: {
+              allowWrite: opts.writableRoots,
+              ...(vaultReadOnly ? { denyWrite: [vaultReadOnly] } : {}),
+              ...(opts.readBoundary
+                ? { denyRead: opts.readBoundary.denyRead, allowRead: opts.readBoundary.allowRead }
+                : {}),
+            },
           },
         }
       : {}),

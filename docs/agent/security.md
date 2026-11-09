@@ -125,6 +125,16 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - This stops the search tools granting more than `Read`; it does not confine a cycle's reads.
 - The chat keeps the bare `SEARCH_TOOLS`.
 
+## [What a work cycle's Bash may read](security/cycle-bash-reads.md)
+
+- Under the managed sandbox, a work cycle's `Bash` read every repository on the mount, because the sandbox's auto-allow approves a command before the CLI's path checks and the sandbox binds `/` readable.
+- So every workspace slot is a sandbox `denyRead`, and `allowRead` gives back what the cycle works in, through `cycleReadBoundary` beside the cycle's write set.
+- Turning the auto-allow off, as the resolver does, was the other candidate and was rejected.
+- A switched-off slot is denied too, because compose still mounts it as a second path to the first workspace.
+- An entry given back that holds a path the cycle writes withholds the whole boundary, so a run on a repository's subdirectory keeps the reach.
+- What it costs is a cycle's reads of the rest of the mount.
+- What it does not cover.
+
 ## [What a work cycle loads from directories that are not its own](security/project-config-discovery.md)
 
 - An isolated run reads its project config from its own worktree, through `--project-config-root <workDir>`, because without the flag the CLI reads part of it from the main checkout.

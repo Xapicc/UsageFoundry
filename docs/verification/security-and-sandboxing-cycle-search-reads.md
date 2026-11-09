@@ -59,9 +59,5 @@ stacks' grants rode the same flag in every case.
 - **A vault reader's `Grep` of the vault under the scoped pair.** Inferred from
   the scratch `TMPDIR`, which rides the same `additionalDirectories` key. Check:
   this rig with the vault skill on and a `Grep` of the vault path.
-- **A cycle's sandboxed `Bash` read outside its checkout under the managed
-  sandbox.** Inferred from the resolver's entry in
-  `security-and-sandboxing-assist-reads.md`; nested `bwrap` was not retried
-  here. Check: that file's pid-padding recipe with a cycle's `cat`.
 - **The root server with the uid drop.** Not run; every case here is uid 1000.
 - **A plan-mode cycle stock and from a worktree.** Board task `9d35ebde`.
