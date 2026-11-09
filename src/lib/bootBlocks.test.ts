@@ -985,3 +985,72 @@ describe("a review block's reviews across a restart", () => {
     assert.equal(workflows.instanceSpend(instanceId).spentUSD.toFixed(4), "0.0500", "the second restart banked it again");
   });
 });
+
+/**
+ * The sentence a crash writes on a run it left `running`, which names the
+ * command to pick the session back up by hand. A Codex run's `session_id` is a
+ * Codex thread id, and the boot branch named `claude --resume` for it whatever
+ * the provider was, so the one place that read the row as Claude was the one
+ * that told the operator what to type. `exitStopReason` has the same rule for a
+ * cycle that could not resume; both go through `handResumeCommand`.
+ *
+ * Driven through `reconcileOnBoot` over a seeded row because the sentence is
+ * built inside it, from the row's own `provider` and `session_id`.
+ */
+describe("the stop reason a restart writes on a run it found running", () => {
+  const RESTARTED = "The server restarted while this run was in progress.";
+
+  function seedRunning(id: string, provider: string | null, sessionId: string | null): void {
+    const now = Date.now();
+    dbMod
+      .db()
+      .prepare(
+        `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations,
+                           created_at, started_at, provider, session_id)
+         VALUES (?, ?, 'build it', 'running', '{"maxIterations":1}', 1, 1, ?, ?, ?, ?)`,
+      )
+      .run(id, path.join(root, "workspace"), now, now, provider, sessionId);
+  }
+
+  async function reasonAfterBoot(
+    provider: string | null,
+    sessionId: string | null,
+  ): Promise<string | null> {
+    seedRunning("crashed", provider, sessionId);
+    await orch.reconcileOnBoot();
+    const row = dbMod
+      .db()
+      .prepare("SELECT status, stop_reason FROM runs WHERE id = 'crashed'")
+      .get() as { status: string; stop_reason: string | null };
+    assert.equal(row.status, "failed");
+    return row.stop_reason;
+  }
+
+  it("names `codex resume` with the thread id for a Codex run", async () => {
+    assert.equal(
+      await reasonAfterBoot("codex", "thread-1"),
+      `${RESTARTED} To pick up where it left off: codex resume thread-1`,
+    );
+  });
+
+  it("names `claude --resume` with the session id for a Claude run", async () => {
+    assert.equal(
+      await reasonAfterBoot("claude", "sess-1"),
+      `${RESTARTED} To pick up where it left off: claude --resume sess-1`,
+    );
+  });
+
+  it("names `claude --resume` for a local run, which is Claude Code", async () => {
+    assert.equal(
+      await reasonAfterBoot("local", "sess-1"),
+      `${RESTARTED} To pick up where it left off: claude --resume sess-1`,
+    );
+  });
+
+  it("names no command for a run that never reported a session, whichever CLI", async () => {
+    for (const provider of ["claude", "codex"]) {
+      dbMod.db().prepare("DELETE FROM runs").run();
+      assert.equal(await reasonAfterBoot(provider, null), RESTARTED, provider);
+    }
+  });
+});
