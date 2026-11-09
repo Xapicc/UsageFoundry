@@ -90,6 +90,35 @@ test("the head's two percentages are the two figures the line names", () => {
   assert.match(html, /80\.0%/);
 });
 
+test("a full bar says the limit is reached instead of printing a range it cannot draw", () => {
+  // $12.50 of a $10.00 limit with the guard at $13.40: the fill and the band
+  // both clamp to the track, so the old head's "125.0% – 134.0%" named a span
+  // no bar showed, beside window meters whose second figure is a hatched one.
+  const html = render({ spentUSD: 12.5, spentGuardUSD: 13.4 });
+  assert.match(html, /Limit reached/);
+  assert.doesNotMatch(html, /125\.0%|134\.0%/, "no percentage past the track");
+  assert.doesNotMatch(html, /–/, "no range in the head");
+  assert.doesNotMatch(html, /hatched/, "no band the track cannot show");
+  // The words are what a screen reader gets too: aria-valuenow stops at 100.
+  assert.match(html, /aria-valuenow="100"/);
+  assert.match(html, /aria-valuetext="Limit reached"/);
+  // The figures that explain it stay where they were.
+  assert.match(html, /\$12\.50 of \$10\.00; the guard reads \$13\.40/);
+});
+
+test("the head changes at the limit and not before it", () => {
+  // Exactly at the limit the bar is full and a band past it has no room.
+  assert.match(render({ spentUSD: 10, spentGuardUSD: 10.5 }), /Limit reached/);
+
+  // A guard reading past the limit with the measured figure under it still has
+  // a band on the track, from the fill to the end, so both ends are printed.
+  const under = render({ spentUSD: 9.5, spentGuardUSD: 10.5 });
+  assert.doesNotMatch(under, /Limit reached/);
+  assert.match(under, /95\.0%/);
+  assert.match(under, /105\.0%/);
+  assert.match(under, /hatched/);
+});
+
 test("with no limit the line says what each figure is", () => {
   // The shipped default. "$8.00 spent" was an over-count wearing a
   // measurement's label, on the one branch whose caveat had been left behind

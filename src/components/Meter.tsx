@@ -197,7 +197,8 @@ export function Meter({
   detail?: string;
   /**
    * Replaces the percentage in the head, for readings where the raw pair says
-   * more than the ratio does ("2/5" over "40.0%"). Ignored when the fraction is
+   * more than the ratio does ("2/5" over "40.0%"), or to say in words what a
+   * figure past the end of the track cannot show. Ignored when the fraction is
    * unknown — that state must keep saying so rather than showing any number.
    */
   value?: string;
@@ -256,7 +257,14 @@ export function Meter({
       <div
         className={`flex items-baseline justify-between gap-3 text-xs text-ink-muted ${sz.head}`}
       >
-        <span>{label}</span>
+        {/* `text-balance` because the label is the part that gives (below), and
+            a label that gives by one word is the worst way to: the ascii skin's
+            mono face is wider than the proportional one, so at 390px "Spent by
+            everything this app runs" overran its line by six pixels and left
+            "runs" alone on the second. Balanced, the same wrap is two even
+            lines. It does nothing to a label that fits, so the default skin
+            draws what it did. */}
+        <span className="text-balance">{label}</span>
         {/* An unknown reading is never scaled up with the size: it is a
             statement that there is no figure, and setting it in the headline
             weight the known reading uses makes absence look like a value. */}
@@ -297,9 +305,12 @@ export function Meter({
         aria-valuenow={known ? Math.round(clamped * 100) : undefined}
         aria-valuemin={0}
         aria-valuemax={100}
-        // Spoken instead of the bare percentage in the two cases where the
-        // number alone misleads: no ceiling at all, and a guard reading that
-        // sits above the visible bar. The second reads its explanation off the
+        // Spoken instead of the bare percentage in the three cases where the
+        // number alone misleads: no ceiling at all, a guard reading that sits
+        // above the visible bar, and a reading at or past the end of the track,
+        // where `aria-valuenow` has stopped at 100 and the head is the only
+        // thing that still says how far (or, with a caller's `value`, that the
+        // limit was reached at all). The second reads its explanation off the
         // caller — a sighted reader has the hatch, the two readings and the
         // card's own prose to tell the bands apart, and this sentence is all a
         // screen reader gets. It quotes the head's own two readings rather than
@@ -310,7 +321,9 @@ export function Meter({
             ? unknownHint
             : hasUpper
               ? `${reading}, up to ${upperReading} ${upperHint}`
-              : undefined
+              : fraction >= 1
+                ? (reading ?? undefined)
+                : undefined
         }
         aria-label={label}
       >

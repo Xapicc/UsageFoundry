@@ -44,6 +44,30 @@ import { Hint } from "./ui/Hint";
  * nothing on the bar to explain it, reading as two measurements that happen to
  * agree rather than as one.
  *
+ * ## What the head says once the bar is full
+ *
+ * `Meter` clamps the solid fill and the hatched band to the track, so an install
+ * whose measured spend has reached its limit draws two bars of the same length:
+ * the band has no room to be seen. The head used to go on printing the pair —
+ * "125.0% – 134.0%" — and a reader who has learnt that a second figure in a head
+ * is a hatched span on the bar (the window meters beside it draw one) was left
+ * looking for a span the bar cannot show, with nothing in words saying the limit
+ * was exceeded: the one sentence that did was the detail line below.
+ *
+ * From `spentUSD >= limitUSD` the head therefore says **"Limit reached"** in
+ * place of both percentages, and the band is not passed at all. The condition
+ * is the guard's own (`budget.ts` refuses a run once the guard's reading is at
+ * the limit) applied to the measured figure, because that is the one the solid
+ * fill is drawn to; the guard can refuse earlier, which is the partly drawn
+ * band below. A percentage was not kept beside the words because the detail
+ * line under the bar already divides out to it ("$12.50 of $10.00; the guard
+ * reads $13.40") and the head has no room to spare: at 390px the ascii skin's
+ * label and this reading share one line.
+ *
+ * Below the limit nothing changes, including a guard reading that is past it
+ * while the measured figure is not: that band is partly on the track, from the
+ * fill to the end, and its head still prints both ends.
+ *
  * ## Why the over-count caveat is not in the branch
  *
  * Both figures count a run that was alive inside the window in full — an
@@ -57,6 +81,7 @@ import { Hint } from "./ui/Hint";
 export function InstallSpendCard({ install }: { install: InstallSpendDTO }) {
   const { limitUSD, spentUSD, spentGuardUSD, windowHours, codexRuns, codexTokens } = install;
   const guarded = spentGuardUSD > spentUSD;
+  const limitReached = limitUSD !== null && spentUSD >= limitUSD;
 
   const detail =
     limitUSD === null
@@ -73,7 +98,10 @@ export function InstallSpendCard({ install }: { install: InstallSpendDTO }) {
       <Meter
         label="Spent by everything this app runs"
         fraction={limitUSD === null ? null : spentUSD / limitUSD}
-        upperFraction={limitUSD === null ? null : spentGuardUSD / limitUSD}
+        upperFraction={
+          limitUSD === null || limitReached ? null : spentGuardUSD / limitUSD
+        }
+        value={limitReached ? "Limit reached" : undefined}
         unknownHint="no install limit set"
         detail={detail}
       />

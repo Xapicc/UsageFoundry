@@ -718,8 +718,7 @@ function usageWithSeverityAndInstallOverLimit(real) {
  *
  * The session is the longest line under any meter on the dashboard — "Ceiling
  * $40.00 API-equivalent: your $50.00 less 20.0% reserve · token ceiling 38.0%" —
- * and so the likeliest to wrap at 390; the pinned note, which prints a full
- * locale date-time with seconds, is the second.
+ * and so the likeliest to wrap at 390; the pinned note is the second.
  *
  * One visit for the pin and the typed ceilings because they are one install:
  * `windowCardNotes` calls a reset "pinned" only while the provider named no
@@ -919,7 +918,8 @@ function withTypedCeilingWindows(real, fixtureName, spec) {
  * The `/api/usage` answers a visit can be given, each with the sentence the
  * harness uses when the page never asked for it.
  *
- * `expectText`, where present, is text the served page must print. It is the
+ * `expectText`, where present, is text the served page must print — a string,
+ * or a RegExp for a line that carries an instant the server's clock chose. It is the
  * harness's check that a fixture still reaches the state it is named for, for the
  * keys `requireKeys` cannot see — a field that is `null` in the sandbox's real
  * response, so there is nothing to look a key up in. It is not an assertion about
@@ -949,11 +949,12 @@ const USAGE_FIXTURES = {
     drew: "the warn and danger fills and the install card over its limit",
     // Every figure here is a number the fixture set, but what is asserted is
     // that the page printed it: the two heads are what say which side of 0.7
-    // and 0.9 a meter was drawn on, and "125.0%" is the head past a full bar.
+    // and 0.9 a meter was drawn on, and "Limit reached" is the install's head
+    // once its bar is full, where it used to print a range the bar could not show.
     expectText: [
       "78.0%",
       "93.0% – 97.0%",
-      "125.0% – 134.0%",
+      "Limit reached",
       "$12.50 of $10.00; the guard reads $13.40",
     ],
   },
@@ -967,6 +968,11 @@ const USAGE_FIXTURES = {
       "Ceiling $40.00 API-equivalent: your $50.00 less 20.0% reserve · token ceiling 38.0%",
       "Ceiling 1.20M raw tokens: your 1.50M less 20.0% reserve",
       "Window start set by a manual reset",
+      // A pattern because the instant is the server's clock: the pin is 2.5 hours
+      // back, so it prints a bare time except in the first 2.5 hours of a day,
+      // when it prints a date as well. The numeric `toLocaleString()` this
+      // replaced ("11/9/2026, 10:21:12 AM") matches neither shape.
+      /usage before (?:\S+ \d{1,2}, )?\d{2}:\d{2}(?: [AP]M)? is excluded here/,
       "Not projected to run out",
     ],
   },
@@ -1564,9 +1570,10 @@ async function checkPage(context, baseUrl, route, width, skin, usageFixture = nu
       if (fixture.count > 0 && (usageFixture.expectText ?? []).length > 0) {
         const printed = await page.evaluate(() => document.body.innerText);
         for (const text of usageFixture.expectText) {
-          if (!printed.includes(text)) {
+          const found = typeof text === "string" ? printed.includes(text) : text.test(printed);
+          if (!found) {
             problems.push(
-              `usage fixture was served but the page never printed "${text}": ` +
+              `usage fixture was served but the page never printed ${typeof text === "string" ? `"${text}"` : text}: ` +
                 `this visit did not draw ${usageFixture.drew}`,
             );
           }

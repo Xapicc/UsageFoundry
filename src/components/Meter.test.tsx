@@ -245,6 +245,42 @@ test("a band nobody draws is announced as nothing at all", () => {
   assert.match(html, /aria-valuenow="40"/);
 });
 
+test("a reading at or past the end of the track is spoken, not the 100 it is capped to", () => {
+  // `aria-valuenow` cannot exceed `aria-valuemax`, so a window at 105% reads to
+  // a screen reader as exactly full while the head says 105.0%.
+  const over = renderToStaticMarkup(<Meter label="w" fraction={1.05} />);
+  assert.match(over, /aria-valuenow="100"/);
+  assert.equal(announced(over), "105.0%");
+
+  // A caller's own words are the head, so they are what is spoken.
+  const worded = renderToStaticMarkup(
+    <Meter label="w" fraction={1.25} value="Limit reached" />,
+  );
+  assert.equal(announced(worded), "Limit reached");
+
+  // Short of the end of the track the bare value is the whole reading.
+  const under = renderToStaticMarkup(<Meter label="w" fraction={0.99} />);
+  assert.equal(announced(under), null);
+});
+
+test("a label that has to give wraps evenly instead of stranding a word", () => {
+  // Under the ascii skin at 390px the install card's label overran its line by
+  // six pixels beside "no install limit set" and left "runs" alone on a second
+  // line. The label is the part of the head that gives, so the fix is in how it
+  // breaks, and `text-balance` is a no-op on a label that fits — which is every
+  // label under the default skin.
+  for (const size of SIZES) {
+    const html = renderToStaticMarkup(
+      <Meter label="Spent by everything this app runs" fraction={null} size={size} />,
+    );
+    assert.match(
+      html,
+      /<span class="text-balance">Spent by everything this app runs<\/span>/,
+      `${size}: the label must be allowed to balance`,
+    );
+  }
+});
+
 test("a supplied value is suppressed when the fraction is unknown", () => {
   // `value` exists for readings where the raw pair says more than the ratio
   // ("2/5"). With no ceiling there is no pair, and any number in that slot

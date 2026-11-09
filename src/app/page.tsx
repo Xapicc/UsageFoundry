@@ -12,6 +12,7 @@ import { UsageNotices } from "@/components/UsageNotices";
 import { WaitingOnYou } from "@/components/WaitingOnYou";
 import { WindowHead, resetText } from "@/components/WindowHead";
 import {
+  fmtInstant,
   isProjectable,
   outlookLine,
   windowOutlook,
@@ -493,7 +494,7 @@ export default function Dashboard() {
                 Window start set by a <Link href="/settings">manual reset</Link>:
                 usage before{" "}
                 <span className="tabular-nums">
-                  {new Date(s.session.startsAt).toLocaleString()}
+                  {fmtInstant(s.session.startsAt, s.now)}
                 </span>{" "}
                 is excluded here and from the budget guard.
               </div>

@@ -33,6 +33,24 @@
   sentence back in the compiled module failed the first two cases and not the
   third. **Caveat:** a unit test over a built snapshot, not a page.
 
+- **The install card at its limit says "Limit reached" and speaks it,
+  2026-11-09.** Against `.next/standalone/server.js` (Next 15.5.24, headless
+  Chromium), `npm run smoke-pages` was 132/132 clean, and a throwaway copy of
+  it printed every `[role=progressbar].uf-meter`'s head, `aria-valuenow` and
+  `aria-valuetext` on `/ [warn + danger meters + install over limit]` ($12.50 of
+  a $10.00 limit, guard $13.40). The install meter: head "Limit reached",
+  `aria-valuenow` 100, `aria-valuetext` "Limit reached", every ascii cell filled
+  and no hatched cell. Before, from board task cd4bc686's reading of the same
+  visit: head "125.0% – 134.0%" over a bar with no band. The session (78.0%, no
+  `aria-valuetext`) and the week (93.0% – 97.0%, "93.0%, up to 97.0% counting
+  spend since Anthropic’s last reading") are as they were, in both skins.
+  `InstallSpendCard.test.tsx`'s two new cases and `Meter.test.tsx`'s end-of-track
+  case went red with the change reverted in the compiled modules (3 of 27).
+  **Caveat:** invented figures, one fixture. A window meter at or past 100%
+  with a guard band was not drawn — there is no fixture — and by reading
+  `fractionOf` (unclamped) prints the same range on a clamped bar; filed as board
+  task 4e628739. No screen reader has announced "Limit reached".
+
 ## Not yet verified by hand
 
 - **No screen reader has announced either new sentence.** `aria-valuetext` is
