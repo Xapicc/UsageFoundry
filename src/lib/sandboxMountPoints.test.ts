@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import type { PlaceholderStats } from "./sandboxMountPoints";
+import type { MountPointResult, PlaceholderStats } from "./sandboxMountPoints";
 import {
   SANDBOX_CONFIG_DIR_NAMES,
   SANDBOX_CONFIG_DIR_REFUSED,
   SANDBOX_MOUNT_POINT_NAMES,
   SANDBOX_TREE_ROOT_EXCLUDES,
   SANDBOX_TREE_ROOT_NAMES,
+  ensureTreeMountPoints,
   isAbandonedMountPoint,
   sandboxMountPointDirs,
   sweepAbandonedMountPoints,
@@ -52,6 +54,75 @@ describe("sandboxMountPointDirs", () => {
 
   it("never invents an ancestor for a working directory at the root", () => {
     assert.deepEqual(sandboxMountPointDirs("/", () => true), ["/", "/"]);
+  });
+});
+
+/**
+ * Covers where one tree's placeholders land when the tree holds a link, and
+ * nothing else in that module.
+ *
+ * It earns a test because the fill runs as root under compose inside a checkout
+ * the agent writes, and following a link there is silent: the cycle spawns as
+ * it always does, and the only trace is a dozen agent-owned files in a directory
+ * the agent could not otherwise write. Driven through one tree rather than
+ * `ensureSandboxMountPoints`, which walks every ancestor to `/` and fills the
+ * real config directory — on this container `$TMPDIR` itself has a `.claude`,
+ * so a scratch tree there would have the test write into a directory other
+ * runs share.
+ */
+describe("ensureTreeMountPoints", () => {
+  const inScratch = (body: (scratch: string) => void): void => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "uf-mount-point-links-"));
+    try {
+      body(scratch);
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  };
+
+  it("does not follow a link at .claude, and says so instead of filling where it points", () => {
+    inScratch((scratch) => {
+      const slot = path.join(scratch, "slot");
+      const elsewhere = path.join(scratch, "elsewhere");
+      fs.mkdirSync(slot);
+      fs.mkdirSync(elsewhere);
+      fs.symlinkSync(elsewhere, path.join(slot, ".claude"));
+      const result: MountPointResult = { created: [], problems: [] };
+
+      ensureTreeMountPoints(slot, result);
+
+      assert.deepEqual(fs.readdirSync(elsewhere), []);
+      assert.deepEqual(result.created, []);
+      assert.deepEqual(result.problems, [
+        `${slot}/.claude: is a symbolic link, so no mount points were made in it`,
+      ]);
+      assert.equal(fs.lstatSync(path.join(slot, ".claude")).isSymbolicLink(), true);
+    });
+  });
+
+  it("does not follow a link planted at a placeholder's own name, the .gitignore's included", () => {
+    inScratch((scratch) => {
+      const slot = path.join(scratch, "slot");
+      const claude = path.join(slot, ".claude");
+      const elsewhere = path.join(scratch, "elsewhere");
+      const kept = path.join(elsewhere, "kept");
+      fs.mkdirSync(claude, { recursive: true });
+      fs.mkdirSync(elsewhere);
+      fs.writeFileSync(kept, "somebody's\n");
+      fs.symlinkSync(kept, path.join(claude, "settings.json"));
+      fs.symlinkSync(path.join(elsewhere, "skills"), path.join(claude, "skills"));
+      fs.symlinkSync(path.join(elsewhere, "gitignore"), path.join(claude, ".gitignore"));
+      const result: MountPointResult = { created: [], problems: [] };
+
+      ensureTreeMountPoints(slot, result);
+
+      assert.deepEqual(fs.readdirSync(elsewhere), ["kept"]);
+      assert.equal(fs.readFileSync(kept, "utf8"), "somebody's\n");
+      // The other ten are made as usual, which is what makes the `.gitignore`
+      // write happen at all.
+      assert.equal(result.created.length, SANDBOX_MOUNT_POINT_NAMES.length - 2);
+      assert.deepEqual(result.problems, []);
+    });
   });
 });
 
