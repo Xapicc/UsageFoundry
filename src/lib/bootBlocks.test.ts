@@ -1047,6 +1047,15 @@ describe("the stop reason a restart writes on a run it found running", () => {
     );
   });
 
+  // NULL is "not recorded" on the run page, but `selectCycleAdapter` spawns such
+  // a row as Claude Code, so the id it holds is a Claude Code session id.
+  it("names `claude --resume` for a run with no provider recorded", async () => {
+    assert.equal(
+      await reasonAfterBoot(null, "sess-1"),
+      `${RESTARTED} To pick up where it left off: claude --resume sess-1`,
+    );
+  });
+
   it("names no command for a run that never reported a session, whichever CLI", async () => {
     for (const provider of ["claude", "codex"]) {
       dbMod.db().prepare("DELETE FROM runs").run();
