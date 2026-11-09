@@ -1455,7 +1455,9 @@ async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
  * checkout, its `Grep` and `Glob` are granted for the checkout alone
  * (`assistAllowedTools`), and on 2.1.319 the setting refused it a granted
  * `go build -o /dev/null .` on a stock install while refusing none of its
- * `Bash` reads under the managed sandbox, whose auto-allow approved them first
+ * `Bash` reads under the managed sandbox, whose auto-allow approved them first.
+ * That auto-allow is now off for the resolver too (below), which closes the
+ * plain reads without the setting's cost
  * (`docs/agent/security/assist-read-boundary.md`).
  *
  * And, for the same two, no `Bash` command but what the CLI reads as read-only,
@@ -1466,11 +1468,25 @@ async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
  * `node --test` without an error. `useAutoModeDuringPlan: false` turned each of
  * those into a refusal while `git log`, `git diff` and a `cd` into the checkout
  * ahead of them still ran. `autoAllowBashIfSandboxed: false` changed nothing
- * measurable on the pin, where the sandbox's auto-allow approved none of them
- * in `plan`; it rides the write set so that no pin can approve a command for
- * being sandboxed. What neither stops, under the managed sandbox, is a
+ * measurable for them on the pin, where the sandbox's auto-allow approved none
+ * of them in `plan`. What neither stops, under the managed sandbox, is a
  * read-only command's output redirected into the write set outside the
  * checkout (`docs/agent/security/assist-bash-writes.md`).
+ *
+ * And, wherever there is a write set, no `Bash` command approved for being
+ * sandboxed, because under `acceptEdits` that approval comes before every path
+ * check. Measured on 2.1.319 through `startAssist` under the managed sandbox:
+ * the resolver's `cat` and `head` of files outside its checkout printed them,
+ * and an ungranted `node check.js` ran, though its prompt says it may run its
+ * granted commands and nothing else. With `autoAllowBashIfSandboxed: false`
+ * the reads were refused as a stock install refuses them and `node` as needing
+ * approval, while `go build ./...`, `go vet ./...` and `npm run check`, which
+ * allow rules name, and `ls` and `git status` in the checkout still ran. What
+ * it leaves is a granted command running code the resolver can write: a
+ * `go run` of a file it had just written, and a `python -c`, still printed the
+ * outside file. That reach is accepted rather than closed, for reasons in
+ * `docs/agent/security/assist-read-boundary.md`. A stock install has no
+ * sandbox to approve anything, so its argv carries no sandbox key.
  *
  * Always emitted, a stock install's argv included: the write set is withheld
  * where no managed sandbox exists, but a stock install's checkout redirects the
@@ -1487,9 +1503,7 @@ export function assistSettingsArgs(
     "--settings",
     JSON.stringify({
       env: cycleEnvPins(spawnEnv),
-      ...(sandbox && isPlan
-        ? { sandbox: { ...sandbox.sandbox, autoAllowBashIfSandboxed: false } }
-        : sandbox),
+      ...(sandbox ? { sandbox: { ...sandbox.sandbox, autoAllowBashIfSandboxed: false } } : {}),
       ...(isPlan
         ? {
             permissions: { blockReadsOutsideWorkingDirectories: true },
