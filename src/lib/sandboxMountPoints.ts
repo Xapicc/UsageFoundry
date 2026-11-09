@@ -291,13 +291,30 @@ export interface MountPointResult {
   problems: string[];
 }
 
-/** True when `<dir>/.claude` is a directory, and false for every other answer. */
-function hasClaudeDir(dir: string): boolean {
+/**
+ * What `<dir>/.claude` is, asked of that name and never of what it points at.
+ *
+ * `lstat`, because the answer decides where this server — root under compose —
+ * creates files and hands them to the agent's uid, and a checkout is the
+ * agent's to write: a `.claude` linked to any directory in one cycle is still
+ * there for the next spawn. `stat` answered "directory" for that link, and the
+ * twelve creates below and their `chownForChild` then landed in its target.
+ * `wx` cannot stand in for this, since it refuses a link only at the name it
+ * creates and never at a directory above it.
+ *
+ * `none` for everything else, which is what the `stat` this replaced answered
+ * false for: a missing name, made below for the working directory, or a file,
+ * which that `mkdir` then reports.
+ */
+function claudeDirAt(dir: string): "directory" | "link" | "none" {
+  let stats: fs.Stats;
   try {
-    return fs.statSync(path.join(dir, ".claude")).isDirectory();
+    stats = fs.lstatSync(path.join(dir, ".claude"));
   } catch {
-    return false;
+    return "none";
   }
+  if (stats.isSymbolicLink()) return "link";
+  return stats.isDirectory() ? "directory" : "none";
 }
 
 /**
@@ -393,27 +410,54 @@ export function ensureSandboxMountPoints(cwds: readonly string[]): MountPointRes
   }
 
   for (const cwd of cwds) {
-    for (const dir of sandboxMountPointDirs(cwd, hasClaudeDir)) {
+    // An ancestor whose `.claude` is a link is walked to rather than skipped,
+    // so that the line saying nothing was made there reaches the log: the CLI
+    // follows that link and applies its list there, so it is a tree bwrap
+    // will try to create in.
+    for (const dir of sandboxMountPointDirs(cwd, (d) => claudeDirAt(d) !== "none")) {
       if (seen.has(dir)) continue;
       seen.add(dir);
-      // Only ever for the working directory itself, and only when it is not
-      // already there: `sandboxMountPointDirs` returns an ancestor only when it
-      // has one, and an existing directory is the operator's or the CLI's — not
-      // this app's to re-own.
-      if (!hasClaudeDir(dir)) {
-        try {
-          fs.mkdirSync(path.join(dir, ".claude"), { recursive: true });
-          chownForChild(path.join(dir, ".claude"));
-        } catch (err) {
-          result.problems.push(`${dir}/.claude: ${(err as Error).message}`);
-          continue;
-        }
-      }
-      fillOneTree(dir, result);
+      ensureTreeMountPoints(dir, result);
     }
   }
 
   return result;
+}
+
+/**
+ * One tree's share of `ensureSandboxMountPoints`, and where its containment
+ * lives: whatever list of trees reaches here, a `.claude` that is a link is
+ * reported and never followed.
+ *
+ * Run anyway rather than refused, on `ensureSandboxMountPoints`' terms: the
+ * cycle spawns, its log says why this tree got nothing, and whatever bwrap
+ * then creates there it creates with the agent's own authority, which is all a
+ * link the agent planted should ever be worth.
+ *
+ * Exported so a test can reach one tree. The whole pass walks every ancestor to
+ * `/` and fills the real config directory, so no scratch tree can be driven
+ * through it without writing outside the scratch.
+ */
+export function ensureTreeMountPoints(dir: string, result: MountPointResult): void {
+  const claude = claudeDirAt(dir);
+  if (claude === "link") {
+    result.problems.push(`${dir}/.claude: is a symbolic link, so no mount points were made in it`);
+    return;
+  }
+  // Only ever for the working directory itself, and only when it is not
+  // already there: `sandboxMountPointDirs` returns an ancestor only when it
+  // has one, and an existing directory is the operator's or the CLI's — not
+  // this app's to re-own.
+  if (claude === "none") {
+    try {
+      fs.mkdirSync(path.join(dir, ".claude"), { recursive: true });
+      chownForChild(path.join(dir, ".claude"));
+    } catch (err) {
+      result.problems.push(`${dir}/.claude: ${(err as Error).message}`);
+      return;
+    }
+  }
+  fillOneTree(dir, result);
 }
 
 /**
