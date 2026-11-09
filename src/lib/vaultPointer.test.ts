@@ -13,9 +13,10 @@ import {
   noteShape,
   projectNoteNotice,
   projectNotePaths,
-  projectSectionCandidates,
+  projectFacts,
   projectSections,
-  sectionDigest,
+  readFactsVerdict,
+  renderFactsPrompt,
   pointerOutcome,
   querySystem,
   readProjectNote,
@@ -403,7 +404,7 @@ describe("project notes", () => {
     }
   });
 
-  it("says the note exists in one line when no section was picked, and inlines the sections that were", () => {
+  it("says the note exists in one line when nothing was picked, and inlines the facts that were, under their sections", () => {
     const note = {
       path: "1 Projects/UF/UF.md",
       status: "growing",
@@ -417,10 +418,17 @@ describe("project notes", () => {
       projectNoteNotice(note, "/vault"),
       "The operator's knowledge vault keeps a project note on this repository, /vault/1 Projects/UF/UF.md (Build · Traps); nothing in it was judged to bear on this task.",
     );
-    const block = projectNoteNotice(note, "/vault", [{ heading: "Traps", why: "the build dies on the mount", text: "Run it under $TMPDIR." }]);
-    assert.match(block, /^From the operator's knowledge vault's project note on this repository \(\/vault\/1 Projects\/UF\/UF\.md, growing, updated 2026-11-09\)/);
+    const block = projectNoteNotice(note, "/vault", [
+      { id: "2.1", section: "Traps", why: "", text: "**The mount.** Build under $TMPDIR." },
+      { id: "1.3", section: "Build", why: "", text: "**One test.** Compile then node --test." },
+      { id: "2.4", section: "Traps", why: "", text: "**Background jobs** die with their Bash call." },
+    ]);
+    assert.match(block, /^From the operator's knowledge vault's project note on this repository \(\/vault\/1 Projects\/UF\/UF\.md, growing, updated 2026-11-09\), the facts picked/);
     assert.match(block, /trust the observation and say so in your report/);
-    assert.match(block, /\n### Traps\n\(Why here: the build dies on the mount\)\n\nRun it under \$TMPDIR\.\n\n\(End of the project note's sections\.\)$/);
+    assert.match(
+      block,
+      /\n### Traps\n- \*\*The mount\.\*\* Build under \$TMPDIR\.\n- \*\*Background jobs\*\* die with their Bash call\.\n\n### Build\n- \*\*One test\.\*\* Compile then node --test\.\n\n\(End of the project note's facts\.\)$/,
+    );
   });
 
   it("splits a note into its own sections, never at a heading inside a code fence", () => {
@@ -431,17 +439,36 @@ describe("project notes", () => {
     ]);
   });
 
-  it("shows the judge every bullet's bold lead, so a fact deep in a section is still seen", () => {
-    const body = ["- **Go** is at /var/lib/uf-stacks/bin.", `- **Gates:** ${"x".repeat(2_000)}`, "- **libkrun patch checks:** install rustfmt first."].join("\n");
-    assert.equal(sectionDigest(body), "Go · Gates: · libkrun patch checks:");
-    assert.equal(sectionDigest("Plain prose with no bullets."), "Plain prose with no bullets.");
+  it("splits sections into facts: a bullet with the lines indented under it, and a paragraph outside one", () => {
+    const facts = projectFacts([
+      { heading: "Build", body: "- **Go** is at /x.\n  It needs GOCACHE.\n- **Gates:** gofmt and vet.\n\nA closing paragraph." },
+      { heading: "Traps", body: "- **SIGTRAP** under load." },
+    ]);
+    assert.deepEqual(
+      facts.map((f) => [f.id, f.section, f.lead, f.text]),
+      [
+        ["1.1", "Build", "Go", "**Go** is at /x.\nIt needs GOCACHE."],
+        ["1.2", "Build", "Gates:", "**Gates:** gofmt and vet."],
+        ["1.3", "Build", "A closing paragraph.", "A closing paragraph."],
+        ["2.1", "Traps", "SIGTRAP", "**SIGTRAP** under load."],
+      ],
+    );
   });
 
-  it("offers each section to the judge by its own address, so a pick names the section it inlines", () => {
-    const note = { path: "1 Projects/UF/UF.md", status: "growing", updated: "", tokens: 1, abstract: "", sections: [], sectionBodies: [{ heading: "Traps", body: "the mount" }] };
-    const [c] = projectSectionCandidates(note, "UsageFoundry");
-    assert.equal(c.path, "1 Projects/UF/UF.md#Traps");
-    assert.equal(c.title, "UsageFoundry project note: Traps");
-    assert.equal(c.abstract, "the mount");
+  it("keeps only facts the judge was shown, once each, within the count and the size it may bring", () => {
+    const facts = projectFacts([{ heading: "B", body: `- **a** one\n- **b** two\n- **c** ${"x".repeat(5_990)}\n- **d** four` }]);
+    const picks = readFactsVerdict(
+      { facts: [{ id: "1.2", why: "w" }, { id: "1.2", why: "again" }, { id: "9.9", why: "invented" }, { id: "1.3", why: "too big" }, { id: " 1.1 ", why: "" }] },
+      facts,
+    );
+    assert.deepEqual(picks.map((p) => p.id), ["1.2", "1.1"]);
+    assert.deepEqual(readFactsVerdict({ notes: [] }, facts), []);
+    const many = projectFacts([{ heading: "B", body: Array.from({ length: 12 }, (_, i) => `- **f${i}** x`).join("\n") }]);
+    assert.equal(readFactsVerdict({ facts: many.map((f) => ({ id: f.id, why: "" })) }, many).length, 8);
+  });
+
+  it("lists every fact by id and lead for the judge, with the opening of the text where the lead is short", () => {
+    const prompt = renderFactsPrompt("Fix the build.", projectFacts([{ heading: "Build", body: "- **Go** is at /var/lib/uf-stacks/bin." }]));
+    assert.match(prompt, /^# The task\n\nFix the build\.\n\n# Facts from this repository's project note\n\n\[1\.1\] \(Build\) Go — Go is at \/var\/lib\/uf-stacks\/bin\.$/);
   });
 });

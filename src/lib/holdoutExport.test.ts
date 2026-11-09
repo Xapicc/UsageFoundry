@@ -116,7 +116,7 @@ describe("the prompt's two pointer blocks", () => {
     for (const project of [
       vaultPointer.projectNoteNotice(note, VAULT),
       vaultPointer.projectNoteNotice(note, VAULT, [
-        { heading: "Traps", why: "", text: "Edit src/lib/a.ts with care.\n\n    an indented line\n\nAnother paragraph." },
+        { id: "1.1", section: "Traps", why: "", text: "Edit src/lib/a.ts with care.\n\n    an indented line\n\nAnother paragraph." },
       ]),
     ]) {
       const split = exportMod.splitPromptBlocks(

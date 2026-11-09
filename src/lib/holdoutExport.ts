@@ -89,7 +89,7 @@ const PROJECT_BLOCK = new RegExp(
     // Shown no section: one line.
     "^The operator's knowledge vault keeps a project note on this repository, [^\\n]*",
     // Shown sections: a header, the sections, and the fixed closing line.
-    "^From the operator's knowledge vault's project note on this repository [\\s\\S]*?^\\(End of the project note's sections\\.\\)",
+    "^From the operator's knowledge vault's project note on this repository [\\s\\S]*?^\\(End of the project note's facts\\.\\)",
   ].join("|"),
   "m",
 );

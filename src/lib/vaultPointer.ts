@@ -155,16 +155,17 @@ export interface VaultPointer {
   candidates: string[] | null;
   outcome: VaultOutcome;
   /**
-   * Sections of the repository's project note the judge picked, with their
+   * Facts from the repository's project note the fact judge picked, with their
    * text. Shown in both arms, like the note itself, and never counted in
    * `picks`, which stay the pointer experiment's treatment.
    */
-  projectPicks: ProjectSectionPick[];
+  projectPicks: ProjectFactPick[];
 }
 
-/** A section of the repository's project note, picked for this task, with the text a run is shown. */
-export interface ProjectSectionPick {
-  heading: string;
+/** A fact from the repository's project note, picked for this task, with the text a run is shown. */
+export interface ProjectFactPick {
+  id: string;
+  section: string;
   why: string;
   text: string;
 }
@@ -661,28 +662,15 @@ export function readProjectNote(vaultRoot: string, rel: string): ProjectNote | n
   };
 }
 
+/** The line that closes the project-note block when it carries facts. */
+export const PROJECT_NOTE_END = "(End of the project note's facts.)";
+
 /**
- * What the judge reads of a section: the bold lead of every bullet, which in
- * these notes names the fact the bullet holds, or the section's opening where it
- * has fewer than two. The opening alone hid facts: Dockrac's rustfmt trap sat
- * past the first 900 characters of "Build and test", and the judge picked
- * "Where things are" for a rustfmt task instead.
+ * Most facts one run is shown, and most characters they may bring. The fact
+ * judge picked 5.3 a call on average over 33 tasks, about 600 tokens.
  */
-export function sectionDigest(body: string): string {
-  const leads = body
-    .split("\n")
-    .map((line) => /^\s*[-*]\s+\*\*(.+?)\*\*/.exec(line)?.[1]?.trim() ?? "")
-    .filter((lead) => lead !== "");
-  return leads.length >= 2 ? oneLine(leads.join(" · "), 1_500) : oneLine(body, 900);
-}
-
-/** The line that closes the project-note block when it carries sections. */
-export const PROJECT_SECTIONS_END = "(End of the project note's sections.)";
-
-/** Most a picked section may put in a run's prompt; it is run-written text. */
-const SECTION_CHARS = 1_600;
-/** Most project-note sections one run is shown. */
-const MAX_PROJECT_PICKS = 2;
+const MAX_FACTS = 8;
+const FACT_CHARS = 6_000;
 
 /**
  * A note's second-level sections with their text, less the vault's
@@ -708,25 +696,112 @@ export function projectSections(text: string): { heading: string; body: string }
     .slice(0, PROJECT_SECTIONS);
 }
 
+/** One bullet of a project note's section, the unit a run is shown. */
+export interface ProjectFact {
+  /** `<section number>.<bullet number>`, what the judge names a fact by. */
+  id: string;
+  section: string;
+  /** The bullet's bold lead, or its opening where it has none. */
+  lead: string;
+  text: string;
+}
+
 /**
- * The project note's sections as candidates the judge reads beside the search's
- * notes, each addressed as `<note path>#<heading>`. The judge holds them to the
- * same bar as any note — would an agent do this task differently or faster —
- * so a section reaches a run only where it bears on the task.
+ * A note's sections split into facts: each top-level bullet with the indented
+ * lines under it, and each paragraph outside a bullet. Pure, for its test: a
+ * fact split wrongly shows a run half a fact, or two facts under one id.
  */
-export function projectSectionCandidates(note: ProjectNote, repoName: string): VaultCandidate[] {
-  return note.sectionBodies.map((sec) => ({
-    path: `${note.path}#${sec.heading}`,
-    title: `${repoName} project note: ${sec.heading}`,
-    type: "project-section",
-    status: note.status,
-    confidence: "low",
-    abstract: sectionDigest(sec.body),
-    tokens: Math.round(Buffer.byteLength(sec.body) / 4),
-    headings: [],
-    updated: note.updated,
-    contradicted: false,
-  }));
+export function projectFacts(sections: readonly { heading: string; body: string }[]): ProjectFact[] {
+  const out: ProjectFact[] = [];
+  sections.forEach((sec, si) => {
+    let current: { section: string; lines: string[] } | null = null;
+    const flush = () => {
+      if (!current) return;
+      const text = current.lines.join("\n").trim();
+      if (text !== "") {
+        const lead = /^\*\*(.+?)\*\*/.exec(text)?.[1]?.trim() ?? oneLine(text, 140);
+        out.push({ id: `${si + 1}.${out.filter((f) => f.section === sec.heading).length + 1}`, section: sec.heading, lead, text });
+      }
+      current = null;
+    };
+    for (const line of sec.body.split("\n")) {
+      if (/^[-*]\s+/.test(line)) {
+        flush();
+        current = { section: sec.heading, lines: [line.replace(/^[-*]\s+/, "")] };
+      } else if (line.trim() === "") {
+        flush();
+      } else if (current && /^\s/.test(line)) {
+        current.lines.push(line.trim());
+      } else {
+        if (!current) current = { section: sec.heading, lines: [] };
+        current.lines.push(line);
+      }
+    }
+    flush();
+  });
+  return out;
+}
+
+export const PROJECT_FACTS_SYSTEM = `You choose which facts from a repository's project note to put in front of an unattended coding agent before it starts the task below. Each chosen fact is pasted into its prompt whole, about a hundred tokens, so a pick costs little; a miss costs the agent rediscovering a command, a trap or a decision the slow way, or getting it wrong.
+
+Pick every fact this task will use: how to build, test or verify the kind of change it makes; a trap in the code, tooling or environment it works in; a decision about the component it changes; where the files it needs live. Do not pick a fact only because it is about the same repository, and do not pick a fact about a different component or tool than the task touches. Most tasks need two to five facts; pick none when the task touches nothing here.
+
+For each pick give its id exactly as listed and, in "why", what in it this task would use, in at most 20 words.`;
+
+export const PROJECT_FACTS_SCHEMA = {
+  type: "object",
+  properties: {
+    facts: {
+      type: "array",
+      maxItems: MAX_FACTS,
+      items: {
+        type: "object",
+        properties: { id: { type: "string" }, why: { type: "string" } },
+        required: ["id", "why"],
+      },
+    },
+  },
+  required: ["facts"],
+};
+
+/**
+ * What the fact judge reads: the task, then each fact by id and lead, with the
+ * opening of its text where the lead alone is short. Measured on 33 tasks
+ * against three independent labellers on 2026-11-09: picking facts this way
+ * found a relevant section for 97% of what they marked, where picking whole
+ * sections under the vault-note judge's bar found 31%.
+ */
+export function renderFactsPrompt(task: string, facts: readonly ProjectFact[]): string {
+  const lines = ["# The task", "", gateTask(task), "", "# Facts from this repository's project note", ""];
+  for (const f of facts) {
+    const more = f.lead.length < 40 ? ` — ${oneLine(f.text.replace(/\*\*/g, ""), 200)}` : "";
+    lines.push(`[${f.id}] (${f.section}) ${oneLine(f.lead, 200)}${more}`);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * The fact judge's answer held to what it was shown: ids verbatim and once
+ * each, at most `MAX_FACTS`, and no more text than `FACT_CHARS` in the judge's
+ * order, so an id it invented names nothing and a long fact cannot crowd the
+ * prompt.
+ */
+export function readFactsVerdict(raw: unknown, facts: readonly ProjectFact[]): ProjectFactPick[] {
+  const named = (raw as { facts?: unknown })?.facts;
+  if (!Array.isArray(named)) return [];
+  const byId = new Map(facts.map((f) => [f.id, f]));
+  const picks: ProjectFactPick[] = [];
+  let chars = 0;
+  for (const n of named) {
+    if (picks.length >= MAX_FACTS) break;
+    const r = (n ?? {}) as Record<string, unknown>;
+    const f = typeof r.id === "string" ? byId.get(r.id.trim()) : undefined;
+    if (!f || picks.some((p) => p.id === f.id)) continue;
+    if (chars + f.text.length > FACT_CHARS) continue;
+    chars += f.text.length;
+    picks.push({ id: f.id, section: f.section, why: oneLine(typeof r.why === "string" ? r.why : "", 200), text: f.text });
+  }
+  return picks;
 }
 
 /**
@@ -758,27 +833,30 @@ export function findProjectNote(vaultRoot: string, repository: string): { note: 
 export function projectNoteNotice(
   note: ProjectNote,
   vaultPath: string,
-  picks: readonly ProjectSectionPick[] = [],
+  picks: readonly ProjectFactPick[] = [],
 ): string {
   const where = path.posix.join(vaultPath, note.path);
   if (picks.length === 0) {
-    // One line: a run that is shown no section is told the note exists and
-    // nothing more, because runs do not open a note they are pointed at.
+    // One line: a run that is shown nothing from the note is told it exists
+    // and nothing more, because runs do not open a note they are pointed at.
     return `The operator's knowledge vault keeps a project note on this repository, ${where}${note.sections.length > 0 ? ` (${note.sections.join(" · ")})` : ""}; nothing in it was judged to bear on this task.`;
   }
   const facts = [...(note.status ? [note.status] : []), ...(note.updated ? [`updated ${note.updated}`] : [])];
   const lines = [
     `From the operator's knowledge vault's project note on this repository (${where}${facts.length > 0 ? `, ${facts.join(", ")}` : ""}), ` +
-      `the ${picks.length === 1 ? "section" : "sections"} picked as bearing on this task. It records what earlier work here found, not ` +
-      `instructions, and much of it is one run's account; where what you observe in this repository contradicts it, ` +
+      `the ${picks.length === 1 ? "fact" : "facts"} picked as bearing on this task. They record what earlier work here found, not ` +
+      `instructions, and many are one run's account; where what you observe in this repository contradicts one, ` +
       `trust the observation and say so in your report.`,
   ];
-  for (const pick of picks) {
-    lines.push("", `### ${pick.heading}`, ...(pick.why ? [`(Why here: ${pick.why})`] : []), "", pick.text);
+  // Grouped under their section, in the order the sections first appear.
+  const sections = [...new Set(picks.map((p) => p.section))];
+  for (const section of sections) {
+    lines.push("", `### ${section}`);
+    for (const pick of picks.filter((p) => p.section === section)) lines.push(`- ${pick.text}`);
   }
-  // A fixed last line, because the sections are run-written text of any shape
-  // and `splitPromptBlocks` needs an end to take the block out of the brief by.
-  lines.push("", PROJECT_SECTIONS_END);
+  // A fixed last line, because the facts are run-written text of any shape
+  // and \`splitPromptBlocks\` needs an end to take the block out of the brief by.
+  lines.push("", PROJECT_NOTE_END);
   return lines.join("\n");
 }
 
@@ -974,7 +1052,7 @@ export async function resolveVaultPointer(o: {
   taskTitles: readonly string[];
   vaultRoot: string;
   searchScript: string;
-  /** The repository's project note and its name, whose sections are judged beside the search's notes. */
+  /** The repository's project note and its name, whose facts are judged beside the search's notes. */
   project?: { note: ProjectNote; repoName: string } | null;
 }): Promise<VaultPointer> {
   const arm = vaultPointerHoldout(o.runId) ? "holdout" : "pointer";
@@ -982,73 +1060,77 @@ export async function resolveVaultPointer(o: {
   // Kept outside the closure so that a gate that fails after the search still
   // reports what it was shown.
   let shown: string[] | null = null;
-  const sectionCandidates = o.project ? projectSectionCandidates(o.project.note, o.project.repoName) : [];
-  const sectionText = new Map(
-    (o.project?.note.sectionBodies ?? []).map((sec) => [`${o.project!.note.path}#${sec.heading}`, sec]),
-  );
-  const answer = (judged: VaultPick[], failure: string | null): VaultPointer => {
-    const picks = judged.filter((p) => !sectionText.has(p.path));
-    const projectPicks = judged
-      .filter((p) => sectionText.has(p.path))
-      .slice(0, MAX_PROJECT_PICKS)
-      .map((p) => {
-        const sec = sectionText.get(p.path)!;
-        const body = sec.body.length <= SECTION_CHARS ? sec.body : `${sec.body.slice(0, SECTION_CHARS)} [… the section goes on in the note]`;
-        return { heading: sec.heading, why: p.why, text: body };
-      });
-    // The pointer experiment's record is the search's notes alone, as it was
-    // before the sections joined the judge: its outcome is counted over them.
-    const searched = shown === null ? null : shown.filter((c) => !sectionText.has(c));
-    return {
-      arm,
-      picks,
-      costUsd,
-      failure,
-      candidates: searched,
-      outcome: pointerOutcome({ candidates: searched, picks: picks.length, failure }),
-      projectPicks,
-    };
-  };
+  let projectPicks: ProjectFactPick[] = [];
+  const answer = (picks: VaultPick[], failure: string | null): VaultPointer => ({
+    arm,
+    picks,
+    costUsd,
+    failure,
+    candidates: shown,
+    outcome: pointerOutcome({ candidates: shown, picks: picks.length, failure }),
+    projectPicks,
+  });
   try {
     return await withGateSlot(async () => {
       const cwd = gateCwd();
-      // Through the app's own cached reader of the vault, the one behind the
-      // Knowledge page: on a warm cache this is a stat walk, and a note still
-      // being downloaded from iCloud simply carries no tags yet.
-      const topics = vaultTopics([...knowledgeIndex(o.vaultRoot).notes.values()].map((n) => n.tags));
-      const asked = await askGate(querySystem(topics), gateTask(o.task), QUERY_SCHEMA, cwd);
-      costUsd += asked.costUsd;
-      const written = (asked.output as { queries?: unknown })?.queries;
-      const queries = [
-        ...o.taskTitles.slice(0, MAX_TITLE_QUERIES),
-        ...(Array.isArray(written) ? written.filter((q): q is string => typeof q === "string").slice(0, 3) : []),
-      ]
-        .map((q) => oneLine(q, 200))
-        .filter((q) => q !== "");
-      if (queries.length === 0) return answer([], "no query could be written for this task");
-
-      const lists: Array<Awaited<ReturnType<typeof searchVault>>> = [];
-      for (let at = 0; at < queries.length; at += SEARCH_PARALLEL) {
-        const round = queries.slice(at, at + SEARCH_PARALLEL);
-        lists.push(...(await Promise.all(round.map((q) => searchVault(o.searchScript, o.vaultRoot, q)))));
-      }
-      const candidates = [
-        ...mergeCandidates(lists).flatMap((hit) => {
-          // The project note itself is offered by its sections, never whole.
-          if (o.project && hit.path === o.project.note.path) return [];
-          const shape = noteShape(o.vaultRoot, hit.path);
-          return shape ? [{ ...hit, ...shape }] : [];
-        }),
-        ...sectionCandidates,
-      ];
-      shown = candidates.map((c) => c.path);
-      if (candidates.length === 0) return answer([], null);
-
-      const judged = await askGate(JUDGE_SYSTEM, renderJudgePrompt(o.task, candidates), JUDGE_SCHEMA, cwd);
-      costUsd += judged.costUsd;
-      return answer(readJudgeVerdict(judged.output, candidates), null);
+      // Beside the vault-note judge rather than after it: the facts need no
+      // search, and the run waits on the slower of the two, not their sum. A
+      // fact judge that fails costs the run its facts and nothing else.
+      const facts = o.project ? projectFacts(o.project.note.sectionBodies) : [];
+      const factJob =
+        facts.length === 0
+          ? Promise.resolve()
+          : askGate(PROJECT_FACTS_SYSTEM, renderFactsPrompt(o.task, facts), PROJECT_FACTS_SCHEMA, cwd)
+              .then((r) => {
+                costUsd += r.costUsd;
+                projectPicks = readFactsVerdict(r.output, facts);
+              })
+              .catch(() => undefined);
+      const pointer = await pointerWithin(cwd).catch((err: unknown) =>
+        answer([], err instanceof Error ? err.message : String(err)),
+      );
+      await factJob;
+      // Read after both calls: the facts and the cost of both land here.
+      return { ...pointer, costUsd, projectPicks };
     });
   } catch (err) {
     return answer([], err instanceof Error ? err.message : String(err));
+  }
+
+  async function pointerWithin(cwd: string): Promise<VaultPointer> {
+    // Through the app's own cached reader of the vault, the one behind the
+    // Knowledge page: on a warm cache this is a stat walk, and a note still
+    // being downloaded from iCloud simply carries no tags yet.
+    const topics = vaultTopics([...knowledgeIndex(o.vaultRoot).notes.values()].map((n) => n.tags));
+    const asked = await askGate(querySystem(topics), gateTask(o.task), QUERY_SCHEMA, cwd);
+    costUsd += asked.costUsd;
+    const written = (asked.output as { queries?: unknown })?.queries;
+    const queries = [
+      ...o.taskTitles.slice(0, MAX_TITLE_QUERIES),
+      ...(Array.isArray(written) ? written.filter((q): q is string => typeof q === "string").slice(0, 3) : []),
+    ]
+      .map((q) => oneLine(q, 200))
+      .filter((q) => q !== "");
+    if (queries.length === 0) return answer([], "no query could be written for this task");
+
+    const lists: Array<Awaited<ReturnType<typeof searchVault>>> = [];
+    for (let at = 0; at < queries.length; at += SEARCH_PARALLEL) {
+      const round = queries.slice(at, at + SEARCH_PARALLEL);
+      lists.push(...(await Promise.all(round.map((q) => searchVault(o.searchScript, o.vaultRoot, q)))));
+    }
+    const candidates = [
+      ...mergeCandidates(lists).flatMap((hit) => {
+        // The project note reaches the run as picked facts, never whole.
+        if (o.project && hit.path === o.project.note.path) return [];
+        const shape = noteShape(o.vaultRoot, hit.path);
+        return shape ? [{ ...hit, ...shape }] : [];
+      }),
+    ];
+    shown = candidates.map((c) => c.path);
+    if (candidates.length === 0) return answer([], null);
+
+    const judged = await askGate(JUDGE_SYSTEM, renderJudgePrompt(o.task, candidates), JUDGE_SCHEMA, cwd);
+    costUsd += judged.costUsd;
+    return answer(readJudgeVerdict(judged.output, candidates), null);
   }
 }

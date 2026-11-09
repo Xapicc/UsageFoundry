@@ -11404,9 +11404,9 @@ async function vaultPointerFor(
   if (pointer.projectPicks.length > 0) {
     log(
       id,
-      `The opening prompt carries ${pointer.projectPicks.length === 1 ? "one section" : `${pointer.projectPicks.length} sections`} of the project note: ` +
-        pointer.projectPicks.map((p) => `“${p.heading}”`).join(", ") + ".",
-      { projectNote: { sections: pointer.projectPicks.map((p) => p.heading) } },
+      `The opening prompt carries ${pointer.projectPicks.length === 1 ? "one fact" : `${pointer.projectPicks.length} facts`} from the project note: ` +
+        pointer.projectPicks.map((p) => `${p.id} (${p.section})`).join(", ") + ".",
+      { projectNote: { facts: pointer.projectPicks.map((p) => p.id) } },
     );
   }
   const named = pointer.picks.map((p) => `“${p.title}”`).join(", ");
@@ -12686,7 +12686,7 @@ export async function startRun(id: string): Promise<void> {
                 projectNote: {
                   path: projectNote.note.path,
                   root: projectNote.vaultRoot,
-                  sections: (vaultPointer?.projectPicks ?? []).map((p) => p.heading),
+                  facts: (vaultPointer?.projectPicks ?? []).map((p) => p.id),
                 },
               }
             : {}),
