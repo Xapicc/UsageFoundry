@@ -3298,6 +3298,25 @@ export function prepareWorktreeStore(repoRoot: string): string {
   if (storeStat && !storeStat.isDirectory()) {
     throw new Error(`Refusing to use ${store}: it is not a directory.`);
   }
+  if (storeStat) {
+    // `lstat` and `realpath` of the store itself need nothing on the store, so a
+    // mode-000 directory passes everything above and below; it is the `lstat` of
+    // `<store>/<slug>-N` in `ensureWorktree` that then throws a bare `EACCES`.
+    // Search is what that needs; read is asked as well because "unreadable" is
+    // what the refusal says, and a store that cannot be listed is not one the
+    // operator meant the server to use.
+    try {
+      fs.accessSync(store, fs.constants.R_OK | fs.constants.X_OK);
+    } catch (error) {
+      const mode = (storeStat.mode & 0o777).toString(8).padStart(4, "0");
+      throw new Error(
+        `Refusing to use ${store}: it is unreadable (mode ${mode}), so no checkout in it can be ` +
+          "looked at or made. Give the server's user read and search permission on it, then " +
+          "start this run again.",
+        { cause: error },
+      );
+    }
+  }
   if (!storeStat) {
     fs.mkdirSync(store, { recursive: true });
     // Created by the server, used by the child: under privilege separation this
