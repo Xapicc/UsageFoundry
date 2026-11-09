@@ -5334,12 +5334,26 @@ export async function deleteBranch(runId: string): Promise<LandOutcome> {
       if (held) {
         const unsafe = heldCheckoutRefusal(held, repoRoot);
         if (unsafe) return { ok: false, reason: unsafe };
-        const status = await git(held, ["status", "--porcelain"]);
-        if (!status.ok || status.stdout !== "") {
-          return {
-            ok: false,
-            reason: `Its checkout at ${held} still holds uncommitted work. Clear it first.`,
-          };
+        // A directory deleted by hand has no work in it to lose and no status
+        // to read — `git status` fails when its cwd is gone, which this used
+        // to report as uncommitted work — and the `worktree remove` below
+        // drops only its registration.
+        if (!nothingAtPath(held)) {
+          const status = await git(held, ["status", "--porcelain"]);
+          if (!status.ok) {
+            return {
+              ok: false,
+              reason:
+                `The status of its checkout at ${held} could not be read ` +
+                `(${status.stderr.split("\n")[0]}), so nothing was deleted.`,
+            };
+          }
+          if (status.stdout !== "") {
+            return {
+              ok: false,
+              reason: `Its checkout at ${held} still holds uncommitted work. Clear it first.`,
+            };
+          }
         }
         // Asked in the turn that starts the removal, for `purgeClaimedBranch`'s
         // reason: a plain `worktree remove` still takes the ignored files with it.
@@ -5502,16 +5516,25 @@ function registeredCheckoutStands(checkout: string, repoRoot: string): boolean {
  */
 function heldCheckoutRefusal(held: string, repoRoot: string): string | null {
   if (registeredCheckoutStands(held, repoRoot)) return null;
-  try {
-    if (fs.lstatSync(held, { throwIfNoEntry: false }) === undefined) return null;
-  } catch {
-    // Not absence (`ENOTDIR`, `ELOOP`), so not a reading that it is gone.
-  }
+  if (nothingAtPath(held)) return null;
   return (
     `The checkout at ${held} is not a directory standing at that path inside a workspace ` +
     "mount (a symbolic link there or above it is not), so this app will not read or remove it. " +
     "Nothing was deleted."
   );
+}
+
+/**
+ * Whether an `lstat` says there is nothing at `target`. `ENOENT` only: the
+ * errors that are not absence (`ENOTDIR`, `ELOOP`) read as something being
+ * there that cannot be looked at, which is not a reading that it is gone.
+ */
+function nothingAtPath(target: string): boolean {
+  try {
+    return fs.lstatSync(target, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return false;
+  }
 }
 
 /** A checkout stopped part-way through an operation it will finish on a branch. */
