@@ -104,6 +104,28 @@ Split out of [security-and-sandboxing-server-git-directories.md](security-and-sa
   between this check and git's own resolution of the path still gets
   through, as the leaf does.
 
+- **Purge emptied the directory a link at a run's slot pointed at, and
+  Delete read its status, and both refuse with the change, 2026-11-09.**
+  Board task `964bcbca`, branch off `c1f91e44`, git 2.39.5. Driven through
+  the compiled `purgeBranch` and `deleteBranch` over a scratch mount, with
+  `spawn`/`spawnSync` wrapped: a completed run whose registered slot
+  `<slug>-1` was removed and replaced by a link to a directory outside the
+  mount holding a copy of the slot's `.git` file and `precious.txt`. With
+  `land.ts` as at `c1f91e44`, Purge ran the probe and `status --porcelain
+  -z` in that directory, then `worktree remove --force <slot>` in the
+  repository, which left it empty and answered "Could not remove its
+  checkout: error: failed to delete '…-1': Not a directory", the branch
+  kept; Delete, after a merge, ran the probe and `status` there and
+  refused as "still holds uncommitted work". With the change both refuse
+  with "is not a directory standing at that path inside a workspace
+  mount", no git child ran in the link or its target or was handed either,
+  and both files survived. `deleteBranch.test.ts`' two new cases failed on
+  exactly those and pass; the file passed 14 of 14, its control — a slot
+  deleted by hand is still purged — before and after. Caveat: the link was
+  planted from the test, not by a chat turn, and the second check just
+  before the removal narrows the window to `git()`'s probe and git's own
+  resolution of the path without closing it.
+
 ## Not yet verified by hand
 
 - **Where a link planted between a slot's `lstat` and git's own `mkdir`

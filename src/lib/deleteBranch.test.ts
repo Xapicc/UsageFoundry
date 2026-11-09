@@ -28,6 +28,7 @@ import { after, before, beforeEach, describe, it } from "node:test";
 let land: typeof import("./land");
 let dbMod: typeof import("./db");
 let orchestrator: typeof import("./orchestrator");
+let gitBin: string;
 let root: string;
 
 const MOUNT_DIR = "delete-branch-mount";
@@ -63,6 +64,7 @@ before(async () => {
     "config was already loaded by another test file in this process — refusing " +
       "to run against the real database",
   );
+  gitBin = config.GIT_BIN;
   dbMod = await import("./db");
   land = await import("./land");
   orchestrator = await import("./orchestrator");
@@ -376,6 +378,123 @@ describe("a land undone on its target", () => {
     const state = await land.landState(s.runId);
     assert.equal(state?.landedUnchanged, true, `not read as landed: ${state?.blocked}`);
     const outcome = await land.deleteBranch(s.runId);
+
+    assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.reason);
+    assert.equal(branchExists(s.repo, s.branch), false);
+  });
+});
+
+/**
+ * A finished run's slot replaced by a symbolic link to a directory outside the
+ * mount holding a copy of the slot's `.git` file — all git asks of a registered
+ * checkout before it removes one — and one file that is nobody's here. git's
+ * registry still names the slot for the branch, and every check ahead of the
+ * removal was keyed on that string, so Purge ran `status` at the far end and
+ * then `worktree remove --force` through the link, which emptied it before
+ * failing on the link itself (measured with plain git 2.39.5, board task
+ * 964bcbca). Under privilege separation the server is root, so that is a
+ * delete the planting uid may not be able to make itself.
+ */
+function slotLinkedOut(name: string): Scene & { target: string } {
+  const s = scene(name);
+  const dotGit = fs.readFileSync(path.join(s.slot, ".git"), "utf8");
+  const target = path.join(root, `outside-${name}`);
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, ".git"), dotGit);
+  fs.writeFileSync(path.join(target, "precious.txt"), "not this app's\n");
+  fs.rmSync(s.slot, { recursive: true });
+  fs.symlinkSync(target, s.slot);
+  return { ...s, target };
+}
+
+/**
+ * Every git child spawned while `body` ran in `link` or `target`, or handed
+ * either by name — `resolveCheckout.test.ts`' wrapper, for its reasons: at
+ * `spawn` because `git()` spawns a call in its cwd's realpath, so one made
+ * through the link is spawned in `target`.
+ */
+async function gitSpawnedThrough(
+  link: string,
+  target: string,
+  body: () => Promise<unknown>,
+): Promise<string[]> {
+  const childProcess = require("node:child_process") as Record<string, unknown>;
+  const real = { spawn: childProcess.spawn, spawnSync: childProcess.spawnSync } as Record<
+    "spawn" | "spawnSync",
+    (...args: unknown[]) => unknown
+  >;
+  const through: string[] = [];
+  for (const name of ["spawn", "spawnSync"] as const) {
+    childProcess[name] = (command: unknown, ...rest: unknown[]) => {
+      const args = rest[0] as string[];
+      const cwd = (rest[1] as { cwd: string }).cwd;
+      if (
+        command === gitBin &&
+        (cwd === link ||
+          cwd === target ||
+          cwd.startsWith(`${target}${path.sep}`) ||
+          args.includes(link) ||
+          args.includes(target))
+      ) {
+        through.push(`${cwd}: git ${args.filter((arg) => !arg.includes("=")).join(" ")}`);
+      }
+      return real[name](command, ...rest);
+    };
+  }
+  try {
+    await body();
+  } finally {
+    Object.assign(childProcess, real);
+  }
+  return through;
+}
+
+describe("a run's slot replaced by a link to a directory holding its .git file", () => {
+  it("is refused by Purge, with the far directory whole and no git run there", async () => {
+    const s = slotLinkedOut("purge-through-link");
+
+    let outcome = null as Awaited<ReturnType<typeof land.purgeBranch>> | null;
+    const through = await gitSpawnedThrough(s.slot, s.target, async () => {
+      outcome = await land.purgeBranch(s.runId, s.branch);
+    });
+
+    assert.ok(
+      fs.existsSync(path.join(s.target, "precious.txt")),
+      "Purge deleted the far directory's file through the link",
+    );
+    assert.ok(fs.existsSync(path.join(s.target, ".git")), "Purge deleted the far directory's .git");
+    assert.deepEqual(through, [], "Purge ran git through the link");
+    assert.equal(outcome!.ok, false);
+    assert.match(outcome!.ok ? "" : outcome!.reason, /not a directory standing at that path/);
+    assert.equal(branchExists(s.repo, s.branch), true);
+    assert.ok(fs.lstatSync(s.slot).isSymbolicLink(), "the link was not left as it was");
+  });
+
+  it("is refused by Delete, with no git run there", async () => {
+    const s = slotLinkedOut("delete-through-link");
+    git(s.repo, "merge", "-q", "--no-ff", "-m", "land", s.branch);
+
+    let outcome = null as Awaited<ReturnType<typeof land.deleteBranch>> | null;
+    const through = await gitSpawnedThrough(s.slot, s.target, async () => {
+      outcome = await land.deleteBranch(s.runId);
+    });
+
+    assert.deepEqual(through, [], "Delete ran git through the link");
+    assert.equal(outcome!.ok, false);
+    assert.match(outcome!.ok ? "" : outcome!.reason, /not a directory standing at that path/);
+    assert.equal(branchExists(s.repo, s.branch), true);
+    assert.ok(fs.existsSync(path.join(s.target, "precious.txt")));
+    assert.ok(fs.existsSync(path.join(s.target, ".git")));
+  });
+
+  it("does not stop Purge freeing a slot that was deleted by hand", async () => {
+    // The control: nothing at the path is nothing to delete through, and
+    // `worktree remove --force` then drops only the registration (measured,
+    // git 2.39.5), which is what lets the branch go.
+    const s = scene("purge-slot-gone");
+    fs.rmSync(s.slot, { recursive: true });
+
+    const outcome = await land.purgeBranch(s.runId, s.branch);
 
     assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.reason);
     assert.equal(branchExists(s.repo, s.branch), false);
