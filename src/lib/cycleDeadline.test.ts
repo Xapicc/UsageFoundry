@@ -148,6 +148,7 @@ describe("a work cycle that stops producing output", () => {
       false,
       SILENCE_MS,
       () => {},
+      false,
     );
 
     // The child was signalled rather than left to find its own way out. 9 is
@@ -198,6 +199,7 @@ describe("a work cycle that stops producing output", () => {
       false,
       SILENCE_MS,
       () => {},
+      false,
     );
 
     assert.equal(
@@ -252,6 +254,7 @@ describe("a work cycle's wait for its background tasks", () => {
       false,
       60_000,
       () => {},
+      false,
       "",
       null,
       null,
@@ -322,6 +325,7 @@ describe("a work cycle killed with a sub-agent running", () => {
         false,
         60_000,
         () => {},
+        false,
       );
       for (let waited = 0; published[0] !== 1 && waited < 5_000; waited += 20) {
         await new Promise((r) => setTimeout(r, 20));
@@ -371,6 +375,7 @@ describe("a work cycle with a background sub-agent in a long tool call", () => {
       false,
       SILENCE_MS,
       () => {},
+      false,
     );
 
     assert.equal(
@@ -393,6 +398,7 @@ describe("a work cycle with a background sub-agent in a long tool call", () => {
       false,
       SILENCE_MS,
       () => {},
+      false,
     );
 
     assert.equal(res.exitCode, -1, "the deadline, not the stub, ended the cycle");

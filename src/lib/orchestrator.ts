@@ -21,7 +21,7 @@ import {
   spawnCommand,
   type WorkspaceMount,
 } from "./config";
-import { addWorktree, git, gitFailureReason, gitSync, headBranchOf } from "./git";
+import { addWorktree, git, gitFailureReason, gitSync, headBranchOf, isSlotDirectory } from "./git";
 import { runTrailers, stampBranchCommits } from "./runTrailers";
 import { runningVerifyChildren } from "./landGate";
 import { withRepoAdmin } from "./repoLock";
@@ -43,6 +43,7 @@ import {
   ensureSandboxMountPoints,
   sweepSandboxTreeRoot,
   type MountPointResult,
+  type SweptMountPoints,
 } from "./sandboxMountPoints";
 import { baselineFrom, taskSignature, type CostBaseline } from "./costBaseline";
 import { continuationRival, type Continuer } from "./branchRival";
@@ -4296,6 +4297,18 @@ async function handoffSeededRefusal(
 }
 
 /**
+ * Why a step in a run's slot was skipped once `isSlotDirectory` turned it down:
+ * one clause, so that every step the run loop takes there around a cycle tells
+ * the operator the same thing about the same checkout.
+ */
+function slotGoneReason(slot: string): string {
+  return (
+    `the checkout at ${slot} is no longer a directory standing at that path inside a ` +
+    "workspace mount (a symbolic link there or above it is not), so nothing was done there"
+  );
+}
+
+/**
  * Label the commits a finished cycle made with the run that made them
  * (`runTrailers.ts`, which says why it is done here and not by a hook).
  *
@@ -4316,6 +4329,15 @@ async function stampCycleCommits(id: string, run: RunRow, workDir: string, model
     const target = run.worktree_base_branch;
     if (!target) {
       log(id, `Run trailers were not added to ${branch}: the branch it started from was not recorded.`);
+      return;
+    }
+    // The cycle's own containment check was before the spawn, and the cycle is
+    // exactly the stretch in which whatever can write the store can put a link
+    // here. Through one, every call below — `update-ref` last — runs in the
+    // checkout it points at, and the branch-name compare passes for any
+    // checkout of the same name, another repository's included.
+    if (!isSlotDirectory(workDir)) {
+      log(id, `Run trailers were not added to ${branch}: ${slotGoneReason(workDir)}.`);
       return;
     }
     const head = await headBranchOf(workDir);
@@ -4352,6 +4374,13 @@ async function stampCycleCommits(id: string, run: RunRow, workDir: string, model
  * Exported for its test. Nothing outside this file calls it.
  */
 export async function emitHandoff(id: string, run: RunRow, workDir: string): Promise<void> {
+  // The slot was last proved before the last cycle's spawn. Through a link
+  // planted since, the commit list and the leftover status below would be the
+  // far checkout's, published on a card that names this run's branch.
+  if (run.isolation === "worktree" && !isSlotDirectory(workDir)) {
+    log(id, `No handoff card was written: ${slotGoneReason(workDir)}.`);
+    return;
+  }
   const branch = run.worktree_branch ?? "";
   const base = run.worktree_base ?? "";
   const commits = (await git(workDir, ["log", "--oneline", `${base}..HEAD`])).stdout;
@@ -8668,6 +8697,14 @@ export function runIteration(
   telemetryRequired: boolean,
   silenceMs: number,
   onSession: (sessionId: string) => void,
+  // Whether `cwd` is a run's slot under `.uf-worktrees`, which the writes made
+  // there around the child — the mount points before it, the sweep after it —
+  // ask `isSlotDirectory` of first. The caller's containment check is awaits
+  // before the spawn and a whole cycle before the sweep, and anything that can
+  // write the store can put a link at the slot in either. Required for
+  // `silenceMs`' reason: a caller that could omit it would drop the check by
+  // omission.
+  cwdIsSlot: boolean,
   // Which GitHub credential this cycle gets. `cwd` cannot supply it — an
   // isolated run's cwd is its checkout under `.uf-worktrees`, not the
   // repository the token is about — so the caller resolves it from the
@@ -8711,10 +8748,20 @@ export function runIteration(
     // files and a `.gitignore` in a `.claude/` it created in each of six trees,
     // the operator's own bind-mounted `~/.claude` and `/tmp` among them, and a
     // `/tmp/.claude` makes `/tmp` an ancestor every chat turn then fills.
-    const mountPoints: MountPointResult =
-      adapter === CODEX_ADAPTER
-        ? { created: [], problems: [] }
-        : ensureSandboxMountPoints([cwd, ...addDirsIn(args)]);
+    //
+    // A slot that no longer stands is left out of the list, because
+    // `mkdirSync` and `chownForChild` follow a link and through one would make
+    // and re-own a `.claude/` in whatever directory it points at. Only the
+    // list: whether the cycle is spawned at all is the run loop's containment
+    // check's decision, and this does not revisit it.
+    let mountPoints: MountPointResult = { created: [], problems: [] };
+    if (adapter !== CODEX_ADAPTER) {
+      const slotStands = !cwdIsSlot || isSlotDirectory(cwd);
+      if (!slotStands) {
+        log(runId, `Sandbox mount points were not created in this cycle's checkout: ${slotGoneReason(cwd)}.`);
+      }
+      mountPoints = ensureSandboxMountPoints([...(slotStands ? [cwd] : []), ...addDirsIn(args)]);
+    }
     if (mountPoints.created.length > 0) {
       // The directories rather than the two dozen paths, which are on the event
       // for anyone who wants them. Said once per tree and then never again,
@@ -8907,7 +8954,18 @@ export function runIteration(
       // the spawn so bwrap does not fail on it, this one is removed after the
       // exit because bwrap succeeds and the empty files it makes outlive the
       // namespace. `sandboxMountPoints.ts` has both lists and the measurement.
-      const swept = sweepSandboxTreeRoot(cwd);
+      //
+      // Asked of the slot again first, because the whole cycle has passed since
+      // the last check and the sweep's `lstat` and `unlink` resolve every
+      // component but the last: through a link they would delete from wherever
+      // it points.
+      const slotStands = !cwdIsSlot || isSlotDirectory(cwd);
+      if (!slotStands) {
+        log(runId, `The files the sandbox left behind were not cleared: ${slotGoneReason(cwd)}.`);
+      }
+      const swept: SweptMountPoints = slotStands
+        ? sweepSandboxTreeRoot(cwd)
+        : { removed: [], problems: [] };
       if (swept.removed.length > 0) {
         // Counted rather than named, as above: the paths are on the event for
         // anyone who wants them, and eleven of them is a wall of log.
@@ -12641,6 +12699,7 @@ export async function startRun(id: string): Promise<void> {
             adoptSession(sid);
             if (run.provider === "codex") noteCodexThread(id, sid);
           },
+          run.isolation === "worktree",
           github.token,
           local,
           // The baseline `cycleSpendOf` banks this cycle against below, handed

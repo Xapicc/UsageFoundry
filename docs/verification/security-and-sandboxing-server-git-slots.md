@@ -149,6 +149,37 @@ Split out of [security-and-sandboxing-server-git-directories.md](security-and-sa
   git's own resolution of the path, so a link swapped in between still
   gets through.
 
+- **The run loop's steps in a live run's slot followed a link planted
+  during its cycle, and none does with the change, 2026-11-09.** Board task
+  `ff3809c8`, branch off `dce20c55`, git 2.39.5. Driven through the real
+  `createRun` and run loop with a stub agent that commits in its slot and
+  then replaces the slot with a link to a checkout, outside the mount, of
+  another repository with the run's branch name out, one commit of its own
+  on it and an empty `0444` `.bashrc` at its root; `spawn`/`spawnSync`
+  wrapped to record each git child spawned while the slot was a link. At
+  `dce20c55` sixteen ran: the stamp's `rev-parse`, `rev-list`, `cat-file`,
+  `interpret-trailers` and `commit-tree` through the link, then
+  `update-ref` at the far end, which moved that repository's branch from
+  `7ae8c5ac` to `53ba7f46`, its owner's commit now carrying `UF-Run:` this
+  run's id; the sweep deleted the `.bashrc`; and the handoff ran `log` and
+  `status` there and published a card listing `53ba7f4 their own work`
+  with a `git merge` command. Called directly over a slot already linked
+  to an empty directory, `runIteration` made a twelve-entry `.claude/`
+  there before its spawn and swept a planted `.bashrc` after it. With the
+  change no git child ran while the slot was a link, the far branch and
+  both files stood, no card was written, and each of the four steps logged
+  that the checkout "is no longer a directory standing at that path inside
+  a workspace mount". `slotLinkAfterCycle.test.ts`' two cases failed
+  against `dce20c55`'s source and pass; drive them with `npx tsc -p
+  tsconfig.test.json --outDir .test-build/<tag> && node --test
+  .test-build/<tag>/lib/slotLinkAfterCycle.test.js`. Caveat: the per-step
+  figures came from that test with its assertions turned into prints,
+  which is not committed; the link was planted by the stub, not by a chat
+  turn; each check precedes git's own resolution of the path; and the
+  mount-point check skips only that step, so a link planted in the awaits
+  between the run loop's pre-spawn check and the spawn still has the agent
+  spawned through it (read in code, not driven).
+
 ## Not yet verified by hand
 
 - **Where a link planted between a slot's `lstat` and git's own `mkdir`
