@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { CLAUDE_BIN, spawnCommand } from "./config";
+import { CLAUDE_BIN, WORKSPACE_SLOT_PATHS, spawnCommand } from "./config";
 import { db } from "./db";
 import { headBranchOf, isSlotDirectory } from "./git";
 import { childCredentials, deprioritiseChildForOom } from "./privsep";
@@ -22,6 +22,7 @@ import { agentEnvironment, stackGrants } from "./stacks";
 import { cycleEnvPins } from "./cycleInvocation";
 import {
   currentSnapshot,
+  cycleReadBoundary,
   emitRunEvent,
   getRun,
   isShuttingDown,
@@ -1227,35 +1228,30 @@ async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
     // `Grep` and `Glob` is what makes the CLI offer them at all, they read and
     // cannot write, they are named for the checkout (`assistAllowedTools`), and
     // `plan` with what `assistSettingsArgs` adds to it is what stops a review
-    // changing anything. The operator's own list stays behind them, and the
-    // stacks' commands ride only beside a list that is not empty, so a
-    // resolver `resolvePrompt` tells it cannot run commands is granted none.
-    // What the install's stacks grant, and what they take back. Read here
-    // rather than threaded through `AssistRequest` — unlike `buildArgs` this is
-    // the spawn itself, there is no pure function to keep pure, and deriving it
-    // from the mode means a fourth kind of assist gets it right without anybody
-    // remembering to pass it.
+    // changing anything. The operator's own list stays behind them, and
+    // nothing of the stacks' rides beside it, so the list `resolvePrompt`
+    // names is every command the resolver may run (`assistAllowedTools`).
     //
-    // **Nothing for a reviewer, and that is the design rather than an
-    // omission.** `01c-` §5 called `plan` read-only, and on its own it is not:
-    // on 2.1.319 it handed a `Bash` command it did not read as read-only to
-    // auto mode's safety check rather than refusing it. `assistSettingsArgs`
-    // turns that check off, and a grant here would be exactly the command
-    // nothing then stands in front of, as well as a statement of intent this app
-    // does not have. A reviewer that could run `terraform apply` while reading a
-    // diff would be a defect.
+    // **No stack grants a reviewer anything either.** `01c-` §5 called `plan`
+    // read-only, and on its own it is not: on 2.1.319 it handed a `Bash`
+    // command it did not read as read-only to auto mode's safety check rather
+    // than refusing it. `assistSettingsArgs` turns that check off, and a grant
+    // here would be exactly the command nothing then stands in front of, as
+    // well as a statement of intent this app does not have. A reviewer that
+    // could run `terraform apply` while reading a diff would be a defect.
     //
-    // The `deny` half stays on a resolver whose `allow` half `assistAllowedTools`
-    // drops: a denial beats the mode as well as an allow, and lifting it from
-    // the child meant to run less would be backwards.
-    const stacks = permissionMode === "plan" ? { allow: [], deny: [] } : stackGrants();
-    args.push("--allowedTools", ...assistAllowedTools(allowedTools ?? [], stacks.allow));
+    // What the install's stacks take back stays on the resolver: a denial
+    // beats the mode as well as an allow, and lifting it from the child meant
+    // to run less would be backwards. Read here rather than threaded through
+    // `AssistRequest`, because deriving it from the mode means a fourth kind of
+    // assist gets it right without anybody remembering to pass it.
+    const stackDeny = permissionMode === "plan" ? [] : stackGrants().deny;
+    args.push("--allowedTools", ...assistAllowedTools(allowedTools ?? []));
 
-    // The one flag this argv did not carry before. It is pushed only when a
-    // stack actually denies something, so an install with no stack keeps an
-    // argv byte-identical to the one it had — the rule every optional on the
-    // work cycle's argv is held to, applied one spawn site over.
-    if (stacks.deny.length > 0) args.push("--disallowedTools", ...stacks.deny);
+    // Pushed only when a stack actually denies something, so an install with
+    // no stack keeps an argv byte-identical to the one it had — the rule every
+    // optional on the work cycle's argv is held to, applied one spawn site over.
+    if (stackDeny.length > 0) args.push("--disallowedTools", ...stackDeny);
 
     // What this child may write, if anything confines it at all. The same
     // encoder the work cycle and the chat use, handed the one thing that
@@ -1265,11 +1261,9 @@ async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
     //
     // Which leaves the repository's `.git` outside the resolver's set, and that
     // is a decision rather than an omission: it is told not to run git, and the
-    // merge commit is this server's afterwards. If a `git status` it ran anyway
-    // turns out to fail on the index under `<repo>/.git/worktrees/<slug>`, the
-    // fix is that one entry for this scope — not a wider default for every
-    // child. Nothing here has been executed against a sandbox; see
-    // `docs/verification.md`.
+    // merge commit is this server's afterwards. It may read it, as git in a
+    // linked worktree must: the read boundary gives it back, as it does a work
+    // cycle's, and a `git status` in the worktree ran under it.
     //
     // Read once, because the pins beside the write set have to be the values
     // this child is spawned with: asked twice, `agentEnvironment`'s cached
@@ -1280,6 +1274,7 @@ async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
         sandboxOverlayFor({ kind: "assist", cwd, permissionMode }),
         env,
         permissionMode,
+        { cwd, repoRoot: run.repo_root, folderRepo: run.folder_repo, workspaceRoots: WORKSPACE_SLOT_PATHS },
       ),
       ...assistConfigRootArgs(cwd),
     );
@@ -1425,10 +1420,22 @@ async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
   });
 }
 
+/** Where an assist runs, which is what its sandbox's read lists are cut from (`cycleReadBoundary`). */
+export interface AssistPlace {
+  /** The checkout the child is spawned in. */
+  cwd: string;
+  /** `RunRow.repo_root`: the repository an isolated run's checkout was cut from. */
+  repoRoot: string | null;
+  /** `RunRow.folder_repo`: the repository a folder run's folder is in. */
+  folderRepo: string | null;
+  /** Every workspace slot, `WORKSPACE_SLOT_PATHS` at the spawn. */
+  workspaceRoots: readonly string[];
+}
+
 /**
  * The assist's one `--settings`: the endpoint pins, no hooks, the write set
- * where anything confines this child, and a read-only judge's reads kept to its
- * checkout.
+ * and read lists where anything confines this child, and a read-only judge's
+ * reads kept to its checkout.
  *
  * An assist runs in a run's checkout or a merge of one and passes no
  * `--setting-sources`, so the CLI applies the `env` of that checkout's
@@ -1504,12 +1511,24 @@ async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
  * granted commands and nothing else. With `autoAllowBashIfSandboxed: false`
  * the reads were refused as a stock install refuses them and `node` as needing
  * approval, while `go build ./...`, `go vet ./...` and `npm run check`, which
- * allow rules name, and `ls` and `git status` in the checkout still ran. What
- * it leaves is a granted command running code the resolver can write: a
- * `go run` of a file it had just written, and a `python -c`, still printed the
- * outside file. That reach is accepted rather than closed, for reasons in
- * `docs/agent/security/assist-read-boundary.md`. A stock install has no
- * sandbox to approve anything, so its argv carries no sandbox key.
+ * allow rules name, and `ls` and `git status` in the checkout still ran. A
+ * stock install has no sandbox to approve anything, so its argv carries no
+ * sandbox key.
+ *
+ * And, beside the same write set, no `Bash` read of a workspace slot but the
+ * checkout and its repository's `.git`: a work cycle's read lists
+ * (`cycleReadBoundary`), cut from the assist's own cwd and write set, because
+ * what the key leaves is a command that reads what nothing names. Measured on
+ * 2.1.319 through `startAssist` under the managed sandbox: a validator's
+ * `grep -R` in its checkout followed a link a branch could carry into another
+ * repository and printed it, past `blockReadsOutsideWorkingDirectories`, and
+ * the resolver's granted `npm run check` over a script it had just written
+ * printed another repository's file and the main checkout's. With the lists
+ * each came back "No such file or directory", for a reviewer too, while
+ * `git log` and `git status` in the worktree, the granted check and a
+ * `go build` it started still ran. A file beside the mount is in no slot and
+ * still printed, the reach a work cycle keeps
+ * (`docs/agent/security/assist-read-boundary.md`).
  *
  * Always emitted, a stock install's argv included: the write set is withheld
  * where no managed sandbox exists, but a stock install's checkout redirects the
@@ -1520,13 +1539,30 @@ export function assistSettingsArgs(
   sandbox: SandboxOverlay | null,
   spawnEnv: Readonly<Record<string, string | undefined>>,
   permissionMode: "plan" | "acceptEdits",
+  place: AssistPlace,
 ): string[] {
   const isPlan = permissionMode === "plan";
+  const readBoundary = cycleReadBoundary({
+    workspaceRoots: place.workspaceRoots,
+    writableRoots: sandbox?.sandbox.filesystem.allowWrite ?? null,
+    workDir: place.cwd,
+    repoRoot: place.repoRoot,
+    folderRepo: place.folderRepo,
+    vaultPath: null,
+  });
   return [
     "--settings",
     JSON.stringify({
       env: cycleEnvPins(spawnEnv),
-      ...(sandbox ? { sandbox: { ...sandbox.sandbox, autoAllowBashIfSandboxed: false } } : {}),
+      ...(sandbox
+        ? {
+            sandbox: {
+              ...sandbox.sandbox,
+              filesystem: { ...sandbox.sandbox.filesystem, ...readBoundary },
+              autoAllowBashIfSandboxed: false,
+            },
+          }
+        : {}),
       ...(isPlan
         ? {
             permissions: { blockReadsOutsideWorkingDirectories: true },
@@ -1541,7 +1577,7 @@ export function assistSettingsArgs(
 
 /**
  * What an assist's `--allowedTools` names: its search tools, then the
- * operator's commands, then what the install's stacks grant.
+ * operator's commands, and nothing else.
  *
  * `Grep` and `Glob` are named for the checkout, not bare, because an allow rule
  * with no path covers every path. Measured on 2.1.319 through `startAssist`:
@@ -1559,21 +1595,20 @@ export function assistSettingsArgs(
  * get the same entries; their outside reads are refused by
  * `assistSettingsArgs` whatever this says.
  *
- * The stacks' grants ride only beside a command the operator granted. A
- * resolver with no granted list is told it cannot run commands and to judge
- * by reading, in a temporary checkout with no dependency tree or because the
- * operator named none, and granted `go` or `python` there it could still
- * build, or run a one-liner reading outside its checkout, against that prompt.
- * Their `deny` half is not this function's and stays on.
+ * Nothing the install's stacks grant, because `resolvePrompt` names this list
+ * to the resolver as everything it may run, "and nothing else", or tells it
+ * that it may run nothing. Measured on 2.1.319 through `startAssist`: granted
+ * `Bash(npm run check)`, a resolver that also carried every stack's grant ran a
+ * `go build` and a `python -c` printing another repository's file. Without
+ * them both needed approval, and the granted check still ran, as did the
+ * `go build` its script started: a granted command's own processes need no
+ * grant, so the stacks' were never what let an operator's check run. Their
+ * `deny` half is not this function's and stays on.
  */
 const ASSIST_SEARCH_TOOLS = ["Grep(./**)", "Glob(./**)"];
 
-export function assistAllowedTools(
-  allowedTools: readonly string[],
-  stackAllow: readonly string[],
-): string[] {
-  if (allowedTools.length === 0) return [...ASSIST_SEARCH_TOOLS];
-  return [...ASSIST_SEARCH_TOOLS, ...allowedTools, ...stackAllow];
+export function assistAllowedTools(allowedTools: readonly string[]): string[] {
+  return [...ASSIST_SEARCH_TOOLS, ...allowedTools];
 }
 
 /**
