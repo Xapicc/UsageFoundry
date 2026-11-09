@@ -2610,6 +2610,25 @@ export function refusalStopReason(
 }
 
 /**
+ * The two sentences a 2.1.319 `--resume` answers with for a transcript that is
+ * on disk and that the CLI will not continue: an empty, non-JSON or unreadable
+ * file ("No conversation found with session ID: <id>") and one ending in the
+ * line the CLI appends when the model ends the conversation ("Claude ended this
+ * conversation."). The hand command is no way back from either, measured:
+ * `claude --resume` on an empty transcript printed the first and exited 1, and
+ * on an ended one answered its first prompt with the second. So for these
+ * `exitStopReason` points at the new-run form instead, whose link text is in
+ * `src/app/runs/[id]/page.tsx`.
+ *
+ * Matched on the text because the CLI gives no code for either: the result is a
+ * zeroed `error_during_execution` whose only distinguishing field is `errors`.
+ */
+const SESSION_CANNOT_CONTINUE = [
+  "No conversation found with session ID",
+  "Claude ended this conversation.",
+] as const;
+
+/**
  * What a run's row says when its CLI exited non-zero with no refusal sentence,
  * or could not resume the session it was handed (`resumeTarget` non-null).
  *
@@ -2626,6 +2645,8 @@ export function refusalStopReason(
  * could not resume its session leads with the hand command, which is what the
  * operator can do, and quotes the sentence after it as a second sentence, which
  * is why: the command answers a different question and must not be displaced.
+ * Except for `SESSION_CANNOT_CONTINUE`'s sentences, where the command is no
+ * answer and the reason leads with how to start the task over.
  */
 export function exitStopReason(
   provider: RunProviderDTO | null,
@@ -2641,6 +2662,9 @@ export function exitStopReason(
     return cliSentence
       ? `${cli} exited with code ${exitCode} and said: “${cliSentence}”.`
       : `${cli} exited with code ${exitCode}.`;
+  }
+  if (!codex && cliSentence !== null && SESSION_CANNOT_CONTINUE.some((s) => cliSentence.includes(s))) {
+    return `${cli} cannot resume this run's session ${resumeTarget} (exit ${exitCode}), and picking the run up again or resuming it by hand would end the same way. Its work is still on disk. To start the task over, use “Start another like this” on this run's page: it opens the new-run form with the same task, folder and limits. ${cli} said: “${cliSentence}”.`;
   }
   const command = codex ? `codex resume ${resumeTarget}` : `claude --resume ${resumeTarget}`;
   const pickUp = `Could not resume this run's ${cli} session (exit ${exitCode}). Its work is still on disk; pick it up by hand with: ${command}`;

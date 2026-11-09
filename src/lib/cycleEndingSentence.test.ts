@@ -654,6 +654,7 @@ describe("a resume the CLI refuses with the transcript still on disk", () => {
     assert.equal(row.status, "failed");
     assert.equal(row.ending_code, "resume_failed");
     assert.ok(row.stop_reason?.includes(noConversation(session)), row.stop_reason ?? "");
+    assert.ok(!row.stop_reason?.includes("claude --resume"), row.stop_reason ?? "");
     assert.equal(row.iterations, 1, "neither refused spawn is counted");
     assert.ok(row.stop_reason?.includes("did not call the API"), row.stop_reason ?? "");
   });
@@ -670,6 +671,7 @@ describe("a resume the CLI refuses with the transcript still on disk", () => {
     const second = await settled(id);
     assert.equal(second.iterations, 1);
     assert.ok(second.stop_reason?.includes(ENDED_BY_MODEL), second.stop_reason ?? "");
+    assert.ok(!second.stop_reason?.includes("claude --resume"), second.stop_reason ?? "");
 
     replies.push(refused, refused);
     pickUp(id, 2);
@@ -1060,15 +1062,66 @@ describe("exitStopReason with the CLI's sentence", () => {
 
   // The sentence used to be thrown away here, on the reasoning that the hand
   // command answers a different question. It does, which is why the command
-  // stays first and whole and the sentence is a second one after it.
+  // stays first and whole and the sentence is a second one after it. It was
+  // pinned with "No conversation found", which has its own reason below, so the
+  // Claude case now uses a sentence of the CLI's that has not been measured to
+  // make a hand-resume fail the same way.
   it("quotes it after the hand command on a failed resume, for either CLI", () => {
     assert.equal(
-      exitStopReason("claude", 1, "sess-1", "No conversation found with session ID: sess-1"),
-      "Could not resume this run's Claude Code session (exit 1). Its work is still on disk; pick it up by hand with: claude --resume sess-1. Claude Code said: “No conversation found with session ID: sess-1”.",
+      exitStopReason("claude", 1, "sess-1", "Session is locked by another process"),
+      "Could not resume this run's Claude Code session (exit 1). Its work is still on disk; pick it up by hand with: claude --resume sess-1. Claude Code said: “Session is locked by another process”.",
     );
     assert.equal(
       exitStopReason("codex", 1, "thread-1", "boom"),
       "Could not resume this run's Codex session (exit 1). Its work is still on disk; pick it up by hand with: codex resume thread-1. Codex said: “boom”.",
+    );
+  });
+});
+
+// 2.1.319, plan e10, and `claude --resume <id>` driven interactively under
+// `script` against the same two transcripts (2026-11-09): an empty file printed
+// "No conversation found with session ID: <id>" and exited 1; a transcript with
+// the `ended-by-model` line loaded, and the first prompt was answered with
+// "Claude ended this conversation. Start a new session (or /clear) to continue."
+// with no API reachable. So for these two sentences the hand command the stop
+// reason used to lead with is not a way back, and the reason says how to start
+// over instead.
+describe("exitStopReason when the CLI will not continue the session", () => {
+  const startOver =
+    "Its work is still on disk. To start the task over, use “Start another like this” on this run's page: it opens the new-run form with the same task, folder and limits.";
+  for (const [what, sentence] of [
+    ["an empty, non-JSON or unreadable transcript", noConversation("sess-1")],
+    ["a conversation the model ended", ENDED_BY_MODEL],
+  ] as const) {
+    it(`says so, and how to start over, for ${what}`, () => {
+      const reason = exitStopReason("claude", 1, "sess-1", sentence);
+      assert.equal(
+        reason,
+        `Claude Code cannot resume this run's session sess-1 (exit 1), and picking the run up again or resuming it by hand would end the same way. ${startOver} Claude Code said: “${sentence}”.`,
+      );
+      assert.ok(!reason.includes("claude --resume"), reason);
+    });
+  }
+
+  it("is found in a sentence that carries more than the CLI's own", () => {
+    // `resultErrorsSentence` joins every entry of `errors` with a space, and
+    // nothing says the refusal is the first entry.
+    const reason = exitStopReason("claude", 1, "sess-1", `Another entry. ${noConversation("sess-1")}`);
+    assert.ok(!reason.includes("claude --resume"), reason);
+    assert.ok(reason.includes("Start another like this"), reason);
+  });
+
+  it("is only for Claude Code, whose sentences these are", () => {
+    assert.equal(
+      exitStopReason("codex", 1, "thread-1", noConversation("thread-1")),
+      "Could not resume this run's Codex session (exit 1). Its work is still on disk; pick it up by hand with: codex resume thread-1. Codex said: “No conversation found with session ID: thread-1”.",
+    );
+  });
+
+  it("is only for a resume: a cycle that resumed nothing says what it says", () => {
+    assert.equal(
+      exitStopReason("claude", 1, null, noConversation("sess-1")),
+      "Claude Code exited with code 1 and said: “No conversation found with session ID: sess-1”.",
     );
   });
 });
