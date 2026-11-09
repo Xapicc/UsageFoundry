@@ -50,6 +50,17 @@
  * served and, for a fixture with an `expectText`, that the page printed the line
  * the fixture exists to draw.
  *
+ * Two pages are visited a second time on the same terms, with the poll that fills
+ * them answered from `RECORD_FIXTURES`: `/runs/[id]` with its `GET /api/runs/<id>`
+ * and `/workflows/[id]/instances/[instanceId]` with its
+ * `GET /api/workflows/<id>/instances/<instanceId>`, each rewritten so the spend is
+ * past its limit and the guard reads higher still. Those are the run page's
+ * "Spend" bar and the instance's "Spent across blocks" meter at their limits, a
+ * state a seeded run and instance cannot reach (nothing spawns, so nothing spends)
+ * and that neither page lets a unit test draw, because neither can be rendered by
+ * `renderToStaticMarkup`. So the head of each is the measured figure alone, and
+ * `expectText` pins that as a line of its own, which a range would fail.
+ *
  * Assertion 2 has no exception list, and `/knowledge` is why it does not need
  * one. That page is the only one here whose interesting half — the note list,
  * the backlinks, the health rows, the graph — exists only once a knowledge base
@@ -418,11 +429,11 @@ function usageWithCodexAndLiveTelemetry(real) {
  * fixture's name — the failure `served.count` cannot see, because the route was
  * still hit.
  */
-function requireKeys(object, keys, where, fixtureName) {
+function requireKeys(object, keys, where, fixtureName, route = "GET /api/usage") {
   for (const key of keys) {
     if (object === null || typeof object !== "object" || !(key in object)) {
       throw new Error(
-        `GET /api/usage no longer carries \`${where}.${key}\`, so ${fixtureName} ` +
+        `${route} no longer carries \`${where}.${key}\`, so ${fixtureName} ` +
           `would override a field the page does not read. Update ${fixtureName}.`,
       );
     }
@@ -1056,6 +1067,104 @@ const USAGE_FIXTURES = {
 };
 
 /**
+ * What `GET /api/runs/<id>` answers for a run that has spent past its cost cap:
+ * $12.00 measured against a $10.00 cap, with $1.00 of a killed cycle's estimate on
+ * top, so the guard reads $13.00.
+ *
+ * The run page's "Spend" bar (`guardBars` in `src/app/runs/[id]/page.tsx`) is full
+ * from there and `Meter` has no room for a band on a full track, so the head is
+ * `$12.00 / $10.00` and the guard's reading moves to the detail line. Nothing in
+ * the sandbox spends — `CLAUDE_BIN` cannot spawn — so the seeded run holds a null
+ * cap and $0.00, and the fixture is the only road to the state.
+ *
+ * `spent_usd_est` is optional in the DTO and absent from the real answer of a run
+ * that never had a cycle killed, so `requireKeys` cannot see it: `expectText` on the
+ * fixture's entry is what fails the visit when the page stops reading it. The
+ * three keys it can see are the ones the page reads the cap and the measured spend
+ * from.
+ */
+function runPastItsSpendCap(real) {
+  const name = "runPastItsSpendCap";
+  const route = "GET /api/runs/<id>";
+  requireKeys(real, ["run"], "(response)", name, route);
+  requireKeys(real.run, ["budget", "spent_usd"], "run", name, route);
+  requireKeys(real.run.budget, ["maxRunCostUSD"], "run.budget", name, route);
+  return {
+    ...real,
+    run: {
+      ...real.run,
+      budget: { ...real.run.budget, maxRunCostUSD: 10 },
+      spent_usd: 12,
+      spent_usd_est: 1,
+    },
+  };
+}
+
+/**
+ * What `GET /api/workflows/<id>/instances/<instanceId>` answers for an instance
+ * that has spent past its cost limit: $22.00 measured against $20.00, with the
+ * guard at $24.00 for the work still running or killed before it reported.
+ *
+ * The same state as `runPastItsSpendCap`, on the "Spent across blocks" meter of
+ * `src/app/workflows/[id]/instances/[instanceId]/page.tsx`: the head is `$22.00`
+ * and the detail line carries the limit and the guard's reading. `spentSubjects`
+ * and `spentUnmeasured` are set so the figure is a complete reading of one block
+ * — the seeded instance's block never ran, and a spend with no subject to have
+ * spent it is a state the page does not otherwise reach.
+ */
+function instanceSpendPastItsLimit(real) {
+  const name = "instanceSpendPastItsLimit";
+  const route = "GET /api/workflows/<id>/instances/<instanceId>";
+  requireKeys(real, ["instance"], "(response)", name, route);
+  requireKeys(
+    real.instance,
+    ["instanceBudget", "spentUSD", "spentGuardUSD", "spentSubjects", "spentUnmeasured"],
+    "instance",
+    name,
+    route,
+  );
+  requireKeys(real.instance.instanceBudget, ["maxInstanceCostUSD"], "instance.instanceBudget", name, route);
+  return {
+    ...real,
+    instance: {
+      ...real.instance,
+      instanceBudget: { ...real.instance.instanceBudget, maxInstanceCostUSD: 20 },
+      spentUSD: 22,
+      spentGuardUSD: 24,
+      spentSubjects: 1,
+      spentUnmeasured: 0,
+    },
+  };
+}
+
+/**
+ * The answers to the pages addressed by an id that a visit can be given, shaped
+ * as `USAGE_FIXTURES`' are with one more field: `path` takes the seeds and names
+ * the one pathname to answer, because the id in it exists only once `seed` has
+ * run. Same `drew` and `expectText`, with the same meaning.
+ */
+const RECORD_FIXTURES = {
+  runPastItsSpendCap: {
+    build: runPastItsSpendCap,
+    path: (seeds) => `/api/runs/${encodeURIComponent(seeds.runId)}`,
+    drew: "the run page's Spend bar past its cap with the guard reading higher",
+    // A line of its own, and the whole of it: the head and the label sit in
+    // separate flex items, and a band would split the head across an en dash
+    // ("$12.00 – $13.00 / $10.00"). The detail line is where the guard's figure
+    // went, and it is the only thing on the page that prints it.
+    expectText: [/^\$12\.00 \/ \$10\.00$/m, "The guard reads $13.00"],
+  },
+  instanceSpendPastItsLimit: {
+    build: instanceSpendPastItsLimit,
+    path: (seeds) =>
+      `/api/workflows/${encodeURIComponent(seeds.workflowId)}/instances/${encodeURIComponent(seeds.instanceId)}`,
+    drew: "the instance's Spent across blocks meter past its limit with the guard reading higher",
+    // The head alone on its line; a range would print "$22.00 – $24.00" there.
+    expectText: [/^\$22\.00$/m, "of $20.00; the guard reads $24.00"],
+  },
+};
+
+/**
  * Serve the artifact that actually ships, or fall back to `next start`.
  *
  * `next.config.ts` sets `output: "standalone"`. The container runs
@@ -1563,24 +1672,33 @@ function widestOffender() {
 }
 
 /**
- * Answer the page's own `/api/usage` polls with the real response as `build`
+ * Answer the page's own polls of one route with the real response as `build`
  * rewrites it, and count how many it answered.
  *
  * The count is a check on this harness and not on the interface: a route
  * pattern that stopped matching (the poll moved, or its query changed shape)
  * would leave the visit drawing the plain page under the fixtured visit's name
  * and report the fixture's states present. `/api/usage/remaining` is a different
- * route and is left alone by matching the whole pathname.
+ * route and is left alone by matching the whole pathname — as is
+ * `/api/runs/<id>/stream` beside `/api/runs/<id>`.
+ *
+ * Only a GET is rewritten. `/api/runs/<id>` is also where a run is stopped and
+ * deleted, and a fixture shaped for the page's read must never be handed a
+ * write's answer; no visit clicks, so this is a guard on a future one.
  *
  * A fixture that fails is `abort`ed and recorded rather than thrown: an error
  * inside a route handler is not delivered to `checkPage`, and the request would
  * hang until the navigation timeout and be reported as a timeout.
  */
-async function serveUsageFixture(page, build) {
+async function serveFixture(page, pathname, build) {
   const served = { count: 0, errors: [] };
   await page.route(
-    (url) => url.pathname === "/api/usage",
+    (url) => url.pathname === pathname,
     async (route) => {
+      if (route.request().method() !== "GET") {
+        await route.continue();
+        return;
+      }
       try {
         const response = await route.fetch();
         if (!response.ok()) {
@@ -1603,11 +1721,14 @@ async function serveUsageFixture(page, build) {
   return served;
 }
 
-async function checkPage(context, baseUrl, route, width, skin, usageFixture = null) {
+async function checkPage(context, baseUrl, route, width, skin, fixture = null) {
   const page = await context.newPage();
   const problems = [];
   const consoleErrors = [];
-  const fixture = usageFixture !== null ? await serveUsageFixture(page, usageFixture.build) : null;
+  // A fixture without a `pathname` is one of `USAGE_FIXTURES`, which answer the
+  // dashboard's poll.
+  const pathname = fixture?.pathname ?? "/api/usage";
+  const served = fixture !== null ? await serveFixture(page, pathname, fixture.build) : null;
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text());
   });
@@ -1628,21 +1749,21 @@ async function checkPage(context, baseUrl, route, width, skin, usageFixture = nu
 
     await page.waitForTimeout(SETTLE_MS);
 
-    if (fixture !== null) {
-      for (const message of fixture.errors) problems.push(`usage fixture failed: ${message}`);
-      if (fixture.count === 0 && fixture.errors.length === 0) {
+    if (served !== null) {
+      for (const message of served.errors) problems.push(`GET ${pathname} fixture failed: ${message}`);
+      if (served.count === 0 && served.errors.length === 0) {
         problems.push(
-          `usage fixture was never requested: this visit drew the plain page, not ${usageFixture.drew}`,
+          `GET ${pathname} fixture was never requested: this visit drew the plain page, not ${fixture.drew}`,
         );
       }
-      if (fixture.count > 0 && (usageFixture.expectText ?? []).length > 0) {
+      if (served.count > 0 && (fixture.expectText ?? []).length > 0) {
         const printed = await page.evaluate(() => document.body.innerText);
-        for (const text of usageFixture.expectText) {
+        for (const text of fixture.expectText) {
           const found = typeof text === "string" ? printed.includes(text) : text.test(printed);
           if (!found) {
             problems.push(
-              `usage fixture was served but the page never printed ${typeof text === "string" ? `"${text}"` : text}: ` +
-                `this visit did not draw ${usageFixture.drew}`,
+              `GET ${pathname} fixture was served but the page never printed ${typeof text === "string" ? `"${text}"` : text}: ` +
+                `this visit did not draw ${fixture.drew}`,
             );
           }
         }
@@ -1799,42 +1920,61 @@ async function main() {
       {
         pattern: "/ [codex + live telemetry]",
         url: "/",
-        usageFixture: USAGE_FIXTURES.codexAndTelemetry,
+        fixture: USAGE_FIXTURES.codexAndTelemetry,
       },
       {
         pattern: "/ [plan ceilings + run-out]",
         url: "/",
-        usageFixture: USAGE_FIXTURES.planCeilings,
+        fixture: USAGE_FIXTURES.planCeilings,
       },
       {
         pattern: "/ [model wall + guard band + lasts to reset]",
         url: "/",
-        usageFixture: USAGE_FIXTURES.modelWallAndGuardBand,
+        fixture: USAGE_FIXTURES.modelWallAndGuardBand,
       },
       {
         pattern: "/ [install limit]",
         url: "/",
-        usageFixture: USAGE_FIXTURES.installLimit,
+        fixture: USAGE_FIXTURES.installLimit,
       },
       {
         pattern: "/ [warn + danger meters + install over limit]",
         url: "/",
-        usageFixture: USAGE_FIXTURES.severityAndInstallOverLimit,
+        fixture: USAGE_FIXTURES.severityAndInstallOverLimit,
       },
       {
         pattern: "/ [typed ceilings + pinned reset + not projected]",
         url: "/",
-        usageFixture: USAGE_FIXTURES.typedCeilingsAndPinnedReset,
+        fixture: USAGE_FIXTURES.typedCeilingsAndPinnedReset,
       },
       {
         pattern: "/ [reset since reading + ceilings without a reserve]",
         url: "/",
-        usageFixture: USAGE_FIXTURES.resetSinceReading,
+        fixture: USAGE_FIXTURES.resetSinceReading,
       },
       {
         pattern: "/ [windows past their ceilings + guard above]",
         url: "/",
-        usageFixture: USAGE_FIXTURES.windowsPastCeiling,
+        fixture: USAGE_FIXTURES.windowsPastCeiling,
+      },
+      // The run page and the instance page again, with the spend at its limit.
+      // The plain visit to each is in `routes` above and stays: it is the only
+      // one that draws a run with no cap and an instance with no limit.
+      {
+        pattern: "/runs/[id] [spend past its cap + guard above]",
+        url: `/runs/${encodeURIComponent(seeds.runId)}`,
+        fixture: {
+          ...RECORD_FIXTURES.runPastItsSpendCap,
+          pathname: RECORD_FIXTURES.runPastItsSpendCap.path(seeds),
+        },
+      },
+      {
+        pattern: "/workflows/[id]/instances/[instanceId] [spend past its limit + guard above]",
+        url: `/workflows/${encodeURIComponent(seeds.workflowId)}/instances/${encodeURIComponent(seeds.instanceId)}`,
+        fixture: {
+          ...RECORD_FIXTURES.instanceSpendPastItsLimit,
+          pathname: RECORD_FIXTURES.instanceSpendPastItsLimit.path(seeds),
+        },
       },
     ];
     console.log(
@@ -1859,8 +1999,8 @@ async function main() {
             [storageKey, skin.attribute],
           );
         }
-        for (const { pattern: name, url, usageFixture } of pages) {
-          const result = await checkPage(context, baseUrl, url, width, skin, usageFixture ?? null);
+        for (const { pattern: name, url, fixture } of pages) {
+          const result = await checkPage(context, baseUrl, url, width, skin, fixture ?? null);
           checked += 1;
           const where = `${skin.name.padEnd(8)} ${String(width).padEnd(5)}`;
           if (result.problems.length === 0) {

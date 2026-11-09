@@ -214,6 +214,29 @@ other page, the panels and the API payloads are in
   after they were set to `now`, the visit alone was 4/4 clean, which is the only
   run of the final fixture. Read in `interface-window-meter-band.md`.
 
+- **The run page's Spend bar and the workflow instance's "Spent across blocks"
+  meter are drawn at their limits, and the visits fail on a head that prints a
+  range, 2026-11-09.** `/runs/[id] [spend past its cap + guard above]` and
+  `/workflows/[id]/instances/[instanceId] [spend past its limit + guard above]`
+  answer `GET /api/runs/<id>` and `GET /api/workflows/<id>/instances/<instanceId>`
+  from `RECORD_FIXTURES`: the run with `maxRunCostUSD` 10, `spent_usd` 12 and
+  `spent_usd_est` 1, the instance with `maxInstanceCostUSD` 20, `spentUSD` 22 and
+  `spentGuardUSD` 24, over the seeded rows' real answers (`requireKeys` on the
+  keys the real response carries; `spent_usd_est` is absent from it, so only
+  `expectText` sees that one). `expectText` is `/^\$12\.00 \/ \$10\.00$/m` and
+  `/^\$22\.00$/m`, each a line of its own, plus the detail lines "The guard reads
+  $13.00" and "of $20.00; the guard reads $24.00". Against
+  `.next/standalone/server.js` (Next 15.5.24, headless Chromium) the full pass was
+  144/144 clean, 36 visits. With `bandReading` in `guardBars` and `spendBand` on
+  the instance page changed locally to take the band at a full fill (not
+  committed), a cut-down copy of the script that visits only these two failed 8/8
+  loads, in both skins at both widths, each on the head's pattern and on nothing
+  else. **Caveat:** the two detail-line strings still passed under that change, so
+  they pin where the guard's figure went and not that the head lost its range; the
+  head's regexp is the only part that discriminates. Measured through
+  `document.body.innerText`, so `aria-valuetext` and the hatched node are not
+  asserted, and the head was not looked at in a screenshot.
+
 ## Not yet verified by hand
 
 - **The install card in the warn fill, a window meter past 100% and the `ok`
@@ -231,3 +254,13 @@ other page, the panels and the API payloads are in
 - **The Codex card's *limit reached* badge and a six-run live-telemetry list are
   unseen at 390px.** Both need a second invented fixture beside
   `usageWithCodexAndLiveTelemetry`.
+
+- **The run page's and the instance page's meters below their limits, and what a
+  screen reader is told at the limit, have no visit.** Both fixtures draw the
+  limit only, and `expectText` reads `innerText`. Board task 35a2879d recorded
+  `aria-valuetext` "$12.00 / $10.00" and "$22.00" at the limit, and below it
+  (spent 9 and 16) the band in the head ("$9.00 – $10.00 / $10.00",
+  "$16.00 – $18.00") with a hatched node, from a throwaway copy; this pass did not
+  repeat that. A second fixture of each with those spends, and
+  `page.getAttribute('[role=progressbar][aria-label="Spend"]', 'aria-valuetext')`
+  read in the visit, would settle it.
