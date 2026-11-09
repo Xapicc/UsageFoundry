@@ -3658,9 +3658,13 @@ async function checkoutGit(cwd: string, args: string[]) {
  * takes the third path at each of the three forks below — `checkout` rather
  * than `checkout -b`, `worktree add <path> <branch>` rather than `worktree add
  * -b`, and past the orphaned-branch guard rather than into it.
+ *
+ * `repoRoot` is `run.repo_root` as the caller proved it again for this segment,
+ * never the row's own value: every git call below runs in it and seeding copies
+ * from it, and a link planted at it since creation would have them do both in
+ * whichever repository it points at.
  */
-async function ensureWorktree(run: RunRow): Promise<string> {
-  const repoRoot = run.repo_root!;
+async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
   const slotPath = run.worktree_path!;
   const branch = run.worktree_branch!;
   const base = run.worktree_base ?? "HEAD";
@@ -3722,6 +3726,7 @@ async function ensureWorktree(run: RunRow): Promise<string> {
       // too, so that is ruled out first.
       const finishedHere = await finishCutOffCheckout(
         run,
+        repoRoot,
         slotPath,
         branch,
         registered.get(slotPath) ?? null,
@@ -3901,6 +3906,7 @@ function registeredCheckouts(porcelain: string): Map<string, string | null> {
  */
 async function finishCutOffCheckout(
   run: RunRow,
+  repoRoot: string,
   slotPath: string,
   branch: string,
   lockReason: string | null,
@@ -3930,10 +3936,10 @@ async function finishCutOffCheckout(
     }
     // After the reset and never before it, as git orders them: cut off in
     // between, the lock is still there and the next pick-up finishes it again.
-    const unlock = await git(run.repo_root!, ["worktree", "unlock", slotPath]);
+    const unlock = await git(repoRoot, ["worktree", "unlock", slotPath]);
     if (!unlock.ok) {
       throw new Error(
-        `Checkout ${name} was finished, but git would not unlock it: ${gitFailureReason(unlock, run.repo_root!, ["worktree", "unlock", slotPath])}`,
+        `Checkout ${name} was finished, but git would not unlock it: ${gitFailureReason(unlock, repoRoot, ["worktree", "unlock", slotPath])}`,
       );
     }
     log(
@@ -11629,8 +11635,23 @@ export async function startRun(id: string): Promise<void> {
       );
     }
 
-    if (run.isolation === "worktree" && run.worktree_path && run.repo_root) {
-      workDir = await ensureWorktree(run);
+    // The repository root proved again before a checkout is cut from it or its
+    // `.git` is handed to a cycle's write set, and refused as an unproven
+    // `workDir` is. It was proved inside the mount once, at creation, and
+    // whatever can write the mount root can put a link at it since; through one,
+    // `ensureWorktree` added this run's checkout from the repository it pointed
+    // at, copied that repository's seed files in, and the cycle's sandbox could
+    // write its `.git`. The per-spawn check below does not catch it for an
+    // isolated run, whose `workDir` is a real slot under the store. `diff.ts` is
+    // imported here rather than at the top for `handoffSeededRefusal`'s reason.
+    const { repoPathFor } = await import("./diff");
+    const repoRoot = run.repo_root === null ? null : repoPathFor(run.repo_root);
+    if (run.repo_root !== null && repoRoot === null) {
+      throw new Error(`Repository root changed underneath the run: ${run.repo_root}`);
+    }
+
+    if (run.isolation === "worktree" && run.worktree_path && repoRoot) {
+      workDir = await ensureWorktree(run, repoRoot);
     }
 
     // After the checkout exists and before the first cycle, so the baseline is
@@ -11661,14 +11682,22 @@ export async function startRun(id: string): Promise<void> {
     // one — cannot change while this one works. After `ensureWorktree`, because
     // every path it names is proved to exist in the checkout this run will have.
     // A run with isolation off is checked against its repository, which is
-    // what the paths are relative to whatever subfolder its cycles start in.
+    // what the paths are relative to whatever subfolder its cycles start in —
+    // proved again first, because it was proved inside the mount only at
+    // creation, and every path is judged contained against wherever a link
+    // planted there since points. One that fails gets no pointer.
     const repository = run.folder_repo ?? run.repo_root;
     if (repository) recordLiveSiblings(id, repository);
     const priorReads = priorReadsFor({
       runId: id,
       createdAt: run.created_at,
       repository: run.folder_repo ?? run.repo_root,
-      root: run.isolation === "worktree" && run.worktree_path ? workDir : run.folder_repo,
+      root:
+        run.isolation === "worktree" && run.worktree_path
+          ? workDir
+          : run.folder_repo === null
+            ? null
+            : repoPathFor(run.folder_repo),
       provider: run.provider,
       originRef: run.origin_ref,
       continuesRun: run.continues_run,
@@ -12022,6 +12051,12 @@ export async function startRun(id: string): Promise<void> {
       );
       if (stillContained !== workDir) {
         throw new Error(`Working directory changed underneath the run: ${workDir}`);
+      }
+      // And the repository root, whose `.git` the write set below names: an
+      // isolated run's `workDir` is a slot under the store, which a link at the
+      // repository root does not move.
+      if (repoRoot !== null && repoPathFor(repoRoot) === null) {
+        throw new Error(`Repository root changed underneath the run: ${repoRoot}`);
       }
 
       // The `pkill`/`killall` denial, for the provider that cannot carry it on
@@ -12452,9 +12487,10 @@ export async function startRun(id: string): Promise<void> {
       // cycle rather than per run for the reason the containment check above is:
       // a run outlives the policy it started under, and an operator who has
       // just switched one on gets it at the next cycle rather than at the next
-      // restart. `workDir` is the local the check above re-proved, not the row,
-      // because an isolated run's checkout is assigned after the row is read.
-      const sandbox = sandboxSettings({ kind: "run", workDir, repoRoot: run.repo_root });
+      // restart. `workDir` and `repoRoot` are the locals the checks above
+      // re-proved, not the row: an isolated run's checkout is assigned after
+      // the row is read, and the repository root was proved only at creation.
+      const sandbox = sandboxSettings({ kind: "run", workDir, repoRoot });
       const confinement = currentSandbox().state;
       if (sandbox.kind === "unconfined" && confinement !== "none") {
         // The one shape this can take on an install that asked for a sandbox: a
@@ -12482,7 +12518,7 @@ export async function startRun(id: string): Promise<void> {
           vaultSkill.kind === "ready"
             ? {
                 ...vaultSkill,
-                writable: vaultWritableBy(vaultSkill.vaultPath, { workDir, repoRoot: run.repo_root }),
+                writable: vaultWritableBy(vaultSkill.vaultPath, { workDir, repoRoot }),
               }
             : null,
         readGuardDir: readGuard.kind === "ready" ? readGuard.pluginDir : null,

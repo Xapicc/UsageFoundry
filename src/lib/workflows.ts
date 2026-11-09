@@ -139,6 +139,7 @@ import { WORKSPACE_MOUNTS, mountById } from "./config";
 import { dataDirRefusal } from "./serverLock";
 import { isJsonObject, notStringRefusal } from "./http";
 import { gitSync } from "./git";
+import { repoPathFor } from "./diff";
 import {
   passMemberId,
   passMemberIn,
@@ -5929,6 +5930,12 @@ function isWithin(root: string, dir: string): boolean {
  * cut from; a tail inside one of them (a subdirectory of the repository counts,
  * its changes are the repository's) is asked at that root.
  *
+ * That root is proved again before git runs there, as the diff and Land prove
+ * it: it was proved inside the mount once, when the run was created, and a link
+ * planted at it since would have this read another repository's status — quote
+ * its file names in the refusal, or read clean and open the pass over a dirty
+ * checkout. One that fails reads as a folder that could not be read.
+ *
  * Synchronous for `advanceLoop`'s reason, and a spawn on the event loop that no
  * poll may pay for. It is asked from exactly two doors, both of them a decision
  * to write rather than a read: `advanceLoop` at a pass boundary (once per pass,
@@ -5982,11 +5989,19 @@ function tailLeftDirt(
     // of its index column (` M a.ts` reads as `M a.ts`) and the sentence quotes
     // a status git never printed. The header is never blank, so only entries
     // after it are the folder's changes.
-    const status = gitSync(folder, ["status", "--porcelain", "--branch", "--no-ahead-behind"]);
-    if (!status.ok) {
+    const proved = repoPathFor(folder);
+    const status =
+      proved === null
+        ? null
+        : gitSync(proved, ["status", "--porcelain", "--branch", "--no-ahead-behind"]);
+    if (status === null || !status.ok) {
+      const why =
+        status === null
+          ? `${folder} no longer resolves to itself inside its mount`
+          : status.stderr || "git status failed";
       return (
         `Pass ${next} of “${loop.name}” was not started: the folder ${works} ` +
-        `worked in could not be read (${status.stderr || "git status failed"}), ` +
+        `worked in could not be read (${why}), ` +
         "so what it left there is not known and the pass's merge could be " +
         "refused over it."
       );
