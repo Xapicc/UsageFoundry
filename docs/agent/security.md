@@ -21,6 +21,13 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - `permissionMode` is narrowed against the four literals in `POST /api/runs` before it reaches `--permission-mode`. (was line 17)
 - `bypassPermissions` is offered in the new-run form with a warning; the default stays `acceptEdits`. (was line 35)
 
+## [What seeding a fresh checkout may write, and through what](security/worktree-seeding.md)
+
+- The slot and the repository root are proved again after the checkout and before the seed, with no `await` between those proofs and the copy.
+- The seed never writes through a symbolic link in the checkout, at the file or at any directory above it.
+- A seed file is created exclusively and re-owned through the descriptor that created it.
+- What is still open.
+
 ## [What the run loop asks again immediately before a cycle's spawn](security/pre-spawn-rechecks.md)
 
 - A cycle's folder and repository root are proved again with no `await` between the proof and `runIteration`, for every run, isolated or not.

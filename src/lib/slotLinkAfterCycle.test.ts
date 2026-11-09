@@ -329,3 +329,164 @@ describe("a link at a run's slot when its cycle's sandbox is prepared", () => {
     }
   });
 });
+
+/**
+ * Runs `body` with `plant` called on the slot the next `worktree add` names, as
+ * that checkout's last child — `worktree unlock` — exits: the end of
+ * `addWorktree`, after git's own writes into the slot and before anything that
+ * follows them. Keyed on the `worktree add` argv because that is what names the
+ * slot. Not at that child's own spawn: a link planted then has git write the
+ * checkout through it as well, and one planted before the `reset --hard` fails
+ * the setup on main before anything is seeded, so neither isolates the seed's
+ * own writes. Returns whether it planted.
+ */
+async function plantedAfterAdd(plant: (tree: string) => void, body: () => Promise<unknown>): Promise<boolean> {
+  const real = childProcess.spawn as (...args: unknown[]) => unknown;
+  let tree: string | null = null;
+  let planted = false;
+  childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
+    const args = rest[0] as string[];
+    const at = command === config.GIT_BIN ? args.indexOf("worktree") : -1;
+    if (at >= 0 && args[at + 1] === "add" && tree === null) tree = args[args.length - 2];
+    const child = real(command, ...rest) as EventEmitter;
+    const added = tree;
+    if (at >= 0 && args[at + 1] === "unlock" && added !== null && args.includes(added) && !planted) {
+      planted = true;
+      child.once("exit", () => plant(added));
+    }
+    return child;
+  };
+  try {
+    await body();
+  } finally {
+    childProcess.spawn = real;
+  }
+  return planted;
+}
+
+describe("a checkout's seed files", () => {
+  it("are not copied through a link planted at the slot while `worktree add` made it", async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "seed-race"));
+    fs.writeFileSync(path.join(repo, ".gitignore"), ".env\n");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "ignore .env");
+    fs.writeFileSync(path.join(repo, ".env"), "SECRET=operator\n");
+    // Any directory root can write, outside every mount.
+    const far = path.join(tmp, "elsewhere-seed-race");
+    fs.mkdirSync(far);
+    const moved = path.join(tmp, "moved-seed-race");
+
+    let id = "";
+    const plant = (slot: string) => {
+      fs.renameSync(slot, moved);
+      fs.symlinkSync(far, slot);
+    };
+    const planted = await plantedAfterAdd(plant, async () => {
+      id = orchestrator.createRun({
+        folder: "seed-race",
+        mountId: null,
+        prompt: "seed",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        isolate: true,
+      }).id;
+      await settled(id);
+    });
+    const run = orchestrator.getRun(id)!;
+
+    assert.equal(run.isolation, "worktree");
+    assert.ok(planted, "no `worktree unlock` of the slot was spawned to plant the link at");
+    assert.ok(fs.existsSync(path.join(moved, "seed.txt")), "git's checkout is not where the link was planted from");
+    assert.deepEqual(fs.readdirSync(far), [], "something was written into the link's target");
+    assert.equal(run.status, "failed");
+    assert.match(run.stop_reason ?? "", /^Refusing to seed the checkout at /);
+    assert.ok((run.stop_reason ?? "").includes(run.worktree_path!), run.stop_reason ?? "");
+  });
+
+  it("are not copied through a link the checked-out branch tracks, at a directory or at the file", async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "seed-tracked"));
+    const far = path.join(tmp, "elsewhere-seed-tracked");
+    fs.mkdirSync(far);
+    fs.writeFileSync(path.join(repo, ".gitignore"), "config/.env\n");
+    fs.symlinkSync(far, path.join(repo, "config"));
+    // Dangling, which `existsSync` reads as nothing there.
+    fs.symlinkSync(path.join(far, "leaf.env"), path.join(repo, ".env"));
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "config and .env are links");
+    // The commit the run starts from tracks both as links, as an agent's commit
+    // on a continued branch would; the operator's tree holds the directory and
+    // the file their seed files are.
+    fs.rmSync(path.join(repo, "config"));
+    fs.mkdirSync(path.join(repo, "config"));
+    fs.writeFileSync(path.join(repo, "config", ".env"), "SECRET=operator\n");
+    fs.rmSync(path.join(repo, ".env"));
+    fs.writeFileSync(path.join(repo, ".env"), "SECRET=operator\n");
+    saveSettings({ isolationCopyGlobsByRepo: { [repo]: [".env", "config/.env"] } });
+
+    const id = orchestrator.createRun({
+      folder: "seed-tracked",
+      mountId: null,
+      prompt: "seed",
+      budget: { maxIterations: 1 },
+      origin: "form",
+      isolate: true,
+    }).id;
+    await settled(id);
+    const run = orchestrator.getRun(id)!;
+    const slot = run.worktree_path!;
+
+    assert.equal(run.isolation, "worktree");
+    assert.ok(fs.lstatSync(path.join(slot, "config")).isSymbolicLink(), "the branch's link was not checked out");
+    assert.ok(fs.lstatSync(path.join(slot, ".env")).isSymbolicLink(), "the branch's link was not checked out");
+    assert.deepEqual(fs.readdirSync(far), [], "a seed file was written through a tracked link");
+    const lines = logLines(id);
+    assert.ok(
+      lines.some((line) =>
+        line.startsWith("Not seeded, because a symbolic link stands at or above it in the checkout: .env, config/.env."),
+      ),
+      `no line naming the files the links kept out, in:\n${lines.join("\n")}`,
+    );
+  });
+
+  it("are not copied from the repository a link at the root names once `worktree add` made the checkout", async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "seed-root"));
+    fs.writeFileSync(path.join(repo, ".gitignore"), ".env\n");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "ignore .env");
+    fs.writeFileSync(path.join(repo, ".env"), "SECRET=operator\n");
+    // Another repository outside every mount, with an ignored file of its own.
+    const clone = path.join(tmp, "elsewhere-seed-root");
+    execFileSync("git", ["clone", "-q", repo, clone], { env: AGENT_ENV });
+    fs.writeFileSync(path.join(clone, ".env"), "SECRET=someone else\n");
+    const moved = path.join(tmp, "moved-seed-root");
+
+    let id = "";
+    const plant = () => {
+      fs.renameSync(repo, moved);
+      fs.symlinkSync(clone, repo);
+    };
+    const planted = await plantedAfterAdd(plant, async () => {
+      id = orchestrator.createRun({
+        folder: "seed-root",
+        mountId: null,
+        prompt: "seed",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        isolate: true,
+      }).id;
+      await settled(id);
+    });
+    const run = orchestrator.getRun(id)!;
+
+    assert.equal(run.isolation, "worktree");
+    assert.ok(planted, "no `worktree unlock` of the slot was spawned to plant the link at");
+    assert.ok(fs.existsSync(path.join(run.worktree_path!, "seed.txt")), "the run's checkout was not made");
+    assert.equal(
+      fs.existsSync(path.join(run.worktree_path!, ".env")),
+      false,
+      "a seed file was copied from the repository the link names",
+    );
+    assert.equal(run.status, "failed");
+    assert.equal(run.stop_reason, `Repository root changed underneath the run: ${repo}`);
+  });
+});

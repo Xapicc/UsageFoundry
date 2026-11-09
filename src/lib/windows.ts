@@ -1120,8 +1120,13 @@ export function buildSnapshot(
     /** When this window zeroes, or null for one that never does. */
     resetsAt: number | null,
   ): number | null => {
-    if (limit === null || limit <= 0 || ratePerHour <= 0) return null;
+    if (limit === null || limit <= 0) return null;
     const remaining = limit - consumed;
+    // A window already at its ceiling has run out whatever is burning. This
+    // sits ahead of the rate guard because an idle window — a block whose spend
+    // all landed more than an hour ago — has a rate of zero, and a null there
+    // reads as "lasts to reset" under a meter that says 100% or more.
+    if (remaining > 0 && ratePerHour <= 0) return null;
     const at =
       remaining <= 0 ? now : now + (remaining / ratePerHour) * 3_600_000;
     return resetsAt !== null && at > resetsAt ? null : at;

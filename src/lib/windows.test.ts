@@ -869,6 +869,78 @@ describe("projected exhaustion", () => {
     assert.equal(snap.projectedExhaustionAt, null);
     assert.equal(snap.session.projectedExhaustionAt, null);
   });
+
+  // A window already at its ceiling has run out whether or not anything is
+  // burning. These all have a trailing-hour rate of zero — every turn is more
+  // than an hour old — which is the state a window is in while its operator is
+  // away, and the state that used to read "Lasts to reset" under a meter over
+  // 100%.
+  describe("a window already at its ceiling with nothing burning", () => {
+    // The block opened four hours ago, so the session resets in one hour; $120
+    // landed two hours ago and nothing since.
+    const idleOver = [entry(now - 4 * HOUR, 1), entry(now - 2 * HOUR, 119)];
+
+    it("projects an idle session over its ceiling at now, inside its reset", () => {
+      const snap = buildSnapshot(idleOver, { ...NO_LIMITS, sessionCostLimit: 100 }, now);
+      assert.equal(snap.burnCostPerHour, 0);
+      assert.equal(snap.session.endsAt, now + HOUR);
+      assert.equal(snap.session.fraction, 1.2);
+      assert.equal(snap.session.projectedExhaustionAt, now);
+      assert.equal(snap.projectedExhaustionAt, now);
+    });
+
+    it("projects a window exactly at its ceiling at now, where no headroom is left", () => {
+      const snap = buildSnapshot(idleOver, { ...NO_LIMITS, sessionCostLimit: 120 }, now);
+      assert.equal(snap.burnCostPerHour, 0);
+      assert.equal(snap.session.fraction, 1);
+      assert.equal(snap.session.projectedExhaustionAt, now);
+    });
+
+    it("still reports no projection for an idle window with headroom left", () => {
+      // Nothing is burning and nothing is over: there is no instant to name.
+      const snap = buildSnapshot(idleOver, { ...NO_LIMITS, sessionCostLimit: 200 }, now);
+      assert.equal(snap.burnCostPerHour, 0);
+      assert.equal(snap.session.projectedExhaustionAt, null);
+      assert.equal(snap.projectedExhaustionAt, null);
+    });
+
+    it("projects an idle token ceiling that is already exceeded", () => {
+      // 100 input tokens an entry: 200 of a 150 ceiling, burn rate zero.
+      const snap = buildSnapshot(idleOver, { ...NO_LIMITS, sessionTokenLimit: 150 }, now);
+      assert.equal(snap.burnTokensPerHour, 0);
+      assert.equal(snap.session.projectedExhaustionAt, now);
+    });
+
+    it("projects an over-ceiling trailing week, which has no reset to cut it off", () => {
+      const snap = buildSnapshot(idleOver, { ...NO_LIMITS, weeklyCostLimit: 100 }, now);
+      assert.equal(snap.weekly.label, "Trailing 7 days");
+      assert.equal(snap.weekly.projectedExhaustionAt, now);
+      // The week is the only window with a ceiling here, so it is the snapshot's.
+      assert.equal(snap.session.projectedExhaustionAt, null);
+      assert.equal(snap.projectedExhaustionAt, now);
+    });
+
+    it("projects a provider-reported window at 100% at now", () => {
+      // The provider caps its percentage at 1, so the allowance its reading
+      // implies is exactly what the window has spent and the headroom is zero.
+      const snap = buildSnapshot(
+        idleOver,
+        { ...NO_LIMITS, sessionCostLimit: 1_000 },
+        now,
+        null,
+        {
+          session: { utilization: 1, resetsAt: now + HOUR },
+          weekly: null,
+          scopedWeekly: [],
+          fetchedAt: now,
+        },
+      );
+      assert.equal(snap.session.fractionMetric, "plan");
+      assert.equal(snap.session.fraction, 1);
+      assert.equal(snap.burnCostPerHour, 0);
+      assert.equal(snap.session.projectedExhaustionAt, now);
+    });
+  });
 });
 
 /**

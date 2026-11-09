@@ -517,8 +517,11 @@ export interface AssistRequest {
    * (`assistAllowedTools`), and the difference is the point rather than an
    * exception to it: this field names *commands* a child may run without being
    * asked, where that names two read-only tools the CLI would otherwise not
-   * offer at all. The bound stays capability, not count. The stacks' commands
-   * are added only when this is not empty, so leaving it out grants none.
+   * offer at all. The bound stays capability, not count. The argv's grant is
+   * those search tools plus this list and nothing else: none of the stacks'
+   * allow grants rides beside it, whether or not this is empty, so leaving it
+   * out grants no command at all. Only the stacks' `deny` half reaches an
+   * assist, and only one not in `plan`.
    */
   allowedTools?: string[];
   /**

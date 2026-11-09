@@ -337,7 +337,11 @@ export interface RunRow {
   exit_code: number | null;
   spent_usd: number;
   spent_tokens: number;
-  /** Claude Code's own session id, persisted so a run survives a restart. */
+  /**
+   * The id the run's own CLI issued for its conversation — Claude Code's session
+   * id, or a Codex thread id for a `codex` run — persisted so a run survives a
+   * restart. Which kind is read off `provider`, since a run never changes it.
+   */
   session_id: string | null;
   /** Where the agent actually runs — the worktree when isolated, else `folder`. */
   work_dir: string | null;
@@ -2658,8 +2662,14 @@ const SESSION_CANNOT_CONTINUE = [
  * so "claude --resume <thread id>" sends the operator to a command that has
  * never heard of it. `codex resume` is the subcommand the pinned 0.153.4 lists
  * for picking a recorded session back up by hand (`codex exec resume` is the
- * non-interactive one this app spawns). A local run, and a row that predates
- * the `provider` column, is Claude Code.
+ * non-interactive one this app spawns). A local run is Claude Code.
+ *
+ * So is a NULL provider, an exception to `RunRow.provider`'s rule that NULL is
+ * never read as Claude: the run page still says "not recorded", because nobody
+ * chose a CLI for it, but `session_id` holds whatever the run's own spawn
+ * reported and `selectCycleAdapter` spawns a NULL row as Claude Code. A row older than the column cannot be a Codex run either:
+ * the column arrived refusing Codex at the door (26ec909d), before any cycle
+ * could be spawned as Codex (d91c2cc31).
  */
 function handResumeCommand(provider: RunProviderDTO | null, sessionId: string): string {
   return provider === "codex" ? `codex resume ${sessionId}` : `claude --resume ${sessionId}`;
@@ -3865,6 +3875,26 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
     if (!add.ok) throw checkoutFailure(repoRoot, slotPath, gitFailureReason(add, add.cwd, add.args));
   }
 
+  // The slot and the repository root asked again after the checkout and before
+  // the seed, with no `await` between these and the copy. The `lstat` above
+  // came before `worktree add`, which is minutes on a large repository, and the
+  // seed runs as root: through a link planted at the slot meanwhile, it copied
+  // the operator's ignored files into the link's target and handed each one to
+  // the agent uid, and through one at the root it copied another repository's
+  // (`slotLinkAfterCycle.test.ts`). `diff.ts` is imported here for the run
+  // loop's reason, and first, so that its `await` is not inside that window.
+  const { repoPathFor } = await import("./diff");
+  if (!isSlotDirectory(slotPath)) {
+    throw new Error(
+      `Refusing to seed the checkout at ${slotPath}: it is no longer a directory in its checkout store ` +
+        "(a symbolic link stands there, or it was moved), so nothing was copied into it. " +
+        "Remove what stands there, then start this run again.",
+    );
+  }
+  if (repoPathFor(repoRoot) !== repoRoot) {
+    throw new Error(`Repository root changed underneath the run: ${repoRoot}`);
+  }
+
   const settings = getSettings();
   const seeding = copyGlobsFor(
     repoRoot,
@@ -3872,7 +3902,7 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
     settings.isolationCopyGlobsByRepo,
     WORKSPACE_MOUNTS,
   );
-  const copied = seedWorktree(repoRoot, slotPath, seeding.globs);
+  const { copied, throughLink } = seedWorktree(repoRoot, slotPath, seeding.globs);
   // Only asked when nothing was copied: it is a git spawn, and the question it
   // answers — "did this repository have something to seed?" — has no reader
   // once something was seeded.
@@ -3890,6 +3920,14 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
       ...(continuing ? { continuesRun: run.continues_run } : {}),
     },
   );
+  if (throughLink.length > 0) {
+    log(
+      run.id,
+      `Not seeded, because a symbolic link stands at or above it in the checkout: ${throughLink.join(", ")}. ` +
+        "A seed file is never copied through one.",
+      { worktree: slotPath, notSeeded: throughLink },
+    );
+  }
 
   return slotPath;
 }
@@ -4196,9 +4234,21 @@ export function copyGlobsFor(
  * work, so the environment file that every command depends on is exactly what is
  * missing; dependency trees and build output are left for the agent to
  * regenerate.
+ *
+ * Never through a symbolic link in the checkout, at the file or at any
+ * directory above it, and those are returned apart as `throughLink`. This runs
+ * as root and the checkout is the branch's: a branch that tracks `config` as a
+ * link to `/somewhere` had `mkdirSync` and `copyFileSync` write `config/.env`
+ * there, and `chownForChild` hand it to the agent uid (`slotLinkAfterCycle.test.ts`).
  */
-function seedWorktree(repoRoot: string, slotPath: string, globs: string[]): string[] {
+function seedWorktree(
+  repoRoot: string,
+  slotPath: string,
+  globs: string[],
+): { copied: string[]; throughLink: string[] } {
   const copied: string[] = [];
+  const throughLink: string[] = [];
+  const realSlot = fs.realpathSync(slotPath);
 
   const planned = planSeedCopies(globs, (relDir) => {
     try {
@@ -4212,27 +4262,90 @@ function seedWorktree(repoRoot: string, slotPath: string, globs: string[]): stri
 
   for (const rel of planned) {
     const target = path.join(slotPath, rel);
-    if (fs.existsSync(target)) continue;
     try {
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.copyFileSync(path.join(repoRoot, rel), target);
-      // The copy is the server's, the checkout is the child's. An `.env` the
-      // agent cannot rewrite is worse than one it never had, because it reads
-      // as a configured worktree right up until the first write — so a chown
-      // that fails takes the file with it rather than leaving one behind that
-      // `copied` claims is there and usable.
-      try {
-        chownForChild(target);
-      } catch (err) {
-        fs.rmSync(target, { force: true });
-        throw err;
+      // `lstat` and not `existsSync`, which follows a link: a dangling one at
+      // the file read as nothing there, and the copy then wrote its target.
+      const dir = seedDirectory(slotPath, realSlot, path.posix.dirname(rel));
+      const leaf = dir === null ? undefined : fs.lstatSync(target, { throwIfNoEntry: false });
+      if (dir === null || leaf?.isSymbolicLink()) {
+        throughLink.push(rel);
+        continue;
       }
+      if (leaf !== undefined) continue;
+      copySeedFile(path.join(repoRoot, rel), target);
       copied.push(rel);
     } catch {
       /* a file we cannot read is not worth failing the run over */
     }
   }
-  return copied;
+  return { copied, throughLink };
+}
+
+/**
+ * The directory under the slot a seed file goes in, made one component at a
+ * time, or null when a symbolic link stands at any component.
+ *
+ * Per component because `mkdirSync({ recursive: true })` follows a link at any
+ * component above its last, and then the realpath compared with the slot's as
+ * well, for a component swapped between its `lstat` and the next. Still a
+ * check and not a guarantee: a link planted between the comparison and the
+ * copy's `open` is followed at every component but the file's own.
+ */
+function seedDirectory(slotPath: string, realSlot: string, relDir: string): string | null {
+  let dir = slotPath;
+  for (const name of relDir === "." ? [] : relDir.split("/")) {
+    dir = path.join(dir, name);
+    if (fs.lstatSync(dir, { throwIfNoEntry: false }) === undefined) fs.mkdirSync(dir);
+    const stat = fs.lstatSync(dir);
+    if (stat.isSymbolicLink()) return null;
+    if (!stat.isDirectory()) throw new Error(`${dir} is not a directory`);
+  }
+  return fs.realpathSync(dir) === path.join(realSlot, relDir) ? dir : null;
+}
+
+/**
+ * Copy one seed file to a path nothing stands at, and hand it to the agent uid.
+ *
+ * The target is created exclusively, which fails on a link even a dangling one,
+ * and re-owned through the descriptor that created it: `chownForChild` takes a
+ * path and follows a link swapped in after the copy, and as root that hands the
+ * agent whatever the link names. `childCredentials` is the same decision
+ * `chownForChild` reads. The source is opened without following a link at its
+ * own leaf, which `planSeedCopies` already skips by `readdir`'s type, and
+ * without blocking, so a FIFO swapped in for it is refused rather than holding
+ * the server's event loop on an `open` that waits for a writer.
+ */
+function copySeedFile(source: string, target: string): void {
+  const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const from = fs.openSync(source, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(from);
+    if (!stat.isFile()) throw new Error(`${source} is not a regular file`);
+    // Without the set-id bits, which a copy re-owned to another uid must not carry.
+    const mode = stat.mode & 0o777;
+    const to = fs.openSync(target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode);
+    let complete = false;
+    try {
+      // The copy is the server's, the checkout is the child's. An `.env` the
+      // agent cannot rewrite is worse than one it never had, because it reads
+      // as a configured worktree right up until the first write — so a chown
+      // that fails takes the file with it rather than leaving one behind that
+      // `copied` claims is there and usable.
+      const { uid, gid } = childCredentials();
+      if (uid !== undefined && gid !== undefined) fs.fchownSync(to, uid, gid);
+      fs.fchmodSync(to, mode);
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      for (let read = fs.readSync(from, buffer); read > 0; read = fs.readSync(from, buffer)) {
+        for (let written = 0; written < read; ) written += fs.writeSync(to, buffer, written, read - written);
+      }
+      complete = true;
+    } finally {
+      fs.closeSync(to);
+      if (!complete) fs.rmSync(target, { force: true });
+    }
+  } finally {
+    fs.closeSync(from);
+  }
 }
 
 /** How many unseeded gitignored paths the log line names before counting. */
