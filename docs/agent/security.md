@@ -116,14 +116,27 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - What it does not cover.
 - What is still open.
 
-## [What a work cycle's Grep and Glob may read](security/cycle-search-tools.md)
+## [What a work cycle's Grep and Glob may read, and a plan-mode cycle's file tools](security/cycle-search-tools.md)
 
 - A work cycle names `Grep(./**)` and `Glob(./**)`, never the bare names, because an allow rule with no path covers every path.
 - `./**` is the checkout because it is relative to the child's cwd.
 - The scoped entries take away no read a cycle's `Read` had.
 - The entries decide nothing under `plan` or `bypassPermissions`.
+- Under `plan`, a work cycle refuses a file-tool read outside its working directories, through `permissions.blockReadsOutsideWorkingDirectories` in its one `--settings`, because `plan` refuses no read.
+- Only `plan` gets it.
+- What it costs is a plan-mode cycle's reads of anything but its working directories.
 - This stops the search tools granting more than `Read`; it does not confine a cycle's reads.
 - The chat keeps the bare `SEARCH_TOOLS`.
+
+## [What a work cycle's Bash may read](security/cycle-bash-reads.md)
+
+- Under the managed sandbox, a work cycle's `Bash` read every repository on the mount, because the sandbox's auto-allow approves a command before the CLI's path checks and the sandbox binds `/` readable.
+- So every workspace slot is a sandbox `denyRead`, and `allowRead` gives back what the cycle works in, through `cycleReadBoundary` beside the cycle's write set.
+- Turning the auto-allow off, as the resolver does, was the other candidate and was rejected.
+- A switched-off slot is denied too, because compose still mounts it as a second path to the first workspace.
+- An entry given back that holds a path the cycle writes withholds the whole boundary, so a run on a repository's subdirectory keeps the reach.
+- What it costs is a cycle's reads of the rest of the mount.
+- What it does not cover.
 
 ## [What a work cycle loads from directories that are not its own](security/project-config-discovery.md)
 
