@@ -330,6 +330,30 @@ export const WORKSPACE_MOUNTS: WorkspaceMount[] = (() => {
   return configured.length > 0 ? configured : [legacyMount()];
 })();
 
+/**
+ * Every directory `WORKSPACE_ROOTS` names, the switched-off slots included.
+ *
+ * Not `WORKSPACE_MOUNTS`, and the difference is the point: compose mounts all
+ * four slots whatever their names, and an unset `UF_WORKSPACE_N` falls back to
+ * `UF_WORKSPACE`, so a slot whose empty label hides it from the picker is still
+ * a second path to the first workspace inside the container. What the operator
+ * may browse must leave it out; what a work cycle may not read has to name it
+ * (`cycleReadBoundary`).
+ */
+export function workspaceSlotPaths(spec: string, mounts: readonly WorkspaceMount[]): string[] {
+  const named = spec
+    .split(/[|\n]/)
+    .map((entry) => entry.slice(entry.indexOf("=") + 1).trim())
+    .filter(Boolean)
+    .map((dir) => path.resolve(dir));
+  return [...new Set([...mounts.map((m) => m.path), ...named])];
+}
+
+export const WORKSPACE_SLOT_PATHS: readonly string[] = workspaceSlotPaths(
+  env("WORKSPACE_ROOTS", ""),
+  WORKSPACE_MOUNTS,
+);
+
 /** The first mount. Kept for callers that predate multiple mounts. */
 export const WORKSPACE_ROOT = WORKSPACE_MOUNTS[0].path;
 

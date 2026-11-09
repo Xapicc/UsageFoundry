@@ -311,7 +311,7 @@ describe("a pick-up whose session's transcript is there", () => {
 });
 
 describe("a pick-up the CLI refuses to resume", () => {
-  it("retries once and then names the command that resumes it by hand", async () => {
+  it("retries once and then says the session cannot be resumed and how to start over", async () => {
     // The transcript is kept, so the check before the spawn resumes and the
     // refusal is the CLI's own — the shape every refusal that check cannot see
     // arrives in.
@@ -334,8 +334,12 @@ describe("a pick-up the CLI refuses to resume", () => {
     const row = await settled(run.id);
 
     // A result arrived with zero turns, so the loop reads the refusal as a
-    // cycle that did no work: one retry, then a stop reason that names the
-    // hand command and, after it, the CLI's own sentence.
+    // cycle that did no work: one retry, then a stop reason that says the
+    // session cannot be resumed and how to start the task over, and after it the
+    // CLI's own sentence. The transcript above is empty, one of the files the
+    // CLI answers with "No conversation found" (plan e10), and `claude --resume`
+    // on it said the same (2026-11-09, driven under `script`), so the command
+    // the reason used to lead with is not offered.
     assert.deepEqual(
       spawns.map((s) => s.resumed),
       [null, session, session],
@@ -343,17 +347,17 @@ describe("a pick-up the CLI refuses to resume", () => {
     );
     assert.equal(row.status, "failed");
     assert.equal(row.ending_code, "resume_failed");
-    assert.ok(row.stop_reason?.includes(`claude --resume ${session}`), row.stop_reason ?? "");
+    assert.ok(!row.stop_reason?.includes("claude --resume"), row.stop_reason ?? "");
     // The refusal's `result` has no `result` string, only `errors`, so the
-    // sentence that says why used to be on the run's log alone. It follows the
-    // command and does not replace it. The refund's sentence comes last: the
-    // line reports no API time, no tokens and no cost (plan e5, and plan e10
-    // for a transcript that is there), so the retry's refusal is not charged
-    // either, and the reason says why the count is short of the spawns.
+    // sentence that says why used to be on the run's log alone. It follows what
+    // the operator can do and does not replace it. The refund's sentence comes
+    // last: the line reports no API time, no tokens and no cost (plan e5, and
+    // plan e10 for a transcript that is there), so the retry's refusal is not
+    // charged either, and the reason says why the count is short of the spawns.
     assert.equal(
       row.stop_reason,
-      "Could not resume this run's Claude Code session (exit 1). Its work is still on disk; " +
-        `pick it up by hand with: claude --resume ${session}. ` +
+      `Claude Code cannot resume this run's session ${session} (exit 1), and picking the run up again or resuming it by hand would end the same way. ` +
+        "Its work is still on disk. To start the task over, use “Start another like this” on this run's page: it opens the new-run form with the same task, folder and limits. " +
         `Claude Code said: “No conversation found with session ID: ${session}”. ` +
         "This work cycle did not call the API, so it was not counted against the run's limit.",
     );

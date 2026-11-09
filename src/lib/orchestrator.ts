@@ -14,6 +14,7 @@ import {
   MCP_SELF_URL,
   OTLP_SELF_URL,
   WORKSPACE_MOUNTS,
+  WORKSPACE_SLOT_PATHS,
   githubTokenFor,
   matchFolderKey,
   mountById,
@@ -2610,6 +2611,25 @@ export function refusalStopReason(
 }
 
 /**
+ * The two sentences a 2.1.319 `--resume` answers with for a transcript that is
+ * on disk and that the CLI will not continue: an empty, non-JSON or unreadable
+ * file ("No conversation found with session ID: <id>") and one ending in the
+ * line the CLI appends when the model ends the conversation ("Claude ended this
+ * conversation."). The hand command is no way back from either, measured:
+ * `claude --resume` on an empty transcript printed the first and exited 1, and
+ * on an ended one answered its first prompt with the second. So for these
+ * `exitStopReason` points at the new-run form instead, whose link text is in
+ * `src/app/runs/[id]/page.tsx`.
+ *
+ * Matched on the text because the CLI gives no code for either: the result is a
+ * zeroed `error_during_execution` whose only distinguishing field is `errors`.
+ */
+const SESSION_CANNOT_CONTINUE = [
+  "No conversation found with session ID",
+  "Claude ended this conversation.",
+] as const;
+
+/**
  * What a run's row says when its CLI exited non-zero with no refusal sentence,
  * or could not resume the session it was handed (`resumeTarget` non-null).
  *
@@ -2626,6 +2646,8 @@ export function refusalStopReason(
  * could not resume its session leads with the hand command, which is what the
  * operator can do, and quotes the sentence after it as a second sentence, which
  * is why: the command answers a different question and must not be displaced.
+ * Except for `SESSION_CANNOT_CONTINUE`'s sentences, where the command is no
+ * answer and the reason leads with how to start the task over.
  */
 export function exitStopReason(
   provider: RunProviderDTO | null,
@@ -2641,6 +2663,9 @@ export function exitStopReason(
     return cliSentence
       ? `${cli} exited with code ${exitCode} and said: “${cliSentence}”.`
       : `${cli} exited with code ${exitCode}.`;
+  }
+  if (!codex && cliSentence !== null && SESSION_CANNOT_CONTINUE.some((s) => cliSentence.includes(s))) {
+    return `${cli} cannot resume this run's session ${resumeTarget} (exit ${exitCode}), and picking the run up again or resuming it by hand would end the same way. Its work is still on disk. To start the task over, use “Start another like this” on this run's page: it opens the new-run form with the same task, folder and limits. ${cli} said: “${cliSentence}”.`;
   }
   const command = codex ? `codex resume ${resumeTarget}` : `claude --resume ${resumeTarget}`;
   const pickUp = `Could not resume this run's ${cli} session (exit ${exitCode}). Its work is still on disk; pick it up by hand with: ${command}`;
@@ -3273,6 +3298,25 @@ export function prepareWorktreeStore(repoRoot: string): string {
   }
   if (storeStat && !storeStat.isDirectory()) {
     throw new Error(`Refusing to use ${store}: it is not a directory.`);
+  }
+  if (storeStat) {
+    // `lstat` and `realpath` of the store itself need nothing on the store, so a
+    // mode-000 directory passes everything above and below; it is the `lstat` of
+    // `<store>/<slug>-N` in `ensureWorktree` that then throws a bare `EACCES`.
+    // Search is what that needs; read is asked as well because "unreadable" is
+    // what the refusal says, and a store that cannot be listed is not one the
+    // operator meant the server to use.
+    try {
+      fs.accessSync(store, fs.constants.R_OK | fs.constants.X_OK);
+    } catch (error) {
+      const mode = (storeStat.mode & 0o777).toString(8).padStart(4, "0");
+      throw new Error(
+        `Refusing to use ${store}: it is unreadable (mode ${mode}), so no checkout in it can be ` +
+          "looked at or made. Give the server's user read and search permission on it, then " +
+          "start this run again.",
+        { cause: error },
+      );
+    }
   }
   if (!storeStat) {
     fs.mkdirSync(store, { recursive: true });
@@ -7561,6 +7605,88 @@ export function sandboxWritableRoots(
   if (arrangement === "none") return null;
   if (policy.kind !== "confined") return null;
   return policy.allowWrite;
+}
+
+/**
+ * What a work cycle's sandboxed `Bash` may not read: every workspace slot,
+ * with this run's own checkout read back inside it.
+ *
+ * **Under a managed sandbox, the sandbox is the only thing between a cycle's
+ * `Bash` and the rest of the mount.** The CLI's auto-allow, on by default,
+ * approves a command because the sandbox would contain it, before the path
+ * checks a stock install applies, and the sandbox binds `/` readable. Measured
+ * on 2.1.319 through `createRun` (`docs/agent/security/cycle-bash-reads.md`):
+ * an isolated `acceptEdits` cycle's `cat` printed another repository on the
+ * mount, a sibling run's worktree and the main checkout's untracked file.
+ * Turning the auto-allow off instead would refuse every command no allow rule
+ * names and the CLI does not read as read-only, in a `-p` child with nobody to
+ * approve it, and that is most of what a cycle runs.
+ *
+ * So the slots are denied, and `allowRead`, which the CLI ranks above
+ * `denyRead`, gives back what the cycle works in: its checkout; an isolated
+ * run's repository's `.git`, which git in a linked worktree reads, and never
+ * the main checkout, which is where the operator's uncommitted work is; and the
+ * vault, which a mount holds and the vault skill searches with `python3` and
+ * `grep` through `Bash`. Every slot `WORKSPACE_ROOTS` names is denied,
+ * including a switched-off one, which compose still mounts as a second path to
+ * the first workspace (`workspaceSlotPaths`). A slot inside what is given back
+ * denies nothing and is left out.
+ *
+ * **An entry given back that holds a path the cycle writes withholds the whole
+ * boundary.** After the deny's tmpfs the CLI re-binds the write set first and
+ * then read-only binds each `allowRead` entry, so one that holds a writable
+ * path lands on top of it: measured, a run on a repository's subdirectory
+ * given its repository back had its own folder made read-only, and bwrap
+ * failed every command on the stub it could not create there. Given its folder
+ * alone, its builds would lose the rest of the repository and git would answer
+ * "not a git repository". So that run, and a vault writer whose checkout or
+ * `.git` is inside the vault, keep the reach every cycle had before this.
+ *
+ * A path the CLI would read as a glob withholds it too, for
+ * `SANDBOX_GLOB_CHARS`' reason: an `allowRead` entry expanded as a pattern
+ * hides the cycle's own checkout from it.
+ *
+ * Pure, for `sandboxSettings`' reason: too wide is a boundary that is not
+ * there, too narrow is a build failing inside a tool call the run loop does
+ * not read, and both are silent.
+ */
+export function cycleReadBoundary(o: {
+  workspaceRoots: readonly string[];
+  /** `sandboxWritableRoots`' answer. Null withholds the boundary with it. */
+  writableRoots: readonly string[] | null;
+  workDir: string;
+  /** The repository an isolated run's checkout was cut from; null for a run in its folder. */
+  repoRoot: string | null;
+  /** The repository a folder run's folder is in, when git could say. */
+  folderRepo: string | null;
+  /** The vault, when this cycle carries the vault skill. */
+  vaultPath: string | null;
+}): { denyRead: string[]; allowRead: string[] } | null {
+  const writable = o.writableRoots;
+  if (!writable || writable.length === 0) return null;
+  const allowRead = [
+    ...new Set([
+      o.workDir,
+      ...(o.repoRoot !== null ? [path.join(o.repoRoot, ".git")] : o.folderRepo !== null ? [o.folderRepo] : []),
+      ...(o.vaultPath !== null ? [o.vaultPath] : []),
+    ]),
+  ];
+  const within = (p: string, dir: string) => {
+    const rel = path.relative(dir, p);
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  };
+  const denyRead = [...new Set(o.workspaceRoots)].filter(
+    (root) => !allowRead.some((dir) => within(root, dir)),
+  );
+  if (denyRead.length === 0) return null;
+  // What the CLI re-binds over a deny's tmpfs is the write set inside it, and
+  // it skips an entry read back inside one of those, so only an entry it binds
+  // read-only can land on a writable path.
+  const rebound = writable.filter((w) => denyRead.some((root) => within(w, root)));
+  const boundReadOnly = allowRead.filter((dir) => !rebound.some((w) => within(dir, w)));
+  if (boundReadOnly.some((dir) => rebound.some((w) => within(w, dir)))) return null;
+  if ([...denyRead, ...allowRead].some((p) => SANDBOX_GLOB_CHARS.test(p))) return null;
+  return { denyRead, allowRead };
 }
 
 /**
@@ -12377,6 +12503,17 @@ export async function startRun(id: string): Promise<void> {
           run.provider === "codex"
             ? codexWritableRoots(sandbox, agentWritableStackStateDirs())
             : sandboxWritableRoots(sandbox, confinement),
+        // Off the Claude write set and withheld with it. Per cycle for the
+        // write set's reason, and for the vault's: the skill is re-proved each
+        // cycle, and a cycle without it has no vault to read back.
+        readBoundary: cycleReadBoundary({
+          workspaceRoots: WORKSPACE_SLOT_PATHS,
+          writableRoots: sandboxWritableRoots(sandbox, confinement),
+          workDir,
+          repoRoot: run.repo_root,
+          folderRepo: run.folder_repo,
+          vaultPath: vaultSkill.kind === "ready" ? vaultSkill.vaultPath : null,
+        }),
         // On every cycle, sandbox or none: the checkout's own
         // `.claude/settings.json` can otherwise send this cycle's credential,
         // and the usage figures, to a host the repository names.

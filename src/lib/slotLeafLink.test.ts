@@ -242,3 +242,44 @@ describe("a checkout store that is not a directory", () => {
     }
   });
 });
+
+describe("a checkout store the server cannot read", () => {
+  // Mode 000 binds a uid that is not 0; root reads anything, and a refusal that
+  // cannot be provoked is not a case that passed.
+  const asRoot = process.getuid?.() === 0;
+
+  it(
+    "is admitted, then refused at start in the store's own words, not by a raw EACCES",
+    { skip: asRoot ? "root ignores directory permissions, so mode 000 does not bind" : false },
+    async () => {
+      const { slot1 } = makeRepo("store-unreadable");
+      const aside = `${store}.aside-unreadable`;
+      fs.renameSync(store, aside);
+      fs.mkdirSync(store);
+      saveSettings({ maxConcurrentRuns: 0 });
+      try {
+        // `lstat` of `<store>/<slug>-1` needs search permission on the store, so
+        // the store's own `lstat` and `realpath`, which need none, pass.
+        fs.chmodSync(store, 0);
+        const run = admit("store-unreadable");
+        assert.equal(run.isolation, "worktree");
+        assert.equal(run.worktree_path, slot1, "admission did not give the first slot");
+
+        db().prepare("DELETE FROM runs WHERE id != ?").run(run.id);
+        saveSettings({ maxConcurrentRuns: 4 });
+        promoteQueued();
+        const row = await settled(run.id);
+
+        assert.equal(row.status, "failed");
+        assert.match(row.stop_reason ?? "", /Refusing to use .*: it is unreadable/);
+        assert.ok((row.stop_reason ?? "").includes(store), "the refusal does not name the store");
+        assert.doesNotMatch(row.stop_reason ?? "", /EACCES/);
+      } finally {
+        saveSettings({ maxConcurrentRuns: 0 });
+        fs.chmodSync(store, 0o755);
+        fs.rmSync(store, { recursive: true, force: true });
+        fs.renameSync(aside, store);
+      }
+    },
+  );
+});

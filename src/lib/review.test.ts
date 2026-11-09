@@ -481,6 +481,15 @@ describe("assistAllowedTools — how far an assist's search tools reach", () => 
       "Bash(go:*)",
     ]);
   });
+
+  it("grants the stacks' commands to no assist the operator granted no command", () => {
+    // A resolver with no granted list is told it cannot run commands, in a
+    // temporary checkout or because the operator named none. Measured on
+    // 2.1.319 through `startAssist`, the stacks' `Bash(go:*)` and
+    // `Bash(python:*)` still let it run a `go build` and a `python -c` that
+    // printed a file outside its checkout.
+    assert.deepEqual(assistAllowedTools([], ["Bash(go:*)", "Bash(python:*)"]), ["Grep(./**)", "Glob(./**)"]);
+  });
 });
 
 /**

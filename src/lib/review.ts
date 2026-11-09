@@ -516,7 +516,8 @@ export interface AssistRequest {
    * (`assistAllowedTools`), and the difference is the point rather than an
    * exception to it: this field names *commands* a child may run without being
    * asked, where that names two read-only tools the CLI would otherwise not
-   * offer at all. The bound stays capability, not count.
+   * offer at all. The bound stays capability, not count. The stacks' commands
+   * are added only when this is not empty, so leaving it out grants none.
    */
   allowedTools?: string[];
   /**
@@ -1220,9 +1221,9 @@ async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
     // `Grep` and `Glob` is what makes the CLI offer them at all, they read and
     // cannot write, they are named for the checkout (`assistAllowedTools`), and
     // `plan` with what `assistSettingsArgs` adds to it is what stops a review
-    // changing anything. The operator's own list stays behind
-    // them, so `resolveAllowedTools` remains the only thing that can name a
-    // *command*, and `resolvePrompt` still sees only that list.
+    // changing anything. The operator's own list stays behind them, and the
+    // stacks' commands ride only beside a list that is not empty, so a
+    // resolver `resolvePrompt` tells it cannot run commands is granted none.
     // What the install's stacks grant, and what they take back. Read here
     // rather than threaded through `AssistRequest` — unlike `buildArgs` this is
     // the spawn itself, there is no pure function to keep pure, and deriving it
@@ -1237,6 +1238,10 @@ async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
     // nothing then stands in front of, as well as a statement of intent this app
     // does not have. A reviewer that could run `terraform apply` while reading a
     // diff would be a defect.
+    //
+    // The `deny` half stays on a resolver whose `allow` half `assistAllowedTools`
+    // drops: a denial beats the mode as well as an allow, and lifting it from
+    // the child meant to run less would be backwards.
     const stacks = permissionMode === "plan" ? { allow: [], deny: [] } : stackGrants();
     args.push("--allowedTools", ...assistAllowedTools(allowedTools ?? [], stacks.allow));
 
@@ -1547,6 +1552,13 @@ export function assistSettingsArgs(
  * path a folder's own name could turn into a pattern. The plan-mode assists
  * get the same entries; their outside reads are refused by
  * `assistSettingsArgs` whatever this says.
+ *
+ * The stacks' grants ride only beside a command the operator granted. A
+ * resolver with no granted list is told it cannot run commands and to judge
+ * by reading, in a temporary checkout with no dependency tree or because the
+ * operator named none, and granted `go` or `python` there it could still
+ * build, or run a one-liner reading outside its checkout, against that prompt.
+ * Their `deny` half is not this function's and stays on.
  */
 const ASSIST_SEARCH_TOOLS = ["Grep(./**)", "Glob(./**)"];
 
@@ -1554,6 +1566,7 @@ export function assistAllowedTools(
   allowedTools: readonly string[],
   stackAllow: readonly string[],
 ): string[] {
+  if (allowedTools.length === 0) return [...ASSIST_SEARCH_TOOLS];
   return [...ASSIST_SEARCH_TOOLS, ...allowedTools, ...stackAllow];
 }
 

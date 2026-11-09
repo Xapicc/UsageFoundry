@@ -71,9 +71,36 @@ moved here unchanged.
   the eight, and the refusal came on the first request after a clean session,
   not after tool use.
 
+- **`claude --resume <id>` by hand is no way back from an empty transcript or
+  one the model ended** (2026-11-09, `claude` 2.1.319). Two sessions written by
+  `scripts/cli-capture/drive.mjs` against its stub API (fake key, scratch
+  `HOME` and `CLAUDE_CONFIG_DIR`), then resumed interactively under `script`
+  with `ANTHROPIC_BASE_URL` at a closed port. **Empty file:** it printed `No
+  conversation found with session ID: <id>`, then its own footer `Resume this
+  session with: claude --resume <id>`, and exited 1 at once. **File ending in
+  the `ended-by-model` line** (planted as plan e10 does): it loaded the earlier
+  turns, and a typed prompt was answered `Claude ended this conversation. Start
+  a new session (or /clear) to continue.` within the 6 s waited, with nothing
+  listening for the API. `exitStopReason` therefore no longer names the command
+  for those two sentences. Caveat: a non-JSON file and an unreadable one were
+  not driven by hand; that they behave like the empty one rests on the print-mode
+  sentence they share in plan e10. A file the app's agent uid cannot read but the
+  operator can is not covered, and a hand resume of it might work. The child
+  inherited `CLAUDE_CODE_CHILD_SESSION` from this container's own CLI, so the
+  screen warned that transcript saving was off; the resume still read the files
+  as they were. Requests were not counted on the closed port, so that none was
+  attempted is inferred from the sentence arriving first.
+
 ## Not yet verified by hand
 
 - **Whether the real API accepts what the CLI sends for a session truncated
   by a mid-turn kill.** The CLI's repair is measured against a stub only, and a
   transcript cut mid-line by the kill was not tried. Settle: kill a cheap real
   run during a long `Bash` call, then pick it up and read the cycle's ending.
+
+- **A hand `claude --resume` of a non-JSON or an unreadable transcript.** Only
+  the empty file and the ended one were driven. Settle: `node
+  scripts/cli-capture/plans.mjs e10 <outdir>` writes the sessions; damage one
+  with `echo nope >` or `chmod 000`, then run `script -qfc "claude --resume
+  <id>" /dev/null` with the same scratch `HOME`, `CLAUDE_CONFIG_DIR` and an
+  onboarded `.claude.json`, and read the first screen.
