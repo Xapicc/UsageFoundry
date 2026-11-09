@@ -661,6 +661,21 @@ export function readProjectNote(vaultRoot: string, rel: string): ProjectNote | n
   };
 }
 
+/**
+ * What the judge reads of a section: the bold lead of every bullet, which in
+ * these notes names the fact the bullet holds, or the section's opening where it
+ * has fewer than two. The opening alone hid facts: Dockrac's rustfmt trap sat
+ * past the first 900 characters of "Build and test", and the judge picked
+ * "Where things are" for a rustfmt task instead.
+ */
+export function sectionDigest(body: string): string {
+  const leads = body
+    .split("\n")
+    .map((line) => /^\s*[-*]\s+\*\*(.+?)\*\*/.exec(line)?.[1]?.trim() ?? "")
+    .filter((lead) => lead !== "");
+  return leads.length >= 2 ? oneLine(leads.join(" · "), 1_500) : oneLine(body, 900);
+}
+
 /** The line that closes the project-note block when it carries sections. */
 export const PROJECT_SECTIONS_END = "(End of the project note's sections.)";
 
@@ -706,7 +721,7 @@ export function projectSectionCandidates(note: ProjectNote, repoName: string): V
     type: "project-section",
     status: note.status,
     confidence: "low",
-    abstract: oneLine(sec.body, 900),
+    abstract: sectionDigest(sec.body),
     tokens: Math.round(Buffer.byteLength(sec.body) / 4),
     headings: [],
     updated: note.updated,

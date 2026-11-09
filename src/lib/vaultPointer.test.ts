@@ -15,6 +15,7 @@ import {
   projectNotePaths,
   projectSectionCandidates,
   projectSections,
+  sectionDigest,
   pointerOutcome,
   querySystem,
   readProjectNote,
@@ -428,6 +429,12 @@ describe("project notes", () => {
       { heading: "Build and test", body: "npm test\n```\n## not a heading\n```" },
       { heading: "Traps", body: "the mount" },
     ]);
+  });
+
+  it("shows the judge every bullet's bold lead, so a fact deep in a section is still seen", () => {
+    const body = ["- **Go** is at /var/lib/uf-stacks/bin.", `- **Gates:** ${"x".repeat(2_000)}`, "- **libkrun patch checks:** install rustfmt first."].join("\n");
+    assert.equal(sectionDigest(body), "Go · Gates: · libkrun patch checks:");
+    assert.equal(sectionDigest("Plain prose with no bullets."), "Plain prose with no bullets.");
   });
 
   it("offers each section to the judge by its own address, so a pick names the section it inlines", () => {
