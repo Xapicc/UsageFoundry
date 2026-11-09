@@ -207,6 +207,28 @@ same run inside `unshare -rm`, with a tmpfs over `/etc/claude-code`, then a nest
   Three were `python3` heredoc edits the CLI had refused as needing approval.
   Caveat: the `grep` was not replayed under the key.
 
+- **A resolver granted no command carried every stack's grant, and ran
+  them, on 2.1.319, 2026-11-09.** Under board task `2bd80261`, against
+  `c1f91e44`'s argv, through `startAssist` with `allowedTools: []` and the
+  stacks' `bin` put on the rig's `PATH` by hand. `--allowedTools` held
+  `Grep(./**)`, `Glob(./**)` and nine `Bash(<stack binary>:*)` entries, and
+  `--disallowedTools` held `Bash(shfmt -w:*)`. Under the managed sandbox,
+  `go build ./...` ran, and a `python -c` printing the file beside the mount
+  returned its marker. Stock, both did the same. Caveat: under the managed
+  sandbox each ran on its fourth attempt past the nested-`bwrap` error, the
+  `python -c` in a call of its own.
+
+- **Built from this branch, that resolver carries only the search entries
+  and keeps the denial, same pin and day.** It held `--allowedTools
+  Grep(./**) Glob(./**)` and `--disallowedTools Bash(shfmt -w:*)`. Its
+  `go build ./...` and `python -c` came back "This command requires approval"
+  under the managed sandbox and stock, and `ls` in the checkout listed it both
+  ways. With `Bash(npm run check)` granted, the nine stack entries followed it
+  and `go build ./...` ran under the managed sandbox. Caveat: started through
+  `startAssist` with a fixed prompt, not through `resolveConflicts`, so the
+  temporary-checkout path that passes `[]` was not driven. `npm run check` did
+  not get past the nested-`bwrap` error in eight attempts.
+
 ## Not yet verified by hand
 
 - **The server as root, dropping the child to the agent uid.** Every case above
@@ -238,3 +260,10 @@ same run inside `unshare -rm`, with a tmpfs over `/etc/claude-code`, then a nest
   `UF_SANDBOX=1`, let a merge conflict start a resolution. The child's
   `--settings` in `/proc/<pid>/cmdline` must hold
   `"autoAllowBashIfSandboxed":false` inside `sandbox`, beside `allowWrite`.
+
+- **No resolver started by a running server has been seen without the
+  stacks' grants.** Settle: on a scratch install with a stack installed, let
+  a merge conflict start a resolution in a temporary checkout, or with
+  `resolveAllowedTools` empty. The child's `--allowedTools` in
+  `/proc/<pid>/cmdline` must hold `Grep(./**)` and `Glob(./**)` and no `Bash(`
+  entry, and its `--disallowedTools` the stacks' denials.
