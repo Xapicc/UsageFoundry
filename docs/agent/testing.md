@@ -26,7 +26,7 @@ Nineteen are renderings rather than functions — every `*.test.tsx` in the tree
 | `budget.test.ts` | [harnesses] |
 | `diff.test.ts` |  |
 | `land.test.ts` | [landing], [merge-queue], [harnesses], [contention] |
-| `orchestrator.test.ts` | [cycle], [edges], [argv], [samples], [parsers], [codex-cycle], [budgets], [pricing], [merge-queue], [sandbox], [harnesses], [token-economizer], [slots] |
+| `orchestrator.test.ts` | [cycle], [edges], [argv], [functions], [samples], [parsers], [codex-cycle], [budgets], [pricing], [merge-queue], [sandbox], [harnesses], [token-economizer], [slots] |
 | `patch.test.ts` |  |
 | `planUsage.test.ts` |  |
 | `queueOrder.test.ts` |  |
@@ -210,7 +210,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 |---|---|
 | `loopMergeOwnership.test.ts` |  |
 | `loopSection.test.ts` | [fleet], [loop-endings] |
-| `workflows.test.ts` | [pricing], [workflows], [decider], [pick-ups], [cycle], [edges], [loop-endings], [schedule-routes], [refusals], [chat], [delivery], [fleet], [local], [merge-queue], [bodies], [queue], [task-deps], [gates] |
+| `workflows.test.ts` | [functions], [pricing], [workflows], [decider], [pick-ups], [cycle], [edges], [loop-board], [loop-endings], [schedule-routes], [refusals], [chat], [delivery], [fleet], [local], [merge-queue], [bodies], [queue], [task-deps], [gates] |
 
 Units that are about no test file in the tree:
 
@@ -231,7 +231,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | Test file | Also in |
 |---|---|
 | `blockTurnReading.test.ts` |  |
-| `chat.test.ts` | [proposals], [refusals], [pricing], [task-deps] |
+| `chat.test.ts` | [proposals], [refusals], [functions], [pricing], [task-deps] |
 | `chatOrder.test.ts` |  |
 | `chatRequest.test.ts` |  |
 | `chatStream.test.ts` | [pricing] |
@@ -244,7 +244,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 
 | Test file | Also in |
 |---|---|
-| `chatThread.test.ts` |  |
+| `chatThread.test.ts` | [proposals] |
 
 ## [Chat proposals, questions and search](testing/chat-proposals.md)
 
