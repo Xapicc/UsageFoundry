@@ -78,6 +78,9 @@ function CodexWindow({
         used={r.fraction}
         reset={r.reset}
       />
+      {/* No band is passed: Codex reports one percentage per window, so a full
+          meter has no second figure to print and nothing is decided here. Past
+          100% the head is the provider's own figure, as it reports it. */}
       <Meter label={`${label} used`} fraction={r.fraction} unknownHint={r.unknownHint} />
     </div>
   );

@@ -1478,3 +1478,25 @@ export function severityFor(fraction: number | null): Severity {
   if (fraction >= 0.7) return "warn";
   return "ok";
 }
+
+/**
+ * The reading to hand `Meter` as `upperFraction`, withheld once the solid fill
+ * is full.
+ *
+ * `Meter` clamps the fill and the hatched band to the track, so at a fraction
+ * of 1 the band has no room to be drawn, yet its second figure still printed in
+ * the head ("105.0% – 112.0%") and was still spoken: a span named by nothing a
+ * reader can see, on the one meter where the first figure is already past what
+ * the bar can show. Whether the second figure is worth keeping there is each
+ * caller's call and is written at the caller; this is the answer for the ones
+ * that keep the measured figure and let the guard's go. The threshold is
+ * `Meter`'s own (`fraction >= 1`), so the two cannot disagree about when the
+ * band has room.
+ */
+export function upperBelowFullFill(
+  fraction: number | null,
+  upperFraction: number | null | undefined,
+): number | null {
+  if (fraction !== null && fraction >= 1) return null;
+  return upperFraction ?? null;
+}

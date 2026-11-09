@@ -31,6 +31,7 @@ import {
   storedFolderState,
   taskProjectDraft,
   taskProjectPayload,
+  upperBelowFullFill,
   MOUNT_ROOT_FOLDER,
 } from "./format";
 import type {
@@ -1271,4 +1272,21 @@ test("instanceSpendReading is unknown, not $0.00, when no block reported a cost"
     instanceSpendReading({ spentUSD: 0, spentSubjects: 0, spentUnmeasured: 0 }),
     0,
   );
+});
+
+test("a band is withheld from a full fill and from nothing short of it", () => {
+  // `Meter` clamps the band to the track, so from a fill of 1 it has no room
+  // and its figure would be printed for a span nothing draws.
+  assert.equal(upperBelowFullFill(1, 1.1), null);
+  assert.equal(upperBelowFullFill(1.08, 1.15), null);
+
+  // Just under the end the band still has a sliver, and the guard's reading is
+  // what a run is refused on; `Meter` draws and prints it.
+  assert.equal(upperBelowFullFill(0.999, 1.1), 1.1);
+  assert.equal(upperBelowFullFill(0.4, 0.9), 0.9);
+
+  // Nothing to withhold stays nothing, and an unknown fill is not full.
+  assert.equal(upperBelowFullFill(0.4, null), null);
+  assert.equal(upperBelowFullFill(0.4, undefined), null);
+  assert.equal(upperBelowFullFill(null, 0.9), 0.9);
 });

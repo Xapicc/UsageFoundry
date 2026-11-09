@@ -51,6 +51,40 @@
   `fractionOf` (unclamped) prints the same range on a clamped bar; filed as board
   task 4e628739. No screen reader has announced "Limit reached".
 
+- **Past 100% the head is the measured figure alone, on five callers,
+  2026-11-09.** `src/app/page.tsx` (session, weekly), `UsagePeriods` and
+  `RunAgentCost` hand `Meter` no band from a fill of 1 or more
+  (`upperBelowFullFill`), the run page's Spend bar and the workflow instance's
+  "Spent across blocks" do the same and move the guard's dollars to the detail
+  line, and `CodexWindows` never passed one (the board brief listing it was
+  wrong). Against `.next/standalone/server.js` (Next 15.5.24, headless
+  Chromium): `npm run smoke-pages` was 136/136 clean, and a new visit,
+  `/ [windows past their ceilings + guard above]`, served typed-ceiling windows
+  at 108.0% (guard 115.0%) and 131.0% (guard 140.0%). A throwaway copy of the
+  script printed every `[role=progressbar].uf-meter` and took full-page shots in
+  both skins at 390 and 1280, all four read: head "108.0%" and "131.0%" alone,
+  `aria-valuenow` 100, `aria-valuetext` the same figure, no `.hatched` node, a
+  full red bar (ascii: every cell filled). Before, by the board brief and by
+  `Meter.tsx`'s own markup, the head was "108.0% – 115.0%"; injecting that
+  markup into the page made the fixture's `/^108\.0%$/m` fail, so the fixture
+  does catch the range. The seeded run (spent $12.00, estimate $1.00, cap
+  $10.00) printed "$12.00 / $10.00" with detail "The guard reads $13.00", and
+  the seeded instance ($22.00 of $20.00, guard $24.00) "$22.00" with "of $20.00;
+  the guard reads $24.00", neither with a hatched node; at $9.00 and $16.00 both
+  still drew their bands ("$9.00 – $10.00 / $10.00", "$16.00 – $18.00"). Those
+  two came from the real GET answers with the figures overridden, 8 of 8 loads
+  clean in both skins and widths. `UsagePeriods.test.tsx`'s full-fill case failed
+  with the caller reverted in the compiled module (1 of 8). **Caveat:** invented
+  figures; the 136/136 pass ran with the fixture's run-outs null and the final
+  fixture (run-outs at `now`, so the page does not say "Lasts to reset" under
+  108%) was run through the same checks on its own, 4/4, not as part of a full
+  pass. The run page and instance page have no committed fixture (board task
+  35a2879d). The banded sentence past 100%, which no caller now reaches, still
+  reads as a sentence ("105.0%, up to 112.0% counting what this app estimated as
+  well as what it measured") from the compiled `Meter`. Filed from this
+  reading: board task 147a1ec5 (an idle window over its ceiling is projected
+  null and reads "Lasts to reset" under the meter).
+
 ## Not yet verified by hand
 
 - **No screen reader has announced either new sentence.** `aria-valuetext` is

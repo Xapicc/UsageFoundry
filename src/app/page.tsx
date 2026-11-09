@@ -36,6 +36,7 @@ import {
   fmtUSD,
   pollFailureMessage,
   shortPath,
+  upperBelowFullFill,
 } from "@/lib/format";
 
 /**
@@ -468,7 +469,17 @@ export default function Dashboard() {
             size="hero"
             label="Session consumed"
             fraction={s.session.fraction}
-            upperFraction={s.session.guardFraction}
+            // From a full fill the head keeps the measured figure and the
+            // guard's goes. The band has no room on a clamped track, so its
+            // figure named a span nothing drew; and it decides nothing there,
+            // because a guard threshold is capped at 100%
+            // (`normalizePolicy`) and a window already at 100% is refused on
+            // either reading. What a clamped bar hides is how far past the
+            // ceiling the measured figure is, which is why that one stays.
+            upperFraction={upperBelowFullFill(
+              s.session.fraction,
+              s.session.guardFraction,
+            )}
             upperHint={cardNotes.sessionBandHint}
             detail={ceilingDetail(
               s.session,
@@ -515,7 +526,11 @@ export default function Dashboard() {
             <Meter
               label="Weekly consumed"
               fraction={s.weekly.fraction}
-              upperFraction={s.weekly.guardFraction}
+              // Withheld from a full fill, for the session meter's reasons.
+              upperFraction={upperBelowFullFill(
+                s.weekly.fraction,
+                s.weekly.guardFraction,
+              )}
               upperHint={cardNotes.weeklyBandHint}
               detail={ceilingDetail(
                 s.weekly,

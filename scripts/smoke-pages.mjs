@@ -30,7 +30,7 @@
  * equal to `clientWidth` and assertion 3 green. `clippedOverflow` below carries
  * the measurement that proved it.
  *
- * `/` is visited eight times. The seven after the plain one have their
+ * `/` is visited nine times. The eight after the plain one have their
  * `/api/usage` poll answered from a fixture (`USAGE_FIXTURES`), so the states the
  * sandbox cannot produce are drawn under the same four assertions: the second
  * carries `CodexWindows` and `LiveTelemetry` with a run working, the third the
@@ -40,8 +40,10 @@
  * the install card with a limit set, the sixth a meter in the warn fill, one in
  * the danger fill and the install card over its limit, the seventh typed
  * ceilings with a reserve, a pinned 5-hour reset and a trailing "Not projected to
- * run out", and the eighth "Reset since this reading" over the two ceiling lines
- * the seventh leaves out. The plain visit stays as it is — no
+ * run out", the eighth "Reset since this reading" over the two ceiling lines
+ * the seventh leaves out, and the ninth both windows past their ceilings with the
+ * guard reading higher still, where the head is the measured figure alone. The
+ * plain visit stays as it is — no
  * credential, no ceiling, hatched meters — because that is what most installs
  * see. It is still a load check: nothing is clicked and nothing on the interface
  * is read; the only extra checks are on the harness, that the fixture was in fact
@@ -818,7 +820,9 @@ function usageWithResetSinceReading(real) {
  * The counterpart of `withProviderWindows` for an install the provider has not
  * read: `fractionMetric` and `limitMetric` are "cost" or "tokens", `planFraction`
  * is null, `limit` is the effective ceiling, and `guardFraction` equals `fraction`
- * because nothing here holds a model with no price. `spec.<window>.endsInMs` is
+ * because nothing here holds a model with no price — unless a window's spec names
+ * a `guardFraction`, the unpriced-model gap that puts the guard's reading above
+ * the measured one. `spec.<window>.endsInMs` is
  * the window's reset from the response's own `now` — negative for one that has
  * passed, 0 for a trailing total, which is what `buildSnapshot` emits for a week
  * with no reset — and `projectedInMs` is the run-out from the same instant, or
@@ -881,7 +885,7 @@ function withTypedCeilingWindows(real, fixtureName, spec) {
     planFraction: null,
     costFraction: window.costFraction,
     tokenFraction: window.tokenFraction,
-    guardFraction: window.fraction,
+    guardFraction: window.guardFraction ?? window.fraction,
     fractionMetric: window.metric,
     limit: window.limit,
     limitMetric: window.metric,
@@ -912,6 +916,63 @@ function withTypedCeilingWindows(real, fixtureName, spec) {
       sessionResetOverrideAt: spec.pinSessionReset ? now + spec.session.endsInMs : null,
     },
   };
+}
+
+/**
+ * What `/api/usage` answers when both windows are past their typed ceilings and
+ * the guard reads higher still: the 5-hour window at 108% with the guard at 115%
+ * and the week at 131% with the guard at 140%.
+ *
+ * `Meter` clamps the fill and the band to the track, so past 100% the band has
+ * no room and the head used to print the pair ("108.0% – 115.0%") over a bar
+ * with no hatch. The dashboard now hands the meter no band from a full fill, so
+ * each head is the measured figure alone — `expectText` pins that as a line of
+ * its own, which a range on that line would fail. Typed ceilings rather than a
+ * provider reading, because a typed ceiling is how a window gets past 100% in
+ * practice and `withProviderWindows` would put a utilisation past 1 that the
+ * provider does not report.
+ *
+ * Both windows project a run-out at the response's own `now`, which is what
+ * `etaFor` answers for a window already over its ceiling while something is
+ * still burning; a null there would draw "Lasts to reset" under a meter that
+ * reads 108%.
+ *
+ * Invented figures. The sandbox's real spend is untouched, so the line under each
+ * head still names the transcript's own dollars.
+ */
+function usageWithWindowsPastCeiling(real) {
+  const minute = 60_000;
+  const day = 24 * 60 * minute;
+  return withTypedCeilingWindows(real, "usageWithWindowsPastCeiling", {
+    reserve: 0,
+    configuredCeilings: {
+      sessionCost: 40,
+      weeklyCost: 300,
+      sessionTokens: null,
+      weeklyTokens: null,
+    },
+    pinSessionReset: false,
+    session: {
+      metric: "cost",
+      fraction: 1.08,
+      guardFraction: 1.15,
+      costFraction: 1.08,
+      tokenFraction: null,
+      limit: 40,
+      endsInMs: 90 * minute,
+      projectedInMs: 0,
+    },
+    weekly: {
+      metric: "cost",
+      fraction: 1.31,
+      guardFraction: 1.4,
+      costFraction: 1.31,
+      tokenFraction: null,
+      limit: 300,
+      endsInMs: 3 * day,
+      projectedInMs: 0,
+    },
+  });
 }
 
 /**
@@ -975,6 +1036,13 @@ const USAGE_FIXTURES = {
       /usage before (?:\S+ \d{1,2}, )?\d{2}:\d{2}(?: [AP]M)? is excluded here/,
       "Not projected to run out",
     ],
+  },
+  windowsPastCeiling: {
+    build: usageWithWindowsPastCeiling,
+    drew: "both window meters past their ceilings with the guard reading higher still",
+    // A line of its own: the head and the label sit in separate flex items, so a
+    // range would print "108.0% – 115.0%" on that line and not match.
+    expectText: [/^108\.0%$/m, /^131\.0%$/m],
   },
   resetSinceReading: {
     build: usageWithResetSinceReading,
@@ -1724,7 +1792,7 @@ async function main() {
     const pages = [
       ...routes(patterns, seeds),
       // The visits to `/` after the plain one, named apart so a failure says which
-      // of the eight it was. Appended rather than replacing the plain one: that
+      // of the nine it was. Appended rather than replacing the plain one: that
       // visit is the only one that draws the idle line where the live card goes,
       // no Codex section, and the hatched meters under the "No percentages
       // available" notice, which is what most installs see.
@@ -1762,6 +1830,11 @@ async function main() {
         pattern: "/ [reset since reading + ceilings without a reserve]",
         url: "/",
         usageFixture: USAGE_FIXTURES.resetSinceReading,
+      },
+      {
+        pattern: "/ [windows past their ceilings + guard above]",
+        url: "/",
+        usageFixture: USAGE_FIXTURES.windowsPastCeiling,
       },
     ];
     console.log(

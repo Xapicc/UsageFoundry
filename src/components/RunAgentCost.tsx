@@ -8,6 +8,7 @@ import {
   fmtTokens,
   fmtUSD,
   pollFailureMessage,
+  upperBelowFullFill,
 } from "@/lib/format";
 import { jsonRequest } from "@/lib/jsonRequest";
 import { startPoll } from "@/lib/poll";
@@ -131,8 +132,13 @@ export function RunAgentCost({
         label="Outside the main thread"
         fraction={share}
         // The gap an unpriced model opens, drawn as the hatched band every other
-        // meter here draws it as — the displayed figure stays a floor.
-        upperFraction={upperShare}
+        // meter here draws it as — the displayed figure stays a floor. Both
+        // readings are a share of the same total, so a full fill means every
+        // priced turn was outside the main thread and the guard's share has
+        // nothing above it to print; the band is withheld all the same, so
+        // this meter follows the same rule as the window meters and a rounding
+        // difference between the two sums cannot draw "100.0% – 100.0%".
+        upperFraction={upperBelowFullFill(share, upperShare)}
         upperHint="once unpriced models are charged"
         unknownHint={
           error
