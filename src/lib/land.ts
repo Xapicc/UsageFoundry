@@ -355,6 +355,27 @@ function repoPathFor(dir: string): string | null {
   }
 }
 
+/**
+ * Why Land or Deliver may not write in the operator's checkout `landState`
+ * proved, asked again where nothing awaits before the write, or null when it
+ * may.
+ *
+ * `landState` proves `run.folder` once, and the operator's verify command and a
+ * run of git reads come after it. Whatever can write the mount root — a run on
+ * it with isolation off, a chat turn — can put a link at the folder in that
+ * time, and `landRecheck` reads through one: a clone with the target out and a
+ * clean tree passed it, and the merge, its commit and the push with the GitHub
+ * credential went to the clone. Synchronous, so it shares a turn with the spawn.
+ */
+function checkoutMovedRefusal(run: RunRow, folder: string, exit: "land" | "deliver"): string | null {
+  if (repoPathFor(run.folder) === folder) return null;
+  return (
+    `Your checkout at ${folder} is no longer the folder this run recorded inside its ` +
+    `workspace mount — something moved or replaced it while the ${exit === "land" ? "land" : "delivery"} ` +
+    `was under way — so ${exit === "land" ? "nothing was merged" : "nothing was pushed and no pull request was opened"}.`
+  );
+}
+
 /** Conflicted files whose merged content is read. Each costs a `git show`. */
 const MAX_CONTENT_FILES = 10;
 /** Regions rendered per file. */
@@ -2047,6 +2068,12 @@ export async function landRun(
       verified = verify.commit;
     }
 
+    // Before the first git in the folder after the command, which may have run
+    // for `VERIFY_TIMEOUT_MS`: a link planted in it is otherwise read through
+    // by everything below. `mergeIntoCheckout` asks again beside the write.
+    const moved = checkoutMovedRefusal(run, folder, "land");
+    if (moved) return { ok: false, reason: moved };
+
     // The commit every check below is asked of, and the one the merge takes.
     // Read before the merge: after a squash there is nothing in the target's
     // history that points back at these commits, and this is what makes them
@@ -2175,6 +2202,9 @@ async function mergeIntoCheckout(job: {
   // `landRecheck`. The status read is the last `await` before the merge, so
   // the overlap check below and the merge's spawn share one turn.
   const checkout = await checkoutStateOf(folder);
+  // First, because a status read through a link describes the link's target.
+  const moved = checkoutMovedRefusal(run, folder, "land");
+  if (moved) return { ok: false, reason: moved, passing: false };
   const busyRunId = runWorkingIn(folder)?.id ?? null;
   const refusal = landRecheck({ target, checkout, busyRunId });
   // `landRecheck` names a working run ahead of the checkout, so with one
@@ -7286,6 +7316,11 @@ async function pushAndOpen(a: {
     verified = verify.commit;
   }
 
+  // `landRun`'s ask after its command, for its reason: the second
+  // `originPushUrls` would otherwise read a link's target's remotes.
+  const movedAfterCheck = checkoutMovedRefusal(run, folder, "deliver");
+  if (movedAfterCheck) return { ok: false, reason: movedAfterCheck };
+
   // Read again after the check, because the check is the branch's own code run
   // in a worktree that shares this checkout's `.git/config`: a `pushInsteadOf`
   // it wrote there would send the push, and the token, where the read above
@@ -7332,6 +7367,10 @@ async function pushAndOpen(a: {
   if (resolutionHolds(current)) {
     return { ok: false, reason: deliverResolutionRefusal(plan.head) };
   }
+  // And the folder the push runs in, with the credential, since `seededOnBranch`
+  // and the reads before it awaited after the ask above.
+  const moved = checkoutMovedRefusal(run, folder, "deliver");
+  if (moved) return { ok: false, reason: moved };
   // A branch with an open pull request whose tip has moved is pushed and not
   // opened again: GitHub refuses a second open as already existing, and the
   // push is what the pull request was missing.
