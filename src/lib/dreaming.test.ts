@@ -331,6 +331,13 @@ describe("the project pass", () => {
     assert.doesNotMatch(projectOnly, /in\s+place/i);
   });
 
+  it("keeps the abstract every run is shown short and about what stays true", () => {
+    // The first night's abstracts were one 600-character sentence each, and
+    // UsageFoundry's led with what that week's runs happened to work on.
+    assert.match(projectOnly, /two sentences at most/);
+    assert.match(projectOnly, /stays true of the repository/);
+  });
+
   it("treats a report as what a run said, and keeps out what the repository's own docs say", () => {
     assert.match(projectOnly, /\*\*said\*\*/);
     assert.match(projectOnly, /Attribute/);

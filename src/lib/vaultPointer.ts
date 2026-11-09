@@ -563,13 +563,20 @@ export interface ProjectNote {
   updated: string;
   tokens: number;
   abstract: string;
-  /** The note's second-level headings, without their `##`. */
+  /** The note's second-level headings, without their `##`, less the vault's conventional ones. */
   sections: string[];
 }
 
 /** Longest abstract, and most sections, a project note's block carries: both are text runs write. */
 const PROJECT_ABSTRACT_CHARS = 600;
 const PROJECT_SECTIONS = 12;
+
+/**
+ * Sections every vault note carries by convention, left out of the list a run
+ * is shown: they are the note's framing and references, never the section a
+ * run would read for what to do.
+ */
+const CONVENTION_SECTIONS = new Set(["context", "open questions", "related", "sources"]);
 
 /**
  * The vault notes that are a repository's project note, by path.
@@ -632,7 +639,7 @@ export function readProjectNote(vaultRoot: string, rel: string): ProjectNote | n
     tokens: shape.tokens,
     abstract: abstractOf(text),
     sections: shape.headings
-      .filter((h) => /^## /.test(h))
+      .filter((h) => /^## /.test(h) && !CONVENTION_SECTIONS.has(headingText(h).toLowerCase()))
       .slice(0, PROJECT_SECTIONS)
       .map((h) => oneLine(headingText(h), 80)),
   };

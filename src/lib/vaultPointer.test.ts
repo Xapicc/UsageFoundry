@@ -360,7 +360,7 @@ describe("project notes", () => {
     assert.ok(abstractOf(`> [!abstract]\n> ${"x".repeat(2_000)}\n`).length <= 600, "a run-written abstract is bounded");
   });
 
-  it("reads a project note inside the vault only, with its sections and a status from the vault's three", () => {
+  it("reads a project note inside the vault only, with its own sections and a status from the vault's three", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "uf-vault-"));
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "uf-outside-"));
     try {
@@ -369,7 +369,7 @@ describe("project notes", () => {
       fs.writeFileSync(
         path.join(root, rel),
         "---\ntype: project\nstatus: growing\nupdated: 2026-11-09\nrepo: UsageFoundry\n---\n# UF\n\n" +
-          "> [!abstract] In one sentence\n> Meters usage.\n\n## Build and test\ntext\n### Detail\n## Traps\n",
+          "> [!abstract] In one sentence\n> Meters usage.\n\n## Context\n## Build and test\ntext\n### Detail\n## Traps\n## Related\n## Sources\n",
       );
       fs.writeFileSync(path.join(outside, "x.md"), "---\ntype: project\nrepo: UsageFoundry\n---\n");
       fs.symlinkSync(path.join(outside, "x.md"), path.join(root, "link.md"));

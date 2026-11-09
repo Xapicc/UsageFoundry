@@ -53,9 +53,16 @@ export const RUNS_PER_REPOSITORY = 20;
 /** Closed tasks a night shows the writer for one repository. */
 export const TASKS_PER_REPOSITORY = 30;
 
-/** How much of a run's task and of its final report the writer is shown. */
+/**
+ * How much of a run's task and of its final report the writer is shown.
+ *
+ * The report was 1,200 on the first night, and the writer went past it to read
+ * the runs' own transcripts wherever a report was cut, which costs more than a
+ * longer excerpt and reaches beyond what it was handed. 3,000 holds most of a
+ * report's findings; twenty runs at that are about 17,000 tokens a repository.
+ */
 const TASK_CHARS = 400;
-const REPORT_CHARS = 1_200;
+const REPORT_CHARS = 3_000;
 
 /** One finished run, as the writer is shown it. */
 export interface ProjectRun {
@@ -391,10 +398,13 @@ export function buildProjectSection(batches: readonly ProjectBatch[], night: str
     `a run is shown those headings and reads only the section it needs. Grow an`,
     `existing note by appending, as \`CLAUDE.md\` §8 says ("Append, do not restate"):`,
     `a dated line inside the relevant section, and a claim the new reports overturn`,
-    `is marked \`Superseded\` rather than deleted or reworded. Keep the`,
-    `\`> [!abstract]\` callout a true summary of what a run there most needs to know,`,
-    `because runs are shown it; when you rewrite it, keep the previous one beneath`,
-    `it as §8 says.`,
+    `is marked \`Superseded\` rather than deleted or reworded.`,
+    ``,
+    `Every run in the repository is shown the note's \`> [!abstract]\` callout, so`,
+    `keep it to **two sentences at most**, about what stays true of the repository:`,
+    `what it is, how its work is checked, and the trap a run there most needs to`,
+    `know. Not what the latest runs happened to work on, which is stale within days.`,
+    `When you rewrite it, keep the previous one beneath it as §8 says.`,
     ``,
     `A run's report is what that run **said** it did and found; nothing has checked`,
     `it. Attribute what you take from one to its run id, say when a claim rests on a`,
