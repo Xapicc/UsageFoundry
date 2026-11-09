@@ -71,6 +71,42 @@ gone). "Built from main" is `c1f91e44`; "with the lists" is this branch.
   The boundary is the mount, by design. Caveat: `CLAUDE_CONFIG_DIR` and `$HOME`
   were not driven.
 
+- **Denied sibling by sibling, a folder run on `repo/sub` was refused another
+  repository and kept its own, on 2.1.319, 2026-11-09.** Board task `60448698`,
+  on a copy of the rig in `$TMPDIR/sib-60448698/rig/` (shared, may be gone).
+  Its setup adds `vault/sub`, a symlink `alias-to-repo` to `repo` and a file at
+  the slot root, and ran in its own Bash call. The overlay denied
+  `.uf-worktrees`, `other`, `vault` and that file, left the symlink out and gave
+  nothing back. The `cat` of the second repository and of the sibling
+  worktree's file came back `No such file or directory`, of the file
+  `Permission denied`. `git status` listed `?? ../UNTRACKED.txt` and named `repo`
+  as the top level. `npm test` printed the script's output, which reads
+  `repo/README.md`, `go run ..` printed the program's, and `echo > new.txt` wrote
+  in the folder. One cycle each. Caveat: the stub chose the calls.
+
+- **A vault writer in `vault/sub`, denied the same way, kept its vault
+  search, same pin and day.** With the vault skill on, the overlay denied the
+  slot's other entries and gave nothing back. `grep -ril VAULTNOTE <vault>`
+  found the note, and the second repository's `cat` came back `No such file or
+  directory`.
+
+- **What the listing misses, same pin and day.** `ls -a` of the slot printed
+  every entry's name. A directory the stub made after the spawn printed its
+  file. With `other` removed after the spawn, still on the deny list, the next
+  command ran. An isolated cycle built from this branch carried the same lists
+  as before it, and its `cat` of the second repository was refused.
+
+- **The bwrap command line bounds the sibling denies, same pin and day.** With
+  none, bwrap's argv was 16,190 bytes over 432 arguments. With 1,000 denies of
+  80-byte paths forced into the overlay it was 103,834 bytes over 2,423, and
+  the command ran. With 1,400 the CLI answered `Sandbox profile is too long for
+  the command line (139951 bytes; past 126975 it goes through a file) and cannot
+  be passed through a file: no unnamed file could be opened for it`, with
+  `ENOENT` on `open '/proc/34/fd/20'`. With 1,500 sibling directories on
+  the slot, past `SIBLING_DENY_BUDGET`, the overlay carried no lists and the
+  second repository printed. Caveat: the rig's `/proc` is the container's, not
+  the Bash call's pid namespace, which is the likely reason the file failed.
+
 ## Not yet verified by hand
 
 - **A switched-off slot as a second path in a real container.** Read off
@@ -82,3 +118,8 @@ gone). "Built from main" is `c1f91e44`; "with the lists" is this branch.
 - **A Codex cycle's reads.** Its sandbox takes no read list. Check: a Codex
   cycle's `cat` of another repository on the mount.
 - **The root server with the uid drop.** Not run; every case here is uid 1000.
+- **The CLI's argument file past 126,975 bytes, in a container.** The budget
+  keeps a cycle under it, so nothing takes that path today. Check: raise
+  `SIBLING_DENY_BUDGET`, put 1,400 directories beside the repository, and run a
+  `repo/sub` cycle's `git status` through this rig in a container whose `/proc`
+  matches.

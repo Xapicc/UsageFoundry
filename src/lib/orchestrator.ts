@@ -7642,17 +7642,28 @@ export function sandboxWritableRoots(
  * the first workspace (`workspaceSlotPaths`). A slot inside what is given back
  * denies nothing and is left out.
  *
- * **An entry given back that holds a path the cycle writes withholds the whole
- * boundary.** After the deny's tmpfs the CLI re-binds the write set first and
- * then read-only binds each `allowRead` entry, so one that holds a writable
- * path lands on top of it: measured, a run on a repository's subdirectory
- * given its repository back had its own folder made read-only, and bwrap
- * failed every command on the stub it could not create there. Given its folder
- * alone, its builds would lose the rest of the repository and git would answer
- * "not a git repository". So that run, and a vault writer whose checkout or
- * `.git` is inside the vault, keep the reach every cycle had before this.
+ * **An entry given back that holds a path the cycle writes cannot be given
+ * back, so its slot is denied sibling by sibling instead.** After the deny's
+ * tmpfs the CLI re-binds the write set first and then read-only binds each
+ * `allowRead` entry, so one that holds a writable path lands on top of it:
+ * measured, a run on a repository's subdirectory given its repository back had
+ * its own folder made read-only, and bwrap failed every command on the stub it
+ * could not create there. Given its folder alone, its builds would lose the
+ * rest of the repository and git would answer "not a git repository". So that
+ * slot is not denied at all: every entry of every directory from the slot down
+ * to what would have been given back is, except the one leading there, and the
+ * entries given back in it are dropped, since nothing above them is denied.
+ * That covers a run on a repository's subdirectory and a vault writer whose
+ * checkout or `.git` is inside the vault. The listing is `listDirectory`'s, read
+ * at spawn; without it, or when it is longer than `SIBLING_DENY_BUDGET`, the
+ * boundary is withheld, which is the reach every cycle had before it.
  *
- * A path the CLI would read as a glob withholds it too, for
+ * A symlink among those entries is not denied, because the CLI denies what a
+ * link resolves to: a link to the repository would hide the cycle's own
+ * checkout. What it reaches is a sibling denied in its own right, the path
+ * kept, or somewhere outside the slots.
+ *
+ * A path the CLI would read as a glob withholds the boundary too, for
  * `SANDBOX_GLOB_CHARS`' reason: an `allowRead` entry expanded as a pattern
  * hides the cycle's own checkout from it.
  *
@@ -7671,6 +7682,8 @@ export function cycleReadBoundary(o: {
   folderRepo: string | null;
   /** The vault, when this cycle carries the vault skill. */
   vaultPath: string | null;
+  /** A directory's entries, for a slot denied sibling by sibling. */
+  listDirectory?: (dir: string) => readonly MountEntry[];
 }): { denyRead: string[]; allowRead: string[] } | null {
   const writable = o.writableRoots;
   if (!writable || writable.length === 0) return null;
@@ -7694,9 +7707,75 @@ export function cycleReadBoundary(o: {
   // read-only can land on a writable path.
   const rebound = writable.filter((w) => denyRead.some((root) => within(w, root)));
   const boundReadOnly = allowRead.filter((dir) => !rebound.some((w) => within(dir, w)));
-  if (boundReadOnly.some((dir) => rebound.some((w) => within(w, dir)))) return null;
-  if ([...denyRead, ...allowRead].some((p) => SANDBOX_GLOB_CHARS.test(p))) return null;
-  return { denyRead, allowRead };
+  const landsOnWrite = boundReadOnly.filter((dir) => rebound.some((w) => within(w, dir)));
+  const boundary =
+    landsOnWrite.length === 0
+      ? { denyRead, allowRead }
+      : o.listDirectory
+        ? splitSlots(denyRead, allowRead, landsOnWrite, o.listDirectory)
+        : null;
+  if (boundary === null) return null;
+  if ([...boundary.denyRead, ...boundary.allowRead].some((p) => SANDBOX_GLOB_CHARS.test(p))) return null;
+  return boundary;
+}
+
+/** What `cycleReadBoundary` reads off a directory entry: `fs.Dirent`'s shape. */
+export interface MountEntry {
+  name: string;
+  isSymbolicLink(): boolean;
+}
+
+/**
+ * The most the sibling denies may add to the bwrap command line the CLI builds
+ * for each `Bash` call, in bytes: each deny is its path and a `--tmpfs`.
+ * Measured on 2.1.319, a cycle's profile was 16,190 bytes with none, 103,834
+ * with 1,000 denies of 80-byte paths, and with 1,400 it passed 126,975 bytes,
+ * where the CLI moves bwrap's arguments into a file read back through
+ * `/proc/<pid>/fd`; that failed in the rig, whose `/proc` is not its pid
+ * namespace's, and was not driven anywhere else. A quarter of that threshold leaves the rest of the profile
+ * room to grow, and bounds the denies under the CLI's 9,000 bwrap arguments.
+ */
+const SIBLING_DENY_BUDGET = 32 * 1024;
+const TMPFS_ARGUMENT_BYTES = "--tmpfs".length + 2;
+
+/**
+ * `cycleReadBoundary`'s denies for a slot that holds an entry it cannot give
+ * back: each slot holding one is replaced by every entry of each directory
+ * on the way down to what it gives back there, less the entries on that way.
+ * Null over `SIBLING_DENY_BUDGET`.
+ */
+function splitSlots(
+  denyRead: readonly string[],
+  allowRead: readonly string[],
+  landsOnWrite: readonly string[],
+  listDirectory: (dir: string) => readonly MountEntry[],
+): { denyRead: string[]; allowRead: string[] } | null {
+  const split = denyRead.filter((root) => landsOnWrite.some((dir) => within(root, dir)));
+  const kept = allowRead.filter((dir) => split.some((root) => within(root, dir)));
+  const outermost = kept.filter((dir) => !kept.some((other) => other !== dir && within(other, dir)));
+  const onTheWay = new Set<string>();
+  for (const dir of outermost) {
+    const root = split.find((r) => within(r, dir));
+    for (let d = path.dirname(dir); root !== undefined && within(root, d); d = path.dirname(d)) {
+      onTheWay.add(d);
+      if (d === root) break;
+    }
+  }
+  const passed = [...outermost, ...onTheWay];
+  const siblings = [...onTheWay]
+    .flatMap((dir) =>
+      listDirectory(dir)
+        .filter((entry) => !entry.isSymbolicLink())
+        .map((entry) => path.join(dir, entry.name)),
+    )
+    .filter((p) => !passed.some((q) => path.relative(p, q) === ""))
+    .sort();
+  const added = siblings.reduce((bytes, p) => bytes + Buffer.byteLength(p) + TMPFS_ARGUMENT_BYTES, 0);
+  if (added > SIBLING_DENY_BUDGET) return null;
+  return {
+    denyRead: [...denyRead.filter((root) => !split.includes(root)), ...siblings],
+    allowRead: allowRead.filter((dir) => !kept.includes(dir)),
+  };
 }
 
 /**
@@ -12523,6 +12602,10 @@ export async function startRun(id: string): Promise<void> {
           repoRoot: run.repo_root,
           folderRepo: run.folder_repo,
           vaultPath: vaultSkill.kind === "ready" ? vaultSkill.vaultPath : null,
+          // At spawn, so an entry made later in the cycle stays readable to it
+          // until the next cycle's listing. A listing that throws ends the run
+          // rather than spawning a cycle with a boundary nobody checked.
+          listDirectory: (dir) => fs.readdirSync(dir, { withFileTypes: true }),
         }),
         // On every cycle, sandbox or none: the checkout's own
         // `.claude/settings.json` can otherwise send this cycle's credential,

@@ -135,7 +135,8 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - So every workspace slot is a sandbox `denyRead`, and `allowRead` gives back what the cycle works in, through `cycleReadBoundary` beside the cycle's write set.
 - Turning the auto-allow off, as the resolver does, was the other candidate and was rejected.
 - A switched-off slot is denied too, because compose still mounts it as a second path to the first workspace.
-- An entry given back that holds a path the cycle writes withholds the whole boundary, so a run on a repository's subdirectory keeps the reach.
+- An entry given back that holds a path the cycle writes cannot be given back, so its slot is denied sibling by sibling instead.
+- The sibling form misses what the listing cannot see, and is withheld past `SIBLING_DENY_BUDGET`.
 - What it costs is a cycle's reads of the rest of the mount.
 - What it does not cover.
 
