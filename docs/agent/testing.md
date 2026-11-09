@@ -5,7 +5,7 @@
 > whose violation is silent — nothing throws, nothing fails to typecheck.
 > **Read before editing any src/**/*.test.ts, or when deciding whether a change needs one.**
 
-This page is the index. The bar every test is held to comes first, each of its paragraphs listed by its lead claim and held in `testing/the-bar.md`; then one section per topic file under `testing/`, each with a table of the test files whose grounds that file holds. Read the bar, then the one topic file your change touches. The sections from the stream parsers to the TokenEconomizer are on a second page, [testing-edges-and-pages.md](testing-edges-and-pages.md), because this one outgrew the size every other doc keeps to.
+This page is the index. The bar every test is held to comes first, each of its paragraphs listed by its lead claim and held in `testing/the-bar.md`; then one section per topic file under `testing/`, each with a table of the test files whose grounds that file holds and an "Also in" cell citing the other topic files that hold grounds for the test by name (the rule is in the intro of [testing-edges-and-pages.md](testing-edges-and-pages.md)). Read the bar, then the one topic file your change touches. The sections from the stream parsers to the TokenEconomizer are on a second page, [testing-edges-and-pages.md](testing-edges-and-pages.md), because this one outgrew the size every other doc keeps to.
 
 ## [The bar](testing/the-bar.md)
 
@@ -26,7 +26,7 @@ Nineteen are renderings rather than functions — every `*.test.tsx` in the tree
 | `budget.test.ts` | [harnesses] |
 | `diff.test.ts` |  |
 | `land.test.ts` | [landing], [merge-queue], [harnesses], [contention] |
-| `orchestrator.test.ts` | [cycle], [edges], [argv], [functions], [samples], [parsers], [codex-cycle], [budgets], [pricing], [landing], [merge-queue], [sandbox], [harnesses], [token-economizer], [slots] |
+| `orchestrator.test.ts` | [cycle], [edges], [argv], [samples], [parsers], [codex-cycle], [budgets], [pricing], [merge-queue], [sandbox], [harnesses], [token-economizer], [slots] |
 | `patch.test.ts` |  |
 | `planUsage.test.ts` |  |
 | `queueOrder.test.ts` |  |
@@ -90,8 +90,8 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 | `holdoutExport.test.ts` |  |
 | `holdoutInference.test.ts` |  |
 | `holdoutReadback.test.ts` |  |
-| `retention.test.ts` | [stacks], [harnesses] |
-| `retentionSweep.test.ts` | [status] |
+| `retention.test.ts` | [harnesses] |
+| `retentionSweep.test.ts` |  |
 | `schemaMigration.test.ts` |  |
 
 ## [Budgets and spend guards](testing/budgets-and-spend.md)
@@ -113,7 +113,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 
 | Test file | Also in |
 |---|---|
-| `budgetPayload.test.ts` | [pricing] |
+| `budgetPayload.test.ts` |  |
 | `formProblems.test.ts` |  |
 | `formSeed.test.ts` |  |
 
@@ -128,7 +128,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 | Test file | Also in |
 |---|---|
 | `pricing.test.ts` |  |
-| `templates.test.ts` | [functions], [refusals], [bodies], [run-form] |
+| `templates.test.ts` | [refusals], [bodies], [run-form] |
 
 ## [The model catalogue and model discovery](testing/model-catalogue-and-discovery.md)
 
@@ -188,8 +188,8 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 
 | Test file | Also in |
 |---|---|
-| `canvasGraph.test.ts` | [stacks] |
-| `format.test.ts` | [tasks], [stacks] |
+| `canvasGraph.test.ts` |  |
+| `format.test.ts` | [tasks] |
 
 ## [Gate blocks](testing/workflow-gates.md)
 
@@ -210,7 +210,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 |---|---|
 | `loopMergeOwnership.test.ts` |  |
 | `loopSection.test.ts` | [fleet], [loop-endings] |
-| `workflows.test.ts` | [functions], [pricing], [workflows], [decider], [pick-ups], [cycle], [edges], [loop-board], [loop-endings], [schedule-routes], [refusals], [chat], [delivery], [fleet], [local], [merge-queue], [bodies], [queue], [task-deps], [gates] |
+| `workflows.test.ts` | [pricing], [workflows], [decider], [pick-ups], [cycle], [edges], [loop-endings], [schedule-routes], [refusals], [chat], [delivery], [fleet], [local], [merge-queue], [bodies], [queue], [task-deps], [gates] |
 
 Units that are about no test file in the tree:
 
@@ -231,7 +231,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | Test file | Also in |
 |---|---|
 | `blockTurnReading.test.ts` |  |
-| `chat.test.ts` | [proposals], [refusals], [functions], [pricing], [task-deps], [landing] |
+| `chat.test.ts` | [proposals], [refusals], [pricing], [task-deps] |
 | `chatOrder.test.ts` |  |
 | `chatRequest.test.ts` |  |
 | `chatStream.test.ts` | [pricing] |
@@ -244,7 +244,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 
 | Test file | Also in |
 |---|---|
-| `chatThread.test.ts` | [proposals] |
+| `chatThread.test.ts` |  |
 
 ## [Chat proposals, questions and search](testing/chat-proposals.md)
 
@@ -264,13 +264,13 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 
 | Test file | Also in |
 |---|---|
-| `tasks.test.ts` | [functions] |
+| `tasks.test.ts` |  |
 
 ## [Task comments, dependencies and the board's MCP surface](testing/taskboard-comments-deps-and-mcp.md)
 
 | Test file | Also in |
 |---|---|
-| `src/app/api/mcp/route.test.ts` | [projects], [bodies], [harnesses], [refusals] |
+| `src/app/api/mcp/route.test.ts` | [projects], [bodies], [harnesses] |
 | `taskComments.test.ts` |  |
 | `taskDepGraph.test.ts` |  |
 | `taskDeps.test.ts` |  |
@@ -288,7 +288,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 
 | Test file | Also in |
 |---|---|
-| `git.test.ts` | [landing] |
+| `git.test.ts` |  |
 | `runTrailers.test.ts` |  |
 | `runTrailersCycle.test.ts` |  |
 
@@ -346,7 +346,7 @@ Cases in `landAfterVerify.test.ts`, `landUnwind.test.ts`, `land.test.ts` and `me
 
 | Test file | Also in |
 |---|---|
-| `mergeQueue.test.ts` | [functions], [resolution], [contention] |
+| `mergeQueue.test.ts` | [resolution], [contention] |
 | `mergeQueueDrain.test.ts` | [fleet] |
 | `mergeQueueOrder.test.ts` |  |
 | `mergeQueueView.test.ts` |  |
@@ -380,8 +380,8 @@ Cases in `landAfterVerify.test.ts`, `landUnwind.test.ts`, `land.test.ts` and `me
 | `agents.test.ts` | [refusals] |
 | `privsep.test.ts` | [chat-child], [knowledge] |
 | `sandbox.test.ts` |  |
-| `schedules.test.ts` | [proposals] |
-| `serverLock.test.ts` | [data-dir] |
+| `schedules.test.ts` |  |
+| `serverLock.test.ts` |  |
 | `src/app/api/agents/route.test.ts` |  |
 
 ## [Spawn argv, the child environment and appended notices](testing/spawn-argv-and-child-env.md)
