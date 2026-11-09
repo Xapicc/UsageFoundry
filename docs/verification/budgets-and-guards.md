@@ -163,6 +163,25 @@
   through the real app-server, which the test stands in for with the usage
   cache.
 
+- **The run an orchestrator block emits is created by `settleBlock` through
+  `createEmitted`, not by `emitBlockRuns`; this corrects a name in the entry
+  above, 2026-11-09.** That entry's second of three later creators, "a run
+  that block emitted (`emitBlockRuns`)", names the recorder. Read from
+  `src/lib/workflows.ts` at `c1f91e44`: `emitBlockRuns` only writes the planned
+  specs to `workflow_instance_blocks.emitted_specs`, guarded on the block still
+  being `thinking`, and returns `{ ok: true, accepted }`; `settleBlock` reads
+  them back when the turn ends and, if the instance is still open
+  (`instanceIsOpen`) and there is at least one spec, calls `createEmitted`, which
+  calls `createRun` once per spec with `origin: "orchestrator-block"`. So the
+  functions that create the run are `settleBlock` → `createEmitted` →
+  `createRun`, and a reader following the old entry's name to its creator
+  should stop at `createEmitted`'s `createRun`, which carries the comment that
+  it asks no fraction-guard question. The old entry's outcome (the emitted
+  run spawning with `no_ceiling` and `enforceable: false`, then completing) is
+  not in question and is left as recorded. Caveat: nothing was driven for this
+  entry. The call chain is read from the code, and the outcome is that
+  entry's own measurement, not repeated here.
+
 ## Not yet verified by hand
 
 - **The process budget has never refused a real child in a browser, nor
