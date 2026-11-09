@@ -220,3 +220,48 @@ describe("a link planted at a run's slot while its TokenEconomizer seed waits it
     assert.equal(sh(repo, "rev-list", "--count", "main"), "1");
   });
 });
+
+describe("a Stop pressed while a run's TokenEconomizer seed waits its turn", () => {
+  it("spawns no cycle, ends the run stopped, and charges it nothing", async () => {
+    makeRepo(path.join(tmp, "workspace", "stopped-in-queue"));
+    saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: true, tokenEconomizerToolprune: "auto" });
+    let releaseHead: () => void = () => {};
+    const head = new Promise<void>((resolve) => {
+      releaseHead = resolve;
+    });
+    const queue = teKeys.__ufTokenEconomizerSeedQueueV1!;
+    queue.tail = head;
+    const agentsBefore = spawned.filter((child) => child.who === "claude").length;
+
+    const id = orchestrator.createRun({
+      folder: "stopped-in-queue",
+      mountId: null,
+      prompt: "write a note",
+      budget: { maxIterations: 1 },
+      origin: "form",
+      isolate: true,
+    }).id;
+    const slot = orchestrator.getRun(id)!.worktree_path!;
+
+    // Past the loop's own pre-spawn stop check, and told the stop took.
+    await until("the run's seed joined the queue", () => queue.tail !== head);
+    assert.equal(orchestrator.stopRun(id), "cancelled");
+    releaseHead();
+
+    await until("the run settled", () => {
+      const status = orchestrator.getRun(id)!.status;
+      return status !== "queued" && status !== "running";
+    });
+    const run = orchestrator.getRun(id)!;
+
+    assert.equal(
+      spawned.filter((child) => child.who === "claude").length,
+      agentsBefore,
+      "a work cycle was spawned after the stop",
+    );
+    assert.equal(fs.existsSync(path.join(slot, "note.md")), false, "the cycle wrote in its checkout");
+    assert.equal(run.status, "stopped");
+    assert.equal(run.stop_reason, "Stopped by operator.");
+    assert.equal(run.iterations, 0, "a cycle that was never spawned was charged");
+  });
+});

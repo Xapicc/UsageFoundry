@@ -12151,18 +12151,20 @@ export async function startRun(id: string): Promise<void> {
       // the way its own stop reason says to, and a pick-up's note was cleared
       // although nothing ever received it.
       //
-      // One is taken below them and refunds instead: the slot asked again
-      // immediately before `runIteration`. Between here and there are awaits —
-      // a Codex cycle's home, the TokenEconomizer catalog and the seed's
-      // install-wide queue — and a link planted at the slot in any of them is
-      // followed by the spawn. Moving those awaits up here would not let the
-      // check stay here: the seed's `sessionId === null` gate reads the
-      // fresh-start decision below the increment, and the synchronous stretch
-      // after the last await (the argv, the read boundary's listing, the board's
-      // config file) is still time another process can plant one in. So that
-      // refusal gives back what the increment and the clears took, with the
-      // `iterations -= 1` and `handBack(handed)` a refused resume takes, before
-      // it throws; what it cannot give back is the cycle's `iteration` event.
+      // Two are taken again below them, immediately before `runIteration`,
+      // and refund instead: a stop, and the slot. Between here and there are
+      // awaits — a Codex cycle's home, the TokenEconomizer catalog and the
+      // seed's install-wide queue — and a Stop pressed in any of them was told
+      // no further cycle would start, while a link planted at the slot in any
+      // of them is followed by the spawn. Moving those awaits up here would not
+      // let the checks stay here: the seed's `sessionId === null` gate reads
+      // the fresh-start decision below the increment, and the synchronous
+      // stretch after the last await (the argv, the read boundary's listing,
+      // the board's config file) is still time another process can plant one
+      // in. So each gives back what the increment and the clears took, with
+      // the `iterations -= 1` and `handBack(handed)` a refused resume takes,
+      // before it stops or throws; what none can give back is the cycle's
+      // `iteration` event.
       //
       // A run can last hours, and the working directory was validated once when
       // it was created. Re-checking before every spawn means a folder that has
@@ -12856,6 +12858,19 @@ export async function startRun(id: string): Promise<void> {
         // a child that never existed, and refunded first, because this is the
         // one refusal below the increment and the clears (the comment above
         // `stillContained` says why it cannot sit above them).
+        //
+        // A stop first, `preSpawn`'s promise kept across the same awaits: the
+        // seed's queue alone can hold a cycle here for minutes, and a Stop in
+        // them was told "cancelled" and then billed the whole cycle, applied
+        // only at its end. Ahead of the refusal, so a run the operator stopped
+        // ends `stopped` rather than as a containment failure.
+        const stoppedBeforeSpawn = interrupts.get(id);
+        if (stoppedBeforeSpawn) {
+          iterations -= 1;
+          handBack(handed);
+          applyInterrupt(stoppedBeforeSpawn);
+          break;
+        }
         if (run.isolation === "worktree" && !isSlotDirectory(workDir)) {
           iterations -= 1;
           handBack(handed);
