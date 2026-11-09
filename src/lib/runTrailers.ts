@@ -251,6 +251,16 @@ export async function stampBranchCommits(opts: {
   target: string;
   landedTips: readonly string[];
   trailers: readonly Trailer[];
+  /**
+   * Why `cwd` may no longer be written, or null while it still stands as it
+   * was proved. Asked once more, with nothing awaited between it and the call
+   * that moves the branch, because the children before it are tens of git
+   * calls over however many commits there are, and `cwd` is a run's slot: a
+   * link planted there in that stretch makes `update-ref` rewrite the branch
+   * of whichever repository it points at. Required, so that a caller cannot
+   * drop the check by leaving it out.
+   */
+  refuseWrite: () => string | null;
 }): Promise<StampOutcome> {
   const { cwd, branch, target, trailers } = opts;
   const branchRef = `refs/heads/${branch}`;
@@ -317,6 +327,8 @@ export async function stampBranchCommits(opts: {
 
   const newTip = remade.get(tip.stdout);
   if (newTip === undefined || stamped === 0) return { ok: true, stamped: 0 };
+  const refused = opts.refuseWrite();
+  if (refused !== null) return { ok: false, reason: refused };
   const moved = await git(cwd, ["update-ref", "-m", "usagefoundry: add run trailers", branchRef, newTip, tip.stdout]);
   if (!moved.ok) {
     return { ok: false, reason: `${branch} moved while it was being stamped, so nothing was changed` };

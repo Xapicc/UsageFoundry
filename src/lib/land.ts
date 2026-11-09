@@ -4486,6 +4486,26 @@ function notRun(reason: string): VerifyOutcome {
 }
 
 /**
+ * The refusal for a check whose slot has stopped standing, or null while it
+ * stands: `slotState` proved it once, ahead of git reads and a command that
+ * runs for up to `VERIFY_TIMEOUT_MS`, and whatever can write the store can put
+ * a link there in any of them. Through one, the command is started in, and
+ * every read after it answers for, the checkout the link points at.
+ *
+ * Asked with nothing awaited between it and the child it guards. Each call
+ * site names its own consequence, because what an operator has to know is
+ * whether the command ran at all.
+ */
+function slotLinkedRefusal(slot: string, asker: VerifyAsker, consequence: string): VerifyOutcome | null {
+  if (isSlotDirectory(slot)) return null;
+  return notRun(
+    `${slot} is no longer a directory standing at that path inside a workspace mount (a symbolic link ` +
+      `there or above it is not), so ${consequence}.` +
+      verifyRefusalEnd(asker, (exit) => `Nothing was ${EXIT_WORDS[exit].done}.`),
+  );
+}
+
+/**
  * `verifyInSlot` from the hold onward: the command run in a slot the caller has
  * already taken with `holdSlot` or `borrowSlot`, and the branch proved not to
  * have moved under it.
@@ -4509,8 +4529,15 @@ async function verifyHeldSlot(
         verifyRefusalEnd(asker, (exit) => `Nothing was ${EXIT_WORDS[exit].done}.`),
     );
   }
+  const linkedBefore = slotLinkedRefusal(slot, asker, `the verify command was not run against ${branch} there`);
+  if (linkedBefore) return linkedBefore;
   const verdict = await runVerify(slot, command, { signal });
   if (!verdict.passed) return verdict;
+  // The command ran for as long as it ran, so this is asked again before each
+  // read of the slot that follows it, not once for them all.
+  const afterRun = `what the verify command checked cannot be read back as what ${branch} points at`;
+  const linkedAfter = slotLinkedRefusal(slot, asker, afterRun);
+  if (linkedAfter) return linkedAfter;
   const tip = await git(slot, ["rev-parse", "--verify", "-q", branch], NO_CLOCK);
   if (!tip.ok || tip.stdout !== checked.stdout) {
     return notRun(
@@ -4525,6 +4552,8 @@ async function verifyHeldSlot(
         ),
     );
   }
+  const linkedAfterTip = slotLinkedRefusal(slot, asker, afterRun);
+  if (linkedAfterTip) return linkedAfterTip;
   const written = await writtenDuringCheck(slot, branch, asker);
   return written ?? { ...verdict, commit: checked.stdout };
 }
@@ -4916,12 +4945,19 @@ async function runOnSwitchedBranch(
 async function switchBack(slot: string, branch: string, holds: string): Promise<void> {
   const left = (why: string) =>
     console.warn(`A verify command left ${slot} on ${branch} rather than ${holds}: ${why}.`);
+  // Asked before each of the three, because this runs after the whole command
+  // and a link planted at the slot since would have the `checkout` below switch
+  // the far checkout's branch rather than this one's.
+  const linked = "the checkout is no longer a directory standing at its own path inside a workspace mount";
+  if (!isSlotDirectory(slot)) return left(linked);
   const head = await headBranchOf(slot, NO_CLOCK);
   if (head.branch !== branch) return left("its HEAD was moved while the command ran");
+  if (!isSlotDirectory(slot)) return left(linked);
   const status = await git(slot, ["status", "--porcelain", "-z"], { ...NO_CLOCK, trim: false });
   if (!status.ok || status.stdout !== "") {
     return left("the command left uncommitted paths in it, or git could not read them");
   }
+  if (!isSlotDirectory(slot)) return left(linked);
   const back = await git(slot, ["checkout", "-q", "--no-overwrite-ignore", holds, "--"], NO_CLOCK);
   if (!back.ok) left(`git would not switch it back: ${checkoutRefusalLine(back.stderr)}`);
 }

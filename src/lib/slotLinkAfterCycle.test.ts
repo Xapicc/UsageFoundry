@@ -329,3 +329,454 @@ describe("a link at a run's slot when its cycle's sandbox is prepared", () => {
     }
   });
 });
+
+/**
+ * A link planted at a slot **between a step's check and the step**, not before
+ * the first of them.
+ *
+ * Each step in a run's slot asked `isSlotDirectory` and then awaited git — a
+ * chain of children, or one that is the operator's verify command for up to
+ * fifteen minutes — before using the slot, so a link planted in that stretch
+ * was followed by the use the check had been asked for. The link is planted
+ * here from inside the spawn of the first git child after the check, once that
+ * child has started in the real slot: the latest the check could have been
+ * asked and the earliest a planter can be sure of the moment.
+ */
+describe("a link planted at a run's slot after a step has checked it", () => {
+  const review = require("./review") as typeof import("./review");
+  const land = require("./land") as typeof import("./land");
+
+  /**
+   * Run `body`, and plant a link by `plant` just after the spawn of the first
+   * git child `matches` accepts has returned: that child has already changed
+   * into the directory it was started in, so it ran where the check looked and
+   * every call after it runs where the link points.
+   */
+  async function plantingAfterGitSpawn(
+    matches: (cwd: string, args: string[]) => boolean,
+    plant: () => void,
+    body: () => Promise<unknown>,
+  ): Promise<string | null> {
+    const real = { spawn: childProcess.spawn, spawnSync: childProcess.spawnSync } as Record<
+      "spawn" | "spawnSync",
+      (...args: unknown[]) => unknown
+    >;
+    let planted: string | null = null;
+    for (const name of ["spawn", "spawnSync"] as const) {
+      childProcess[name] = (command: unknown, ...rest: unknown[]) => {
+        const child = real[name](command, ...rest);
+        const args = (rest[0] as string[] | undefined) ?? [];
+        const cwd = (rest[1] as { cwd?: string } | undefined)?.cwd ?? "";
+        if (planted === null && command === config.GIT_BIN && matches(cwd, args)) {
+          planted = `${cwd}: git ${args.filter((arg) => !arg.includes("=")).join(" ")}`;
+          plant();
+        }
+        return child;
+      };
+    }
+    try {
+      await body();
+    } finally {
+      Object.assign(childProcess, real);
+    }
+    return planted;
+  }
+
+  /**
+   * A run that makes one commit in its own checkout. `onCycle` runs in the
+   * cycle's spawn after the commit, so a planter can be armed by the cycle and
+   * not by anything the run did before it.
+   */
+  function startRun(folder: string, onCycle: () => void = () => {}): { id: string; slot: string } {
+    saveSettings({ maxConcurrentRuns: 4 });
+    during = (cwd) => {
+      fs.writeFileSync(path.join(cwd, "note.md"), "the run's work\n");
+      sh(cwd, "add", "-A");
+      sh(cwd, "commit", "-q", "-m", "write note.md");
+      onCycle();
+    };
+    const id = orchestrator.createRun({
+      folder,
+      mountId: null,
+      prompt: "write a note",
+      budget: { maxIterations: 1 },
+      origin: "form",
+      isolate: true,
+    }).id;
+    const slot = orchestrator.getRun(id)!.worktree_path!;
+    assert.ok(slot.startsWith(path.join(tmp, "workspace", ".uf-worktrees")), slot);
+    return { id, slot };
+  }
+
+  const stampCases = [
+    { name: "the branch is read", slug: "stamp-head", match: (args: string[]) => args.includes("--abbrev-ref") },
+    { name: "the commits are re-made", slug: "stamp-tree", match: (args: string[]) => args.includes("commit-tree") },
+  ];
+  for (const { name, slug, match } of stampCases) {
+    it(`is not followed by the trailer stamp when it lands after ${name}`, async () => {
+      makeRepo(path.join(tmp, "workspace", slug));
+      const far = path.join(tmp, `elsewhere-${slug}`);
+      let cycleRan = false;
+      const { id, slot } = startRun(slug, () => {
+        cycleRan = true;
+      });
+      let farTip = "";
+      let through: string[] = [];
+
+      const planted = await plantingAfterGitSpawn(
+        (cwd, args) => cycleRan && cwd === slot && match(args),
+        () => {
+          farTip = linkSlotToAnotherCheckout(slot, far);
+        },
+        async () => {
+          through = await gitSpawnedThrough(slot, far, async () => {
+            await settled(id);
+            await handoffDecided(id);
+          });
+        },
+      );
+      const branch = orchestrator.getRun(id)!.worktree_branch!;
+
+      assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+      assert.ok(fs.lstatSync(slot).isSymbolicLink(), "the fixture's link is gone");
+      assert.deepEqual(
+        through.filter((call) => call.includes(" update-ref ")),
+        [],
+        "the stamp moved a branch in the repository the link points at",
+      );
+      assert.equal(sh(far, "rev-parse", branch), farTip, "the far repository's branch moved");
+      assert.doesNotMatch(sh(far, "log", "--format=%B", branch), /UF-Run/);
+      assert.deepEqual(through, [], "git was run through the link after it was planted");
+      const lead = `Run trailers were not added to ${branch}: the checkout at ${slot} is no longer a directory`;
+      assert.ok(
+        logLines(id).some((line) => line.startsWith(lead)),
+        `no log line starting "${lead}" in:\n${logLines(id).join("\n")}`,
+      );
+    });
+  }
+
+  it("writes no handoff card off the far checkout when the link lands after the log is read", async () => {
+    makeRepo(path.join(tmp, "workspace", "handoff-slot"));
+    const far = path.join(tmp, "elsewhere-handoff-slot");
+    const { id, slot } = startRun("handoff-slot");
+    await settled(id);
+    await handoffDecided(id);
+    assert.equal(handoffCards(id), 1, "the run's own card was not written");
+    const run = orchestrator.getRun(id)!;
+    let through: string[] = [];
+
+    const planted = await plantingAfterGitSpawn(
+      (cwd, args) => cwd === slot && args.includes("log"),
+      () => {
+        linkSlotToAnotherCheckout(slot, far);
+      },
+      async () => {
+        through = await gitSpawnedThrough(slot, far, () => orchestrator.emitHandoff(id, run, slot));
+      },
+    );
+
+    assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+    assert.deepEqual(through, [], "git was run through the link after it was planted");
+    assert.equal(handoffCards(id), 1, "a handoff card was written off the far checkout");
+    const lead = `No handoff card was written: the checkout at ${slot}`;
+    assert.ok(
+      logLines(id).some((line) => line.startsWith(lead)),
+      `no log line starting "${lead}" in:\n${logLines(id).join("\n")}`,
+    );
+  });
+
+  const handoffFolderCases = [
+    { name: "its status", slug: "handoff-folder", match: (args: string[]) => args.includes("status") },
+    { name: "its branch", slug: "handoff-branch", match: (args: string[]) => args.includes("--abbrev-ref") },
+  ];
+  for (const { name, slug, match } of handoffFolderCases) {
+    it(`offers no merge from a repository that became a link after the handoff read ${name}`, async () => {
+      const repo = makeRepo(path.join(tmp, "workspace", slug));
+      const far = path.join(tmp, `elsewhere-${slug}`);
+      const { id, slot } = startRun(slug);
+      await settled(id);
+      await handoffDecided(id);
+      const run = orchestrator.getRun(id)!;
+      let through: string[] = [];
+
+      const planted = await plantingAfterGitSpawn(
+        (cwd, args) => cwd === repo && match(args),
+        () => {
+          makeRepo(far);
+          sh(far, "checkout", "-q", "-b", run.worktree_branch!);
+          fs.renameSync(repo, `${repo}-aside`);
+          fs.symlinkSync(far, repo);
+        },
+        async () => {
+          through = await gitSpawnedThrough(repo, far, () => orchestrator.emitHandoff(id, run, slot));
+        },
+      );
+
+      assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+      assert.deepEqual(through, [], "git was run through the link after it was planted");
+      const cards = dbMod
+        .db()
+        .prepare("SELECT payload FROM run_events WHERE run_id = ? AND kind = 'handoff' ORDER BY id")
+        .all(id) as Array<{ payload: string }>;
+      const last = JSON.parse(cards[cards.length - 1].payload) as {
+        merge: string | null;
+        mergeBlocked: string | null;
+      };
+      assert.equal(last.merge, null, "a merge command was offered off a repository that was not read");
+      assert.match(String(last.mergeBlocked), /no merge command is offered/);
+    });
+  }
+
+  /** A finished isolated run recorded at `slot`, a checkout of `branch` made in `repo`. */
+  function recordedRun(tag: string, repo: string, branch: string, slot: string) {
+    const id = `slot-step-${tag}`;
+    dbMod
+      .db()
+      .prepare(
+        `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations,
+                           created_at, finished_at, isolation, repo_root, worktree_path,
+                           worktree_branch, worktree_base, worktree_base_branch)
+         VALUES (?, ?, 'work', 'completed', '{"maxIterations":1}', 1, 1, ?, ?,
+                 'worktree', ?, ?, ?, ?, 'main')`,
+      )
+      .run(id, repo, Date.now(), Date.now(), repo, slot, branch, sh(repo, "rev-parse", "main"));
+    return orchestrator.getRun(id)!;
+  }
+
+  it("is not where an assist is started once the link lands after the slot's branch is read", async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "assist-slot"));
+    const slot = path.join(orchestrator.worktreeStore(repo)!, `${orchestrator.repoSlug(repo)}-1`);
+    const branch = "uf/assist-slot";
+    sh(repo, "worktree", "add", "-q", "-b", branch, slot);
+    const run = recordedRun("assist-slot", repo, branch, slot);
+    assert.equal(await review.assistCwd(run, slot), slot, "the slot was refused before any link");
+    const far = path.join(tmp, "elsewhere-assist-slot");
+
+    const planted = await plantingAfterGitSpawn(
+      (cwd, args) => cwd === slot && args.includes("--abbrev-ref"),
+      () => {
+        linkSlotToAnotherCheckout(slot, far);
+      },
+      async () => {
+        assert.equal(
+          await review.assistCwd(run, slot),
+          repo,
+          "the assist was started through the link rather than in the repository",
+        );
+      },
+    );
+
+    assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+    assert.ok(fs.lstatSync(slot).isSymbolicLink(), "the fixture's link is gone");
+  });
+
+  it("is not where an assist is started once a run's own folder becomes a link after its branch is read", async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "assist-folder"));
+    const id = "slot-step-assist-folder";
+    dbMod
+      .db()
+      .prepare(
+        `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations,
+                           created_at, finished_at, isolation, repo_root)
+         VALUES (?, ?, 'work', 'completed', '{"maxIterations":1}', 1, 1, ?, ?, 'none', ?)`,
+      )
+      .run(id, repo, Date.now(), Date.now(), repo);
+    const run = orchestrator.getRun(id)!;
+    assert.equal(await review.assistCwd(run, repo), repo, "the folder was refused before any link");
+    const far = makeRepo(path.join(tmp, "elsewhere-assist-folder"));
+
+    const planted = await plantingAfterGitSpawn(
+      (cwd, args) => cwd === repo && args.includes("--abbrev-ref"),
+      () => {
+        fs.renameSync(repo, `${repo}-aside`);
+        fs.symlinkSync(far, repo);
+      },
+      async () => {
+        assert.equal(await review.assistCwd(run, repo), null, "the assist was started through the link");
+      },
+    );
+
+    assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+  });
+
+  /**
+   * The verify command, which records where it ran in a file outside every
+   * checkout: a file in the slot would be uncommitted work to every check that
+   * reads the slot after it.
+   */
+  const verifyScript = path.join(tmp, "verify-where.js");
+  fs.writeFileSync(
+    verifyScript,
+    `const fs = require("node:fs");\nfs.writeFileSync(process.argv[2], fs.realpathSync("."));\n`,
+  );
+
+  /** A run's finished branch checked out in its own slot, with a commit on it. */
+  function verifiableRun(tag: string) {
+    const repo = makeRepo(path.join(tmp, "workspace", tag));
+    const slot = path.join(orchestrator.worktreeStore(repo)!, `${orchestrator.repoSlug(repo)}-1`);
+    const branch = `uf/${tag}`;
+    sh(repo, "worktree", "add", "-q", "-b", branch, slot);
+    fs.writeFileSync(path.join(slot, "work.txt"), "work\n");
+    sh(slot, "add", "-A");
+    sh(slot, "commit", "-q", "-m", "work");
+    const marker = path.join(tmp, `${tag}-ran`);
+    return {
+      repo,
+      slot,
+      branch,
+      marker,
+      command: `${process.execPath} ${verifyScript} ${marker}`,
+      run: recordedRun(tag, repo, branch, slot),
+    };
+  }
+
+  it("is not where the verify command runs once the link lands after the commit is read", async () => {
+    const { slot, marker, command, run } = verifiableRun("verify-before");
+    const far = path.join(tmp, "elsewhere-verify-before");
+
+    let through: string[] = [];
+
+    const planted = await plantingAfterGitSpawn(
+      (cwd, args) => cwd === slot && args.includes("--verify") && args.at(-1) === "HEAD",
+      () => {
+        linkSlotToAnotherCheckout(slot, far);
+      },
+      async () => {
+        through = await gitSpawnedThrough(slot, far, async () => {
+          const outcome = await land.verifyBranchForReview(run, command);
+          assert.equal(outcome.passed, false, "a check that ran in another checkout passed");
+        });
+      },
+    );
+
+    assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+    assert.deepEqual(through, [], "git was run through the link after it was planted");
+    assert.equal(
+      fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "never ran",
+      "never ran",
+      "the verify command ran through the link",
+    );
+  });
+
+  it("does not pass a check whose slot became a link while its command ran", async () => {
+    const { slot, branch, marker, command, run } = verifiableRun("verify-after");
+    const far = path.join(tmp, "elsewhere-verify-after");
+
+    let through: string[] = [];
+
+    const planted = await plantingAfterGitSpawn(
+      (cwd, args) => fs.existsSync(marker) && cwd === slot && args.at(-1) === branch,
+      () => {
+        linkSlotToAnotherCheckout(slot, far);
+      },
+      async () => {
+        through = await gitSpawnedThrough(slot, far, async () => {
+          const outcome = await land.verifyBranchForReview(run, command);
+          assert.equal(outcome.passed, false, "a branch read through a link passed its check");
+        });
+      },
+    );
+
+    assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+    assert.deepEqual(through, [], "git was run through the link after it was planted");
+  });
+
+  it("does not pass a check whose slot became a link as its command exited", async () => {
+    const { slot, marker, command, run } = verifiableRun("verify-exit");
+    const far = path.join(tmp, "elsewhere-verify-exit");
+    // Planted from the command's own exit, since no git child sits between the
+    // command and the first read after it: the check in front of that read is
+    // the one this proves, and the command ran in the real slot.
+    const real = childProcess.spawn as (...args: unknown[]) => { on(event: string, fn: () => void): unknown };
+    let planted = false;
+    childProcess.spawn = (spawnCommand: unknown, ...rest: unknown[]) => {
+      const child = real(spawnCommand, ...rest);
+      if (spawnCommand === process.execPath && (rest[0] as string[])[0] === verifyScript) {
+        child.on("exit", () => {
+          if (planted) return;
+          planted = true;
+          linkSlotToAnotherCheckout(slot, far);
+        });
+      }
+      return child;
+    };
+    let through: string[] = [];
+    try {
+      through = await gitSpawnedThrough(slot, far, async () => {
+        const outcome = await land.verifyBranchForReview(run, command);
+        assert.equal(outcome.passed, false, "a branch read through a link passed its check");
+      });
+    } finally {
+      childProcess.spawn = real;
+    }
+
+    assert.equal(planted, true, "the link was never planted, so this proves nothing");
+    assert.deepEqual(through, [], "git was run through the link after it was planted");
+    assert.equal(fs.readFileSync(marker, "utf8"), slot, "the command did not run in the real slot");
+  });
+
+  const switchBackCases = [
+    { name: "the command's leftovers are read", slug: "switch-merge", plantAt: "merge-head", expectRan: false },
+    { name: "its branch is read", slug: "switch-head", plantAt: "head", expectRan: true },
+    { name: "its status is read", slug: "switch-status", plantAt: "status", expectRan: true },
+  ] as const;
+  for (const { name, slug, plantAt, expectRan } of switchBackCases) {
+    it(`is not switched back through a link that lands after ${name}`, async () => {
+      const { repo, slot, branch, marker, command, run } = verifiableRun(slug);
+      // A later run's checkout: the slot is on its branch until the check
+      // switches it to this run's, and the switch back puts it there again.
+      const holds = `uf/later-${slug}`;
+      sh(slot, "switch", "-q", "-c", holds, "main");
+      assert.ok(sh(repo, "rev-parse", "--verify", `refs/heads/${branch}`), "the run's branch is gone");
+      const far = path.join(tmp, `elsewhere-${slug}`);
+      let seenHead = false;
+      let through: string[] = [];
+
+      const planted = await plantingAfterGitSpawn(
+        (cwd, args) => {
+          // Only the slot's children after the command has run: what follows
+          // the command's own check is read-backs, then the switch back's, and
+          // its first read is the branch's.
+          if (cwd !== slot || !fs.existsSync(marker)) return false;
+          if (plantAt === "merge-head") return args.includes("MERGE_HEAD");
+          if (args.includes("--abbrev-ref")) {
+            seenHead = true;
+            return plantAt === "head";
+          }
+          return plantAt === "status" && seenHead && args.includes("status");
+        },
+        () => {
+          linkSlotToAnotherCheckout(slot, far);
+          sh(far, "branch", holds);
+          // Clean, so that nothing but the link's being followed can stop the
+          // switch back reading it as the command's leftovers.
+          fs.rmSync(path.join(far, ".bashrc"));
+        },
+        async () => {
+          through = await gitSpawnedThrough(slot, far, async () => {
+            const outcome = await land.verifyBranchForReview(run, command);
+            if (expectRan) {
+              assert.equal(outcome.passed, true, `the check did not pass: ${JSON.stringify(outcome)}`);
+            }
+          });
+        },
+      );
+
+      assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+      assert.equal(
+        sh(far, "rev-parse", "--abbrev-ref", "HEAD"),
+        branch,
+        "the switch back moved the far checkout's branch",
+      );
+      // The switch back's own first read, which the entry check keeps from the
+      // link in every case; the rest of what runs through it after a plant at
+      // `merge-head` is the read-backs it interrupts, which are not this check's.
+      assert.deepEqual(
+        through.filter((call) => call.includes("--abbrev-ref")),
+        [],
+        "the switch back read the slot's branch through the link",
+      );
+      if (expectRan) assert.deepEqual(through, [], "git was run through the link after it was planted");
+    });
+  }
+});

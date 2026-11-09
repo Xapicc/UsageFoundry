@@ -864,11 +864,18 @@ async function reviewCwd(run: RunRow): Promise<string | null> {
  * that proof is the only check its `own` gets. A path that fails it is gone.
  */
 export async function assistCwd(run: RunRow, own: string): Promise<string | null> {
-  const slotStands = run.worktree_path === null || isSlotDirectory(run.worktree_path);
-  const ownProved = slotStands ? repoPathFor(own) : null;
+  const standing = () => run.worktree_path === null || isSlotDirectory(run.worktree_path);
+  const ownProved = standing() ? repoPathFor(own) : null;
   if (ownProved !== null) {
     const { branch } = await headBranchOf(ownProved);
-    if (!run.worktree_branch || branch === run.worktree_branch) return ownProved;
+    // Proved again after git has answered, and returned with nothing awaited
+    // between: `headBranchOf` is a child, and through a link planted while it
+    // ran it answers for the checkout the link points at, which matches the
+    // run's branch whenever that is another checkout of it. Both callers start
+    // the assist from what this returns with no `await` of their own.
+    if ((!run.worktree_branch || branch === run.worktree_branch) && standing() && repoPathFor(own) === ownProved) {
+      return ownProved;
+    }
   }
   return (run.repo_root ? repoPathFor(run.repo_root) : null) ?? repoPathFor(run.folder);
 }

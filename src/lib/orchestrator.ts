@@ -4315,10 +4315,19 @@ async function handoffSeededRefusal(
   run: RunRow,
   branch: string,
   folder: string,
+  // `repoPathFor`'s proof of `folder`, asked again before each read below: the
+  // caller proved it ahead of its own status read, and every await since — that
+  // read, the import, the branch read — is a stretch in which a link planted at
+  // the operator's checkout is followed by the next child.
+  folderStands: () => boolean,
 ): Promise<string | null> {
   const { seedGlobsOf, seededOnBranch, seededRefusal } = await import("./land");
   const globs = seedGlobsOf(run);
   if (globs.length === 0) return null;
+  const moved =
+    "Your checkout is no longer where this run recorded it, so which files it carries copied in from " +
+    "your checkout was not read, and no merge command is offered. Check it by hand.";
+  if (!folderStands()) return moved;
   const target = (await headBranchOf(folder)).branch ?? run.worktree_base_branch;
   if (!target) {
     return (
@@ -4327,6 +4336,7 @@ async function handoffSeededRefusal(
       `no merge command is offered. Its Land card reads it again once you check one out.`
     );
   }
+  if (!folderStands()) return moved;
   return seededRefusal(
     await seededOnBranch(folder, `refs/heads/${branch}`, target, run.worktree_base, globs, "land"),
     { branch, target, exit: "land" },
@@ -4382,6 +4392,13 @@ async function stampCycleCommits(id: string, run: RunRow, workDir: string, model
       log(id, `Run trailers were not added to ${branch}: its checkout is on ${head.branch ?? "no branch"}.`);
       return;
     }
+    // Again, now that git has answered: that read is a child of its own, and a
+    // link planted while it ran is answered for by the checkout it points at,
+    // which is the compare just above passing for another repository's branch.
+    if (!isSlotDirectory(workDir)) {
+      log(id, `Run trailers were not added to ${branch}: ${slotGoneReason(workDir)}.`);
+      return;
+    }
     // Tips an earlier run on this branch landed: `squashBase` needs each to
     // stay an ancestor of the branch, so nothing at or below one is rewritten.
     const landed = db()
@@ -4393,6 +4410,7 @@ async function stampCycleCommits(id: string, run: RunRow, workDir: string, model
       target,
       landedTips: landed.map((row) => row.tip),
       trailers: runTrailers(run, { withModel: true, model }),
+      refuseWrite: () => (isSlotDirectory(workDir) ? null : slotGoneReason(workDir)),
     });
     if (!outcome.ok) log(id, `Run trailers were not added to ${branch}: ${outcome.reason}.`);
   } catch (err) {
@@ -4421,6 +4439,14 @@ export async function emitHandoff(id: string, run: RunRow, workDir: string): Pro
   const branch = run.worktree_branch ?? "";
   const base = run.worktree_base ?? "";
   const commits = (await git(workDir, ["log", "--oneline", `${base}..HEAD`])).stdout;
+  // Again, with nothing awaited between it and the status: the first check had
+  // only the log under it, and a link planted while that child ran would have
+  // the status below describe the far checkout beside a commit list that was
+  // this run's.
+  if (run.isolation === "worktree" && !isSlotDirectory(workDir)) {
+    log(id, `No handoff card was written: ${slotGoneReason(workDir)}.`);
+    return;
+  }
   // `trim: false` because the porcelain status carries meaning in its first two
   // columns and trimming the stream eats the leading space off an unstaged
   // record. Only this list's *length* reaches the page today, so nothing is
@@ -4443,7 +4469,9 @@ export async function emitHandoff(id: string, run: RunRow, workDir: string): Pro
   // once and never read again: told only to commit their changes, the operator
   // would then merge the file in.
   const mergeBlocked =
-    (folder === null ? null : await handoffSeededRefusal(run, branch, folder)) ??
+    (folder === null
+      ? null
+      : await handoffSeededRefusal(run, branch, folder, () => repoPathFor(folder) === folder)) ??
     (mainDirty
       ? mainStatus?.ok
         ? "Your checkout has uncommitted changes — commit or stash them before merging."

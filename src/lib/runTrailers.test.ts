@@ -165,7 +165,9 @@ describe("stampBranchCommits stamps the run's commits and nothing else", () => {
   };
 
   const stamp = (repo: string, landedTips: string[] = []) =>
-    stampBranchCommits({ cwd: repo, branch: "uf/work", target: "main", landedTips, trailers: TRAILERS });
+    stampBranchCommits({
+      cwd: repo, branch: "uf/work", target: "main", landedTips, trailers: TRAILERS, refuseWrite: () => null,
+    });
 
   before(() => {
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-trailers-")));
@@ -278,7 +280,7 @@ describe("stampBranchCommits stamps the run's commits and nothing else", () => {
     const tip = sh(repo, "rev-parse", "uf/work");
 
     const outcome = await stampBranchCommits({
-      cwd: repo, branch: "uf/work", target: "gone", landedTips: [], trailers: TRAILERS,
+      cwd: repo, branch: "uf/work", target: "gone", landedTips: [], trailers: TRAILERS, refuseWrite: () => null,
     });
 
     assert.equal(outcome.ok, false);
