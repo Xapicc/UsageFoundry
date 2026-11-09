@@ -427,12 +427,29 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
     assert.equal(managed.sandbox?.autoAllowBashIfSandboxed, false);
     assert.deepEqual(managed.sandbox?.filesystem.allowWrite, ["/w/cfg"]);
     assert.equal("sandbox" in overlayOf(assistSettingsArgs(null, {}, "plan")), false);
-    // The resolver runs the build commands it was granted, and is not `plan`.
+    // The resolver is not `plan`. What its sandbox approves is the next case's.
     for (const overlay of [null, sandbox]) {
-      const resolver = overlayOf(assistSettingsArgs(overlay, {}, "acceptEdits"));
-      assert.equal("useAutoModeDuringPlan" in resolver, false);
-      assert.equal(resolver.sandbox?.autoAllowBashIfSandboxed, undefined);
+      assert.equal("useAutoModeDuringPlan" in overlayOf(assistSettingsArgs(overlay, {}, "acceptEdits")), false);
     }
+  });
+
+  it("never lets the resolver's sandbox approve a Bash command its grants do not name", () => {
+    // Measured on 2.1.319 through `startAssist` under the managed sandbox: the
+    // resolver's `cat` and `head` of files outside its checkout printed them,
+    // and an ungranted `node check.js` ran. With this each was refused, the
+    // reads as a stock install refuses them, while the granted `go build ./...`,
+    // `go vet ./...` and `npm run check`, and `ls` and `git status` in the
+    // checkout, still ran.
+    const sandbox = { sandbox: { filesystem: { allowWrite: ["/w/repo"] } } };
+    const resolver = overlayOf(assistSettingsArgs(sandbox, {}, "acceptEdits"));
+    assert.equal(resolver.sandbox?.autoAllowBashIfSandboxed, false);
+    assert.deepEqual(resolver.sandbox?.filesystem.allowWrite, ["/w/repo"], "beside the write set, not in place of it");
+    // Still no read block: on a stock install it refused a granted
+    // `go build -o /dev/null .`.
+    assert.equal("permissions" in resolver, false);
+    // Stock there is no sandbox to approve anything, and its path checks
+    // already refused the `cat`, so the argv keeps no sandbox key.
+    assert.equal("sandbox" in overlayOf(assistSettingsArgs(null, {}, "acceptEdits")), false);
   });
 });
 
