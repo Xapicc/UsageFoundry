@@ -33,7 +33,7 @@ Nineteen are renderings rather than functions — every `*.test.tsx` in the tree
 | `repoSpendAdmission.test.ts` |  |
 | `runOrigin.test.ts` |  |
 | `runWriteOrder.test.ts` | [write-order] |
-| `windows.test.ts` | [harnesses], [pricing] |
+| `windows.test.ts` | [harnesses], [pricing], [transcripts] |
 
 ## [Checkout slots: the walk, the store and the git that readies one](testing/checkout-slots.md)
 
@@ -308,6 +308,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 |---|---|
 | `landAfterVerify.test.ts` | [contention] |
 | `landMovedBranch.test.ts` |  |
+| `landResolverRechecks.test.ts` |  |
 | `landUnwind.test.ts` | [contention] |
 | `landView.test.ts` | [cards] |
 | `repoLock.test.ts` |  |

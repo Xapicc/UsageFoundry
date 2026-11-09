@@ -86,7 +86,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 
 - The UI says "work cycle", the code says "iteration".
 - Every budget rule can be switched off, but the loop must always have a monotone terminus.
-- `cancelled` is checked twice per cycle, and both matter.
+- `cancelled` is checked three times per cycle, and all three matter.
 - The first cycle is told how the run ends, and it is told in generated text.
 - There is a fourth ending, the agent asks for it, and it is the only rung of the ladder that is about the task rather than the machine.
 - The sentinel is taught on every prompt but the operator's own, and it is not gated on `endsOnDone`.

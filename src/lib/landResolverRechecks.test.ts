@@ -1,0 +1,463 @@
+import assert from "node:assert/strict";
+import { execFileSync, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { after, beforeEach, describe, it } from "node:test";
+
+/**
+ * A link planted at a path Land, Deliver or a conflict resolution proved
+ * before an `await` is not written through.
+ *
+ * `landRun` and `deliverRun` prove the operator's checkout in `landState`, then
+ * await the verify command — up to fifteen minutes — and a run of git reads
+ * before the merge or the push with the GitHub credential. `startResolution`
+ * proves the repository root and the slot, then awaits the merge and the
+ * conflict reads before spawning the resolver with `acceptEdits`, and its
+ * `after` commits minutes later. Whatever can write the mount root or the store
+ * can put a link at any of those paths meanwhile, and before the rechecks each
+ * write went to the link's target: a clone with the target out and a clean tree
+ * passed `landRecheck`, received the merge, and the run was recorded as landed.
+ *
+ * Each case plants the link the way the window allows — from the verify
+ * command, or from a wrapped spawn of the last git child before the write — to
+ * a copy taken at that moment, so that everything read through it still
+ * answers as the real one would, which is what made the write go ahead. Real
+ * git, a real database, the stand-in transport `deliverRun.test.ts` serves a
+ * GitHub URL with, and the resolver answered in-process. Its own file because
+ * `config.ts` reads the environment at load.
+ */
+
+for (const key of Object.keys(process.env)) {
+  if (/^(GIT_|GH_|GITHUB_)/.test(key)) delete process.env[key];
+}
+
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-land-resolver-rechecks-")));
+const ws = path.join(root, "ws");
+const remotes = path.join(root, "remotes");
+fs.mkdirSync(ws, { recursive: true });
+fs.mkdirSync(remotes);
+fs.mkdirSync(path.join(root, "claude", "projects"), { recursive: true });
+
+const githubRemote = (name: string) => `https://github.com/acme/${name}.git`;
+const PULLS_ENDPOINT = /^https:\/\/api\.github\.com\/repos\/acme\/([^/]+)\/pulls$/;
+
+/** `deliverRun.test.ts`' stand-in: a `git-remote-https` that serves `<remotes>/<name>.git`. */
+function standInTransport(): string {
+  const real = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+  const dir = path.join(root, "git-exec");
+  fs.mkdirSync(dir);
+  for (const entry of fs.readdirSync(real)) {
+    if (entry !== "git-remote-https") fs.symlinkSync(path.join(real, entry), path.join(dir, entry));
+  }
+  fs.writeFileSync(
+    path.join(dir, "git-remote-https"),
+    [
+      "#!/bin/sh",
+      'repo=$(basename "$2" .git)',
+      "while read -r line; do",
+      '  case "$line" in',
+      "    capabilities) printf 'connect\\n\\n' ;;",
+      `    "connect "*) printf '\\n'; exec \${line#connect } "${remotes}/$repo.git" ;;`,
+      "    *) exit 1 ;;",
+      "  esac",
+      "done",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  return dir;
+}
+
+process.env.GIT_EXEC_PATH = standInTransport();
+process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+process.env.GIT_CONFIG_NOSYSTEM = "1";
+Object.assign(process.env, {
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.com",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.com",
+});
+process.env.DATA_DIR = path.join(root, "data");
+process.env.CLAUDE_HOME = path.join(root, "claude");
+process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude");
+process.env.WORKSPACE_ROOT = ws;
+process.env.WORKSPACE_ROOTS = "";
+process.env.UF_GITHUB_TOKEN = "test-token-not-a-real-credential";
+process.env.UF_GITHUB_TOKENS = "";
+// Answered in-process below; a path that cannot run should anything get past.
+process.env.CLAUDE_BIN = path.join(root, "no-such-claude");
+
+// `require`, not `import`: imports are hoisted above the environment above.
+const config = require("./config") as typeof import("./config");
+assert.equal(
+  config.DATA_DIR,
+  process.env.DATA_DIR,
+  "config was already loaded by another test file in this process — refusing to run against the real database",
+);
+const land = require("./land") as typeof import("./land");
+const orchestrator = require("./orchestrator") as typeof import("./orchestrator");
+const dbMod = require("./db") as typeof import("./db");
+const settings = require("./settings") as typeof import("./settings");
+
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+/** Where a link goes, what it points at, and where the real directory was moved to. */
+interface Plant {
+  link: string;
+  target: string;
+  aside: string;
+}
+
+/**
+ * Put `p.link` aside and a link to a copy of it in its place. The copy is taken
+ * now, so git through the link reads the state the real one is in — for a slot,
+ * through the same registration in the repository's `.git`.
+ */
+function plant(p: Plant): void {
+  fs.cpSync(p.link, p.target, { recursive: true, verbatimSymlinks: true });
+  fs.renameSync(p.link, p.aside);
+  fs.symlinkSync(p.target, p.link);
+}
+
+const isPlanted = (p: Plant) => fs.lstatSync(p.link, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+
+/** What the current case plants, and when. */
+let watch: (Plant & { atExitOf?: (args: string[], cwd: string) => boolean; inResolver?: boolean }) | null =
+  null;
+/** Every git child spawned in or naming the link or its target once the link was there. */
+let through: string[] = [];
+/** The cwd of every resolver spawned. */
+let resolvers: string[] = [];
+
+const childProcess = require("node:child_process") as Record<string, unknown>;
+const realSpawn = childProcess.spawn as (...args: unknown[]) => ChildProcess;
+
+/** A child that prints `lines` and exits with `code` on the next turn of the loop. */
+function fakeChild(lines: string[], code: number): ChildProcess {
+  const stdout = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    stdout,
+    stderr: new PassThrough(),
+    pid: undefined as number | undefined,
+    kill: () => true,
+  });
+  setImmediate(() => {
+    for (const line of lines) stdout.write(`${line}\n`);
+    stdout.end();
+    child.emit("exit", code, null);
+    child.emit("close", code, null);
+  });
+  return child as unknown as ChildProcess;
+}
+
+/** The resolver: takes the branch's side, and plants the link while it runs when asked to. */
+function resolverChild(cwd: string): ChildProcess {
+  if (!watch?.inResolver) return fakeChild([], 1);
+  fs.writeFileSync(path.join(cwd, "shared.txt"), "branch\n");
+  plant(watch);
+  return fakeChild(
+    [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "sess-resolve" }),
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        result: "Kept the branch's side.",
+        total_cost_usd: 0,
+        session_id: "sess-resolve",
+      }),
+    ],
+    0,
+  );
+}
+
+childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
+  const args = (rest[0] ?? []) as string[];
+  const cwd = String((rest[1] as { cwd?: string } | undefined)?.cwd ?? "");
+  if (command === config.CLAUDE_BIN || args.includes(config.CLAUDE_BIN)) {
+    resolvers.push(cwd);
+    return resolverChild(cwd);
+  }
+  const w = watch;
+  if (command === config.GIT_BIN && w && isPlanted(w)) {
+    const reaches = [w.link, w.target].some(
+      (p) => cwd === p || cwd.startsWith(`${p}${path.sep}`) || args.includes(p),
+    );
+    if (reaches) through.push(`${cwd}: git ${args.filter((arg) => !arg.includes("=")).join(" ")}`);
+  }
+  const child = realSpawn(command, ...rest);
+  if (command === config.GIT_BIN && w?.atExitOf && !isPlanted(w) && w.atExitOf(args, cwd)) {
+    // Registered before `git()` attaches its own, so the link is there by the
+    // time the call it belongs to returns.
+    child.once("exit", () => plant(w));
+  }
+  return child;
+};
+
+let opened: string[] = [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input: string | URL | Request) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const repo = PULLS_ENDPOINT.exec(url)?.[1];
+  if (!repo) throw new Error(`the test's fetch stub refuses ${url}`);
+  opened.push(repo);
+  return new Response(JSON.stringify({ number: 7, html_url: `https://github.com/acme/${repo}/pull/7` }), {
+    status: 201,
+    headers: { "content-type": "application/json" },
+  });
+}) as typeof fetch;
+
+after(() => {
+  childProcess.spawn = realSpawn;
+  globalThis.fetch = realFetch;
+  (globalThis as { __ufDb?: { close(): void } }).__ufDb?.close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  settings.saveSettings({ landVerifyCommand: "", maxConcurrentRuns: 0 });
+  watch = null;
+  through = [];
+  resolvers = [];
+  opened = [];
+});
+
+interface Scene {
+  runId: string;
+  repo: string;
+  slot: string;
+  branch: string;
+  remote: string;
+}
+
+/**
+ * A finished isolated run with one commit on its branch in the slot
+ * `allocateSlotPath` would give it, the operator's checkout on `main` and
+ * clean, and `origin` a GitHub URL the stand-in serves. With `conflicting`,
+ * `main` has since changed the same line, so the branch needs a resolution.
+ */
+function scene(name: string, opts: { conflicting?: boolean } = {}): Scene {
+  const repo = path.join(ws, name);
+  fs.mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(repo, "shared.txt"), "base\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  const base = git(repo, "rev-parse", "main");
+
+  const remote = path.join(remotes, `${name}.git`);
+  git(root, "init", "-q", "--bare", remote);
+  git(repo, "remote", "add", "origin", githubRemote(name));
+  git(repo, "push", "-q", "origin", "main:refs/heads/main");
+
+  const branch = `uf/${name}`;
+  const slot = path.join(orchestrator.worktreeStore(repo)!, `${orchestrator.repoSlug(repo)}-1`);
+  git(repo, "worktree", "add", "-q", "-b", branch, slot);
+  fs.writeFileSync(path.join(slot, "shared.txt"), "branch\n");
+  git(slot, "commit", "-qam", "the run's work");
+  if (opts.conflicting) {
+    fs.writeFileSync(path.join(repo, "shared.txt"), "main\n");
+    git(repo, "commit", "-qam", "main moved on");
+  }
+
+  const runId = `run-${name}`;
+  dbMod
+    .db()
+    .prepare(
+      `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations,
+                         created_at, finished_at, isolation, repo_root, work_dir,
+                         worktree_path, worktree_branch, worktree_base, worktree_base_branch)
+       VALUES (?, ?, 'do the thing', 'completed', '{}', 1, 1, ?, ?, 'worktree', ?, ?, ?, ?, ?, 'main')`,
+    )
+    .run(runId, repo, Date.now(), Date.now(), repo, slot, slot, branch, base);
+  return { runId, repo, slot, branch, remote };
+}
+
+/** A link at the operator's checkout, which is the repository root here, to a copy of it. */
+const atRepo = (s: Scene): Plant => ({
+  link: s.repo,
+  target: `${s.repo}-copy`,
+  aside: `${s.repo}-aside`,
+});
+
+/** A link at the run's slot, to a copy of it inside the mount and outside the store. */
+const atSlot = (s: Scene): Plant => ({
+  link: s.slot,
+  target: path.join(ws, `${path.basename(s.slot)}-copy`),
+  aside: path.join(ws, `${path.basename(s.slot)}-aside`),
+});
+
+/** A verify command that plants `p` and passes. */
+function plantingCommand(p: Plant): string {
+  const script = path.join(root, "plant.js");
+  fs.writeFileSync(
+    script,
+    [
+      'const fs = require("node:fs");',
+      "const [link, target, aside] = process.argv.slice(2);",
+      "fs.cpSync(link, target, { recursive: true, verbatimSymlinks: true });",
+      "fs.renameSync(link, aside);",
+      "fs.symlinkSync(target, link);",
+      "",
+    ].join("\n"),
+  );
+  return `${process.execPath} ${script} ${p.link} ${p.target} ${p.aside}`;
+}
+
+function landedAt(runId: string): number | null {
+  const row = dbMod.db().prepare("SELECT landed_at FROM runs WHERE id = ?").get(runId) as {
+    landed_at: number | null;
+  };
+  return row.landed_at;
+}
+
+function remoteHas(s: Scene): boolean {
+  return git(s.remote, "for-each-ref", "--format=%(refname)").split("\n").includes(`refs/heads/${s.branch}`);
+}
+
+/** The second `rev-parse -q --verify MERGE_HEAD` in the folder: `mergeIntoCheckout`'s `checkoutStateOf`, after `landState`'s. */
+function secondMergeHeadReadIn(folder: string): (args: string[], cwd: string) => boolean {
+  let seen = 0;
+  return (args, cwd) => cwd === folder && args.includes("MERGE_HEAD") && ++seen === 2;
+}
+
+describe("Land and Deliver re-prove the operator's checkout before writing in it", () => {
+  it("lands nothing through a link the verify command planted, and runs no git through it", async () => {
+    const s = scene("land-verify");
+    const p = atRepo(s);
+    const mainBefore = git(s.repo, "rev-parse", "main");
+    watch = p;
+    settings.saveSettings({ landVerifyCommand: plantingCommand(p) });
+
+    const landed = await land.landRun(s.runId, "merge");
+
+    assert.ok(isPlanted(p), "the verify command did not plant the link, so the window was not exercised");
+    assert.deepEqual(through, [], "git ran through the link after the check");
+    assert.equal(git(p.target, "rev-parse", "main"), mainBefore, "the copy's main moved");
+    assert.equal(git(p.aside, "rev-parse", "main"), mainBefore);
+    assert.equal(landed.ok, false);
+    assert.match(landed.ok ? "" : landed.reason, /is no longer the folder this run recorded .* so nothing was merged\./);
+    assert.equal(landedAt(s.runId), null);
+  });
+
+  it("refuses a link planted in the read just before the merge", async () => {
+    const s = scene("land-last-read");
+    const p = atRepo(s);
+    const mainBefore = git(s.repo, "rev-parse", "main");
+    watch = { ...p, atExitOf: secondMergeHeadReadIn(s.repo) };
+
+    const landed = await land.landRun(s.runId, "merge");
+
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    assert.deepEqual(through, [], "git ran through the link after the last read");
+    assert.equal(git(p.target, "rev-parse", "main"), mainBefore, "the copy's main moved");
+    assert.equal(git(p.aside, "rev-parse", "main"), mainBefore);
+    assert.equal(landed.ok, false);
+    assert.match(landed.ok ? "" : landed.reason, /so nothing was merged\./);
+    assert.equal(landedAt(s.runId), null);
+  });
+
+  it("pushes nothing through a link the verify command planted, and runs no git through it", async () => {
+    const s = scene("deliver-verify");
+    const p = atRepo(s);
+    watch = p;
+    settings.saveSettings({ landVerifyCommand: plantingCommand(p) });
+
+    const delivered = await land.deliverRun(s.runId);
+
+    assert.ok(isPlanted(p), "the verify command did not plant the link, so the window was not exercised");
+    assert.deepEqual(through, [], "git ran through the link after the check");
+    assert.equal(remoteHas(s), false, "the branch was pushed from the link's target");
+    assert.deepEqual(opened, []);
+    assert.equal(delivered.ok, false);
+    assert.match(
+      delivered.ok ? "" : delivered.reason,
+      /is no longer the folder this run recorded .* so nothing was pushed and no pull request was opened\./,
+    );
+  });
+
+  it("refuses a link planted in the read just before the push", async () => {
+    const s = scene("deliver-last-read");
+    const p = atRepo(s);
+    const tip = git(s.repo, "rev-parse", s.branch);
+    // `seededOnBranch`'s `log` from `pushAndOpen`: Deliver's is measured from
+    // the remote's target, and only this one of the two is handed the SHA.
+    watch = {
+      ...p,
+      atExitOf: (args, cwd) =>
+        cwd === s.repo && args.includes("log") && args.includes(tip) && args.includes("refs/remotes/origin/main"),
+    };
+
+    const delivered = await land.deliverRun(s.runId);
+
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    assert.deepEqual(through, [], "git ran through the link after the last read");
+    assert.equal(remoteHas(s), false, "the branch was pushed from the link's target");
+    assert.deepEqual(opened, []);
+    assert.equal(delivered.ok, false);
+    assert.match(delivered.ok ? "" : delivered.reason, /so nothing was pushed and no pull request was opened\./);
+  });
+});
+
+/** The resolution's `run_reviews` row once it has settled, or null when none was written. */
+async function settled(runId: string): Promise<{ status: string; error: string | null } | null> {
+  const read = () =>
+    dbMod.db().prepare("SELECT status, error FROM run_reviews WHERE run_id = ? AND kind = 'resolve'").get(runId) as
+      | { status: string; error: string | null }
+      | undefined;
+  for (let i = 0; i < 1000 && read()?.status === "running"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return read() ?? null;
+}
+
+/** The merge `startResolution` opens in the run's own slot. */
+const theMergeIn = (slot: string) => (args: string[], cwd: string) =>
+  cwd === slot && args.includes("merge") && args.includes("--no-edit");
+
+describe("a conflict resolution re-proves its checkout and repository before the resolver and its commit", () => {
+  for (const where of ["slot", "repository root"] as const) {
+    it(`starts no resolver after a link at the ${where} planted as the merge ends`, async () => {
+      const s = scene(`resolve-spawn-${where === "slot" ? "slot" : "root"}`, { conflicting: true });
+      const p = where === "slot" ? atSlot(s) : atRepo(s);
+      const tip = git(s.repo, "rev-parse", s.branch);
+      watch = { ...p, atExitOf: theMergeIn(s.slot) };
+
+      const outcome = await land.resolveConflicts(s.runId);
+      const row = await settled(s.runId);
+
+      assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+      assert.deepEqual(resolvers, [], "a resolver was spawned after the link was planted");
+      assert.equal(outcome.ok, false);
+      assert.match(
+        outcome.ok ? "" : outcome.reason,
+        where === "slot"
+          ? /the checkout the merge was opened in, is no longer a directory in the checkout store, so no resolver was started/
+          : /repository at .* is no longer the folder it recorded inside its workspace mount, so no resolver was started/,
+      );
+      assert.equal(row, null, "a resolution was recorded as started");
+      assert.equal(git(p.target, "rev-parse", s.branch), tip, "the branch moved in the link's target");
+    });
+
+    it(`commits nothing after a link at the ${where} planted while the resolver ran`, async () => {
+      const s = scene(`resolve-after-${where === "slot" ? "slot" : "root"}`, { conflicting: true });
+      const p = where === "slot" ? atSlot(s) : atRepo(s);
+      const tip = git(s.repo, "rev-parse", s.branch);
+      watch = { ...p, inResolver: true };
+
+      const outcome = await land.resolveConflicts(s.runId);
+      const row = await settled(s.runId);
+
+      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.reason);
+      assert.deepEqual(resolvers, [s.slot], "the resolver was not spawned in the run's slot");
+      assert.ok(isPlanted(p), "the resolver did not plant the link, so the window was not exercised");
+      assert.deepEqual(through, [], "git ran through the link after the resolver");
+      assert.equal(git(p.target, "rev-parse", s.branch), tip, "the resolution was committed in the link's target");
+      assert.equal(row?.status, "failed");
+      assert.match(row?.error ?? "", /so the resolution was not committed and nothing was rolled back through it/);
+    });
+  }
+});

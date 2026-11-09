@@ -21,6 +21,20 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - `permissionMode` is narrowed against the four literals in `POST /api/runs` before it reaches `--permission-mode`. (was line 17)
 - `bypassPermissions` is offered in the new-run form with a warning; the default stays `acceptEdits`. (was line 35)
 
+## [What seeding a fresh checkout may write, and through what](security/worktree-seeding.md)
+
+- The slot and the repository root are proved again after the checkout and before the seed, with no `await` between those proofs and the copy.
+- The seed never writes through a symbolic link in the checkout, at the file or at any directory above it.
+- A seed file is created exclusively and re-owned through the descriptor that created it.
+- What is still open.
+
+## [What the run loop asks again immediately before a cycle's spawn](security/pre-spawn-rechecks.md)
+
+- A cycle's folder and repository root are proved again with no `await` between the proof and `runIteration`, for every run, isolated or not.
+- These refusals are below the increment and the clears, so each refunds before it throws.
+- A stop is asked first, so a run the operator stopped in the wait ends `stopped`, not `failed` as a containment refusal.
+- What it does not close: the synchronous stretch after the check.
+
 ## [What this app's own git runs from a repository a work cycle wrote](security/server-git.md)
 
 - `gitArgs` pins the signing programs and neutralises the repository's filter drivers, for the same reason it clears `core.hooksPath`.
@@ -28,6 +42,13 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - A submodule is probed where its own child git reads it, and none the probe has not read is recursed into.
 - The probe and the call still read configuration separately; a fingerprint narrows the window between them and does not close it.
 - A hook defined in config is switched off by name on every call that can fire one, because `core.hooksPath=/dev/null` does not reach it and git has no switch that does.
+
+## [What Land, Deliver and a conflict resolution prove again before they write](security/land-and-resolver-rechecks.md)
+
+- Land and Deliver prove the operator's checkout again after the verify command, and again where nothing awaits before the merge or the push.
+- A conflict resolution proves its repository root and its checkout again immediately before it spawns the resolver, and again at the top of `after`.
+- A refusal rolls nothing back, and says so.
+- These are checks and not guarantees, and they cover the first write in each door only.
 
 ## [Agent definitions](security/agent-definitions.md)
 
@@ -51,6 +72,12 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - `UF_GITHUB_TOKEN` is scoped by host and by child, and there are three kinds of child rather than one. (was line 16)
 - A work cycle can now write to this app's database, and what bounds that is the tool list rather than a file mode. (was line 33)
 - The chat's capability token is compared constant-time against every live token in `subjectForCapability`, rather than looked up by key: a `Map.get` on a secret leaks its prefix through timing. (was line 32)
+
+## [Sandbox mount points and links](security/sandbox-mount-point-links.md)
+
+- Root asks what `<tree>/.claude` is with `lstat`, and a link there is reported and never followed.
+- A link at one of the placeholders' own names is refused by `wx`, and that flag is the only thing refusing it.
+- What it does not cover: a swap in the middle of a fill.
 
 ## [TokenEconomizer: what its hooks can reach and what nobody meters](security/token-economizer.md)
 

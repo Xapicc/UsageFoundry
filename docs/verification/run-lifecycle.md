@@ -154,6 +154,20 @@
   not the linux one the image installs, and the argv was typed rather than
   built by `promptArgs`.
 
+- **A Stop pressed while a cycle waits on TokenEconomizer's seed queue spawns
+  no cycle and charges none, 2026-11-09.** Board task `2eb2e088`, branch off
+  `d6bc737b`. Driven through the real `createRun` and run loop on
+  `slotLinkBeforeSpawn.test.ts`' harness, the seed queue handed a head the
+  test held: once the isolated run's seed joined behind it, `stopRun`
+  answered `cancelled`, and the head was released. With the re-check before
+  `runIteration` removed from the compiled build, the agent was spawned
+  after that answer. With it no agent was spawned, nothing was written in
+  the slot, and the run ended `stopped`, "Stopped by operator.", with
+  `iterations` 0. Caveat: the stub `te` answers the seed in-process, so
+  the wait was the held head rather than a real `te` child; the catalog
+  and a Codex cycle's home waits sit above the same check and were not
+  driven for a stop.
+
 ## Not yet verified by hand
 
 - **No real `reopenRestartClosed` refusal has reached the restart notice.**

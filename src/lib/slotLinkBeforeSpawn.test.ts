@@ -220,3 +220,177 @@ describe("a link planted at a run's slot while its TokenEconomizer seed waits it
     assert.equal(sh(repo, "rev-list", "--count", "main"), "1");
   });
 });
+
+describe("a Stop pressed while a run's TokenEconomizer seed waits its turn", () => {
+  it("spawns no cycle, ends the run stopped, and charges it nothing", async () => {
+    makeRepo(path.join(tmp, "workspace", "stopped-in-queue"));
+    saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: true, tokenEconomizerToolprune: "auto" });
+    let releaseHead: () => void = () => {};
+    const head = new Promise<void>((resolve) => {
+      releaseHead = resolve;
+    });
+    const queue = teKeys.__ufTokenEconomizerSeedQueueV1!;
+    queue.tail = head;
+    const agentsBefore = spawned.filter((child) => child.who === "claude").length;
+
+    const id = orchestrator.createRun({
+      folder: "stopped-in-queue",
+      mountId: null,
+      prompt: "write a note",
+      budget: { maxIterations: 1 },
+      origin: "form",
+      isolate: true,
+    }).id;
+    const slot = orchestrator.getRun(id)!.worktree_path!;
+
+    // Past the loop's own pre-spawn stop check, and told the stop took.
+    await until("the run's seed joined the queue", () => queue.tail !== head);
+    assert.equal(orchestrator.stopRun(id), "cancelled");
+    releaseHead();
+
+    await until("the run settled", () => {
+      const status = orchestrator.getRun(id)!.status;
+      return status !== "queued" && status !== "running";
+    });
+    const run = orchestrator.getRun(id)!;
+
+    assert.equal(
+      spawned.filter((child) => child.who === "claude").length,
+      agentsBefore,
+      "a work cycle was spawned after the stop",
+    );
+    assert.equal(fs.existsSync(path.join(slot, "note.md")), false, "the cycle wrote in its checkout");
+    assert.equal(run.status, "stopped");
+    assert.equal(run.stop_reason, "Stopped by operator.");
+    assert.equal(run.iterations, 0, "a cycle that was never spawned was charged");
+  });
+});
+
+describe("a link planted at a run's folder or repository while TokenEconomizer's catalog refreshes", () => {
+  /**
+   * Holds the catalog refresh the run loop awaits, and says when the loop has
+   * asked for it: `ensureTokenEconomizerCatalog` reads `pending` once and
+   * awaits what it read, so the read is the run entering the wait.
+   */
+  function holdCatalog(): { entered: () => boolean; release: () => void; restore: () => void } {
+    const catalog = teKeys.__ufTokenEconomizerCatalogV1!;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = false;
+    Object.defineProperty(catalog, "pending", {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        entered = true;
+        return held;
+      },
+      set: () => {},
+    });
+    return {
+      entered: () => entered,
+      release,
+      restore: () => {
+        Object.defineProperty(catalog, "pending", {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: Promise.resolve(),
+        });
+      },
+    };
+  }
+
+  function elsewhere(name: string): { far: string; before: string[] } {
+    const far = path.join(tmp, name);
+    fs.mkdirSync(far);
+    fs.writeFileSync(path.join(far, "theirs.txt"), "not this app's\n");
+    return { far, before: tree(far) };
+  }
+
+  async function settled(id: string): Promise<NonNullable<ReturnType<typeof orchestrator.getRun>>> {
+    await until("the run settled", () => {
+      const status = orchestrator.getRun(id)!.status;
+      return status !== "queued" && status !== "running";
+    });
+    return orchestrator.getRun(id)!;
+  }
+
+  it("gets no cycle spawned in an isolation-off run's folder, and the cycle is refused uncharged", async () => {
+    const folder = makeRepo(path.join(tmp, "workspace", "in-place"));
+    const { far, before } = elsewhere("elsewhere-in-place");
+    saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: true, tokenEconomizerToolprune: "auto" });
+    const catalog = holdCatalog();
+    try {
+      const id = orchestrator.createRun({
+        folder: "in-place",
+        mountId: null,
+        prompt: "write a note",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        isolate: false,
+      }).id;
+      assert.equal(orchestrator.getRun(id)!.worktree_path, null, "the run was given a slot");
+
+      await until("the run awaits the catalog", catalog.entered);
+      fs.rmSync(folder, { recursive: true });
+      fs.symlinkSync(far, folder);
+      catalog.release();
+      const run = await settled(id);
+
+      assert.ok(fs.lstatSync(folder).isSymbolicLink(), "the fixture's link is gone");
+      assert.deepEqual(
+        spawned.filter((child) => child.cwd === folder || child.cwd === far || child.args.includes(folder)),
+        [],
+        "a child was spawned through the link",
+      );
+      assert.deepEqual(tree(far), before, "something was written in the link's target");
+      assert.equal(run.status, "failed");
+      const refusal = `Refusing to spawn this work cycle: its working directory ${folder} changed underneath the run`;
+      assert.ok(run.stop_reason?.startsWith(refusal), `stop reason: ${run.stop_reason}`);
+      assert.equal(run.iterations, 0, "a cycle that was never spawned was charged");
+    } finally {
+      catalog.restore();
+    }
+  });
+
+  it("gets no cycle spawned for an isolated run whose repository root became a link", async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "relinked-repo"));
+    const { far, before } = elsewhere("elsewhere-repo");
+    saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: true, tokenEconomizerToolprune: "off" });
+    const catalog = holdCatalog();
+    try {
+      const id = orchestrator.createRun({
+        folder: "relinked-repo",
+        mountId: null,
+        prompt: "write a note",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        isolate: true,
+      }).id;
+      const agentsBefore = spawned.filter((child) => child.who === "claude").length;
+
+      await until("the run awaits the catalog", catalog.entered);
+      const slot = orchestrator.getRun(id)!.worktree_path!;
+      fs.renameSync(repo, `${repo}.moved`);
+      fs.symlinkSync(far, repo);
+      catalog.release();
+      const run = await settled(id);
+
+      assert.equal(
+        spawned.filter((child) => child.who === "claude").length,
+        agentsBefore,
+        "a work cycle was spawned with the link's target in its write set",
+      );
+      assert.equal(fs.existsSync(path.join(slot, "note.md")), false, "the cycle wrote in its checkout");
+      assert.deepEqual(tree(far), before, "something was written in the link's target");
+      assert.equal(run.status, "failed");
+      const refusal = `Refusing to spawn this work cycle: its repository root ${repo} changed underneath the run`;
+      assert.ok(run.stop_reason?.startsWith(refusal), `stop reason: ${run.stop_reason}`);
+      assert.equal(run.iterations, 0, "a cycle that was never spawned was charged");
+    } finally {
+      catalog.restore();
+    }
+  });
+});
