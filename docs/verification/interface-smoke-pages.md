@@ -201,6 +201,19 @@ other page, the panels and the API payloads are in
   (it needs a run in the first 150 minutes of a day); `windowOutlook.test.ts`
   pins it, this visit does not. I did not check how Settings prints the same pin.
 
+- **A ninth visit to `/` draws both window meters past their ceilings,
+  2026-11-09.** `/ [windows past their ceilings + guard above]`
+  (`usageWithWindowsPastCeiling`, built by `withTypedCeilingWindows`, whose
+  window spec now takes an optional `guardFraction`): the 5-hour window at 108%
+  with the guard at 115%, the week at 131% with the guard at 140%, run-outs at
+  the response's own `now`. `expectText` is `/^108\.0%$/m` and `/^131\.0%$/m`,
+  lines of their own, so a head that printed its band ("108.0% – 115.0%") fails
+  the visit; that was checked by injecting the old head's markup into the page
+  and running the regexp over `document.body.innerText`. The full pass was
+  136/136 clean with the fixture's run-outs still null (its first version);
+  after they were set to `now`, the visit alone was 4/4 clean, which is the only
+  run of the final fixture. Read in `interface-window-meter-band.md`.
+
 ## Not yet verified by hand
 
 - **The install card in the warn fill, a window meter past 100% and the `ok`

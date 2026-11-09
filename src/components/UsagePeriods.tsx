@@ -14,6 +14,7 @@ import {
   fmtPeriodLabel,
   fmtTokens,
   fmtUSD,
+  upperBelowFullFill,
 } from "../lib/format";
 import { Meter } from "./Meter";
 import { Badge } from "./ui/Badge";
@@ -206,7 +207,14 @@ export function UsagePeriods({
       <Meter
         label={`${HEADING[series.granularity]} consumed`}
         fraction={current.fraction}
-        upperFraction={current.guardFraction}
+        // Withheld from a full fill. A day or a month is measured against the
+        // weekly ceiling pro-rated, a pace, so past 100% is the ordinary case
+        // on a heavy one rather than an overrun. The head keeps the measured
+        // figure and the guard's goes: the band has no room on the clamped
+        // track, and the guard reads the dashboard's windows, not these
+        // calendar periods. The table below still prints both readings for the
+        // current period, so the guard's figure is on the card.
+        upperFraction={upperBelowFullFill(current.fraction, current.guardFraction)}
         upperHint="once unpriced models are charged"
         unknownHint="no weekly ceiling set"
         detail={ceilingDetail(

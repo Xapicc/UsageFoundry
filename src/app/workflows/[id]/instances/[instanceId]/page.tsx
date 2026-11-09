@@ -1303,6 +1303,24 @@ export default function WorkflowInstancePage() {
   const nothingReported =
     instance.spentSubjects > 0 && instance.spentUnmeasured === instance.spentSubjects;
 
+  // What the head says once the spend has reached the limit. The band has no
+  // room on a clamped track, so its dollar figure named a span nothing drew
+  // ("$22.00 – $24.00" over a bar with no hatch). The head keeps the measured
+  // dollars, which is what a full bar cannot show, and the guard's reading
+  // moves to the detail line rather than going: this card is the only place on
+  // the page that prints it, and the instance has stopped on either reading by
+  // then (the guard's is never below the measured one), so it decides nothing
+  // here but is still how much the workflow is exposed to.
+  const spendLimit = nothingReported ? null : budget.maxInstanceCostUSD;
+  const spendFraction =
+    spendLimit === null ? null : instance.spentUSD / spendLimit;
+  // `Meter`'s own threshold for a band having no room.
+  const spendLimitReached = spendFraction !== null && spendFraction >= 1;
+  const spendBand =
+    spendLimit === null || spendLimitReached
+      ? null
+      : instance.spentGuardUSD / spendLimit;
+
   /**
    * What each kind of block is, for a reader meeting one for the first time.
    *
@@ -1508,16 +1526,8 @@ export default function WorkflowInstancePage() {
             instance that spent nothing. */}
         <Meter
           label="Spent across blocks"
-          fraction={
-            budget.maxInstanceCostUSD === null || nothingReported
-              ? null
-              : instance.spentUSD / budget.maxInstanceCostUSD
-          }
-          upperFraction={
-            budget.maxInstanceCostUSD === null || nothingReported
-              ? null
-              : instance.spentGuardUSD / budget.maxInstanceCostUSD
-          }
+          fraction={spendFraction}
+          upperFraction={spendBand}
           // Said in the comment above and now said to a screen reader too: the
           // band here is reconciled and telemetry-derived spend, not the
           // unpriced-model gap the window meters draw.
@@ -1549,7 +1559,9 @@ export default function WorkflowInstancePage() {
                 // no figure for "of" to complete.
                 nothingReported
                 ? `${fmtUSD(budget.maxInstanceCostUSD)} limit`
-                : `of ${fmtUSD(budget.maxInstanceCostUSD)}`
+                : spendLimitReached && instance.spentGuardUSD > instance.spentUSD
+                  ? `of ${fmtUSD(budget.maxInstanceCostUSD)}; the guard reads ${fmtUSD(instance.spentGuardUSD)}`
+                  : `of ${fmtUSD(budget.maxInstanceCostUSD)}`
           }
         />
 

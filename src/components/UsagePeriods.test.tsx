@@ -157,3 +157,32 @@ test("the guard's higher reading is shown wherever it exceeds the known one", ()
     /aria-valuetext="40\.0%, up to 90\.0% once unpriced models are charged"/,
   );
 });
+
+test("a full fill keeps the measured figure and prints no band the track cannot show", () => {
+  // A day is a pace, so reading past 100% is the ordinary case on a heavy one.
+  // The fill and the band both clamp to the track, so the old head printed
+  // "120.0% – 130.0%" over a bar with no hatch.
+  const html = render(
+    series({ buckets: [bucket({ fraction: 1.2, guardFraction: 1.3 })] }),
+  );
+  assert.match(html, /aria-valuenow="100"/);
+  // Spoken as the reading, since `aria-valuenow` has stopped at 100 and there is
+  // no band sentence to say it instead.
+  assert.match(html, /aria-valuetext="120\.0%"/);
+  assert.doesNotMatch(html, /up to/, "no banded sentence from a full fill");
+  assert.doesNotMatch(html, /hatched/, "no band the track cannot show");
+  // The guard's figure is not lost: the current period's row still prints both
+  // readings, and it is the only place on the card that prints the second.
+  assert.equal(html.match(/130\.0%/g)?.length, 1);
+});
+
+test("the band returns the moment the fill is short of the end", () => {
+  const html = render(
+    series({ buckets: [bucket({ fraction: 0.99, guardFraction: 1.3 })] }),
+  );
+  assert.match(
+    html,
+    /aria-valuetext="99\.0%, up to 130\.0% once unpriced models are charged"/,
+  );
+  assert.match(html, /hatched/);
+});

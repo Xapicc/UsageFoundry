@@ -663,11 +663,22 @@ function guardBars(run: RunDTO, now: number) {
     : null;
   if (costCap !== null && costCap > 0) {
     const estimated = run.spent_usd_est ?? 0;
+    const spentFraction = run.spent_usd / costCap;
     const guardReading = estimated > 0 ? run.spent_usd + estimated : null;
+    // At the cap (`Meter`'s own `fraction >= 1`) the bar is full and the band
+    // has no room, so a band's reading would name a span nothing draws: the
+    // head keeps `$12.00 / $10.00`. The guard's reading moves to the detail
+    // line rather than going, because this meter is the one place a stopped
+    // run's page prints the estimate (the reopen form's two mentions are only
+    // drawn while reopening), and it decides nothing at that point: the
+    // guard's reading is never below the measured one, so the run stopped on
+    // its own cap on either.
+    const atCap = spentFraction >= 1;
+    const bandReading = atCap ? null : guardReading;
     bars.push({
       label: "Spend",
-      fraction: run.spent_usd / costCap,
-      upperFraction: guardReading === null ? null : guardReading / costCap,
+      fraction: spentFraction,
+      upperFraction: bandReading === null ? null : bandReading / costCap,
       // `spent_usd_est` is only ever a killed cycle's reconciled spend, so this
       // is the one thing the band can mean here — not the unpriced-model gap
       // the dashboard's window meters draw under the same hatch.
@@ -678,13 +689,17 @@ function guardBars(run: RunDTO, now: number) {
       // Naming the cap twice would be the longest head on the page, and this is
       // a compact meter on a 390px column.
       value:
-        guardReading === null
+        bandReading === null
           ? `${fmtUSD(run.spent_usd)} / ${fmtUSD(costCap)}`
           : fmtUSD(run.spent_usd),
       upperValue:
-        guardReading === null
+        bandReading === null
           ? undefined
-          : `${fmtUSD(guardReading)} / ${fmtUSD(costCap)}`,
+          : `${fmtUSD(bandReading)} / ${fmtUSD(costCap)}`,
+      detail:
+        atCap && guardReading !== null
+          ? `The guard reads ${fmtUSD(guardReading)}`
+          : undefined,
     });
   }
 
