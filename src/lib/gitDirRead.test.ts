@@ -20,9 +20,10 @@ import { compareGitDir, type GitDirBaseline, type GitDirReport } from "./gitDirW
  * readings, and the control at the end is a plain `git status` writing them,
  * without which a fixture whose plants could not fire would prove nothing.
  *
- * The other two are where the reader looks: a git directory outside every
- * configured folder is refused rather than read as root, and the end refuses a
- * directory whose real path has moved since the start.
+ * The rest are where the reader looks: a git directory outside every
+ * configured folder is refused rather than read as root, the start keeps
+ * nothing for a folder a link has replaced since the run was created, and the
+ * end refuses a directory whose real path has moved since the start.
  */
 
 let root: string;
@@ -81,6 +82,11 @@ before(async () => {
   // Wins over WORKSPACE_ROOT, and the container an agent edits this in has it
   // set to real mounts.
   process.env.WORKSPACE_ROOTS = `Scratch=${workspace}`;
+  // `recordGitDirBaseline` loads the orchestrator, which reads these at load,
+  // and a unit test has no business near the operator's own.
+  process.env.CLAUDE_HOME = path.join(root, "claude");
+  process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude");
+  process.env.CLAUDE_BIN = path.join(root, "no-such-claude");
   read = await import("./gitDirRead");
 });
 
@@ -508,6 +514,39 @@ describe("where the reader looks", () => {
         /outside every configured folder/,
       );
     }
+  });
+
+  it("keeps no baseline for a folder a link has replaced since the run was created", async () => {
+    // Taken ahead of the first cycle's own proof of the folder, so a link
+    // planted at a run's folder (isolation off) between its creation and its
+    // start had the target's git directory read and kept as the run's.
+    const { db } = await import("./db");
+    const runAt = (id: string, folder: string) =>
+      db()
+        .prepare(
+          `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations, created_at)
+           VALUES (?, ?, 'p', 'running', '{}', 1, 0, ?)`,
+        )
+        .run(id, folder, Date.now());
+    const kept = (id: string) =>
+      (db().prepare("SELECT git_dir_baseline FROM runs WHERE id = ?").get(id) as {
+        git_dir_baseline: string | null;
+      }).git_dir_baseline;
+    const { repo: own } = makeRepository(workspace, "baseline-own");
+    const { repo: target } = makeRepository(workspace, "baseline-target");
+    runAt("baseline-control", own);
+    runAt("baseline-linked", own);
+
+    await read.recordGitDirBaseline("baseline-control", own);
+    fs.renameSync(own, `${own}-aside`);
+    fs.symlinkSync(target, own);
+
+    assert.match(kept("baseline-control") ?? "", /"ok":true/, "the folder as created kept no baseline");
+    await assert.rejects(
+      read.recordGitDirBaseline("baseline-linked", own),
+      /is gone, or no longer resolves to itself inside its mount/,
+    );
+    assert.equal(kept("baseline-linked"), null);
   });
 
   it("refuses at the end a directory whose real path has moved", async () => {

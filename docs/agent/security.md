@@ -12,6 +12,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - `resolveInMount()` (`orchestrator.ts`) checks containment on the lexically resolved path **before** touching the filesystem, then **again** after `realpathSync` — a symlink inside the root can still… (was line 11)
 - Containment stays **per mount**, while collision detection is deliberately **cross-mount**: `conflictKey`/`overlaps` see two mounts onto one directory as one folder. (was line 12)
 - Worktrees live at `<mountRoot>/.uf-worktrees/<repo>-<slot>` so the unmodified `resolveInMount` validates the agent's cwd. (was line 13)
+- The folder and repository root a run recorded are proved again by every reader that runs git or a child there after creation, not only the slot.
 - A repository at the mount root is isolated only while its own ignore rules keep the store out, and this app's git never climbs out of a slot.
 - A repository nested below a mount root that is itself a repository is isolated only while the outer repository's own ignore rules keep the store out.
 - The agent is spawned with an argument array and `stdio: ["ignore", "pipe", "pipe"]`, **never a shell**, so prompt metacharacters are inert. (was line 14)
