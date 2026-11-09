@@ -46,6 +46,25 @@
   rows, one machine; the sweep runs every six hours, so it bounds the cost and
   decides nothing else.
 
+- **The storage card and the status gauge read an unlistable transcript
+  directory as 0 files, 0 bytes, and read it as not measured with the change,
+  2026-11-09.** Board task `994f4288`, branch off `7287a96f`, uid 1000. Driven
+  by the new cases in `retentionSweep.test.ts` and `src/app/api/status/route.test.ts`,
+  through the compiled `storageReport`, `statusReport` and `sweepTranscripts` over
+  a scratch `CLAUDE_HOME` whose `projects/-repo` held one 3,001-byte transcript.
+  Readable: the card `measured: true, files: 1, bytes: 3001`, `transcriptsBytes`
+  3001, `transcriptsReadable` true. No `projects` directory: both read zero and
+  `transcriptsReadable` is true. `chmod 0` on `projects`: the card
+  `measured: false`, "this server cannot read the directory (EACCES)" and no
+  `files` or `bytes`, `transcriptsReadable` false, and `sweepTranscripts` returned
+  `{ removed: 0, bytes: 0 }`. With `transcriptRootState` edited in the compiled
+  output to call every failure readable, the same fixture read the card
+  `measured: true, files: 0, bytes: 0`, which is the fault as the task measured it.
+  Not measured: a server in a container whose uid cannot read the host's
+  `~/.claude`, which is the case this is for, only mode 000 on the root under the
+  one uid there is; and the Settings page itself, whose badge is typechecked and
+  not drawn.
+
 ## Not yet verified by hand
 
 - **The retention sweep under a CLI that names transcripts differently.** On a

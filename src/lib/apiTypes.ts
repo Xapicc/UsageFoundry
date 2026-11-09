@@ -4431,12 +4431,24 @@ export interface StorageReportDTO {
         }
     )
   >;
-  transcripts: {
-    path: string;
-    files: number;
-    bytes: number;
-    partial: boolean;
-  };
+  /**
+   * `measured: false` is a projects directory this process could not list. It
+   * carries no figures, because zero would say no sessions; a directory that is
+   * not there yet is a true zero and is measured.
+   */
+  transcripts: { path: string } & (
+    | {
+        measured: true;
+        files: number;
+        bytes: number;
+        partial: boolean;
+      }
+    | {
+        measured: false;
+        /** Why, as a clause that reads after the directory's path. */
+        reason: string;
+      }
+  );
   /**
    * The one store a recovery depends on, and the only one here the app does not
    * write. `readable: false` says this process could not look — a missing bind

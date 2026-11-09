@@ -30,6 +30,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - What the sweep deliberately does **not** do is `VACUUM`.
 - The card's two store sizes are measured rather than counted, so they are cached — and which half of this module the cache sits on is a structural decision rather than a tuning one.
 - A checkout store this process did not look inside is not measured, and never reads as empty.
+- A transcript directory this process could not list is not measured either, and the sweep still reads it as empty.
 
 ## [The transcript sweep and the checkout sweep](retention/transcript-and-checkout-sweeps.md)
 

@@ -714,7 +714,11 @@ async function listTranscripts(root: string): Promise<TranscriptFile[]> {
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
     } catch {
-      return; // missing or unreadable — treated as empty, as `scanUsage` does
+      // Empty, for the sweep: a directory it cannot list is one it deletes
+      // nothing from. A reading must not take that as an answer — the usage
+      // scan keeps a failed listing apart from a missing one in `readWalkLevel`
+      // — so the gauges ask `transcriptRootState` before they count.
+      return;
     }
     for (const entry of entries) {
       if (out.length >= MAX_TRANSCRIPT_FILES) return;
@@ -880,6 +884,22 @@ type CheckoutStoreFigures =
       reason: string;
     };
 
+/** What the projects directory holds, or why there is no figure for it. */
+type TranscriptStoreFigures =
+  | {
+      measured: true;
+      files: number;
+      bytes: number;
+      /** The walk hit its budget: one file per session, so this is not expected. */
+      partial: boolean;
+    }
+  | {
+      // No figures at all rather than zeroes, as `CheckoutStoreFigures` has none.
+      measured: false;
+      /** Why not, as the clause the card prints after the directory's path. */
+      reason: string;
+    };
+
 export interface StorageReport {
   database: {
     path: string;
@@ -892,13 +912,8 @@ export interface StorageReport {
   };
   /** One entry per mount's `.uf-worktrees`, deduplicated by real path. */
   checkouts: Array<{ mountId: string; label: string; path: string } & CheckoutStoreFigures>;
-  transcripts: {
-    path: string;
-    files: number;
-    bytes: number;
-    /** The walk hit its budget: one file per session, so this is not expected. */
-    partial: boolean;
-  };
+  /** Measured or not, for the checkout stores' reason: unreadable is not empty. */
+  transcripts: { path: string } & TranscriptStoreFigures;
   /**
    * The one store here this app never writes, and the one a recovery depends
    * on. `readable: false` means this process could not look — a missing bind
@@ -1146,16 +1161,16 @@ interface MeasuredStores {
  * `globalThis`-pinned for the sweeper's timer's reason: module state that is not
  * pinned silently resets on every request in dev, which is where a walk that
  * has just been made shareable would go back to being run once per reader.
- * `V2` since a checkout reading became measured-or-not: a pre-upgrade value
- * carries neither field, and the card would print it as unmeasured for no
- * reason until the TTL ran out.
+ * `V3` since the transcript reading became measured-or-not, as `V2` was for the
+ * checkouts: a pre-upgrade value carries no `measured` on either, and the card
+ * would print it as unmeasured for no reason until the TTL ran out.
  */
 const storeSizes = ((globalThis as unknown as {
-  __ufStorageSizesV2?: {
+  __ufStorageSizesV3?: {
     value: MeasuredStores | null;
     inFlight: Promise<MeasuredStores> | null;
   };
-}).__ufStorageSizesV2 ??= { value: null, inFlight: null });
+}).__ufStorageSizesV3 ??= { value: null, inFlight: null });
 
 async function measureStores(now: number): Promise<MeasuredStores> {
   // Sequential rather than concurrent: both walks are bounded at
@@ -1287,11 +1302,43 @@ export async function backupStore(
   };
 }
 
+/**
+ * Whether the projects directory can be listed, for a reading of it.
+ *
+ * A directory that is not there is a true zero — a fresh install has no
+ * sessions yet — so it is readable here and reads as empty. Anything else that
+ * stops the listing (a server uid that cannot enter the host's `~/.claude`, a
+ * file where the directory should be) is an unknown, and read as zero it told
+ * the operator there was nothing on disk while a store of any size sat there.
+ * Only the root decides: a subdirectory this process cannot list contributes
+ * nothing to a walk, which is the gauge's tolerance and not a claim about the
+ * whole.
+ *
+ * Not for the sweep. `listTranscripts` treats an unlistable root as empty, which
+ * for something that deletes is the safe reading.
+ */
+export async function transcriptRootState(
+  root: string,
+): Promise<{ readable: true } | { readable: false; reason: string }> {
+  try {
+    await fsp.readdir(root);
+  } catch (error) {
+    if (errnoOf(error) === "ENOENT") return { readable: true };
+    return { readable: false, reason: unreadableStore(error) };
+  }
+  return { readable: true };
+}
+
 /** What `~/.claude/projects` holds, from the same walk the sweep uses. */
 async function transcriptSize(): Promise<StorageReport["transcripts"]> {
+  const state = await transcriptRootState(PROJECTS_DIR);
+  if (!state.readable) {
+    return { path: PROJECTS_DIR, measured: false, reason: state.reason };
+  }
   const files = await listTranscripts(PROJECTS_DIR);
   return {
     path: PROJECTS_DIR,
+    measured: true,
     files: files.length,
     bytes: files.reduce((sum, f) => sum + f.bytes, 0),
     partial: files.length >= MAX_TRANSCRIPT_FILES,

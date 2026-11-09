@@ -6,7 +6,7 @@ import { type SchemaFault, db, schemaFaultsThisBoot } from "./db";
 import { webhookHealth } from "./notify";
 import { opsCounters, recentOpsEvents } from "./ops";
 import { conflictKey, currentSnapshot, restartClosedCount, worktreeStores } from "./orchestrator";
-import { backupStore, checkoutStoreState } from "./retention";
+import { backupStore, checkoutStoreState, transcriptRootState } from "./retention";
 import { ownsDataDir } from "./serverLock";
 import { toolCounts } from "./toolInventory";
 
@@ -46,6 +46,13 @@ export interface StoreUsage {
   checkoutsUnmeasured: number;
   /** The transcript tree this install parses. */
   transcriptsBytes: number;
+  /**
+   * False when this process cannot list the transcript directory, which is not
+   * an empty one: `transcriptsBytes` is then 0 because nothing was looked at,
+   * and says nothing about the disk. A directory that does not exist yet is a
+   * true zero and reads `true`. Alert on `false`, not on a low byte count.
+   */
+  transcriptsReadable: boolean;
   /**
    * True when a walk stopped at its entry cap, so the two tree figures are a
    * floor rather than a total. Said rather than implied, for the reason a
@@ -286,15 +293,17 @@ interface StoreCache {
   inFlight: Promise<StoreUsage> | null;
 }
 
-// `V2` since `checkoutsUnmeasured`: a pre-upgrade value would be served without
-// it for up to the TTL after a dev reload.
-const storeCache = ((globalThis as unknown as { __ufStoreUsageV2?: StoreCache })
-  .__ufStoreUsageV2 ??= {
+// `V3` since `transcriptsReadable`, as `V2` was for `checkoutsUnmeasured`: a
+// pre-upgrade value would be served without it for up to the TTL after a dev
+// reload, and a monitor would read the missing field as not false.
+const storeCache = ((globalThis as unknown as { __ufStoreUsageV3?: StoreCache })
+  .__ufStoreUsageV3 ??= {
   value: {
     databaseBytes: 0,
     checkoutsBytes: 0,
     checkoutsUnmeasured: 0,
     transcriptsBytes: 0,
+    transcriptsReadable: false,
     partial: false,
     measuredAt: 0,
     backups: { readable: false, count: 0, bytes: 0, newestAgeSeconds: null },
@@ -337,7 +346,14 @@ async function measureStores(now: number): Promise<StoreUsage> {
     checkouts += res.bytes;
     partial = partial || res.partial;
   }
-  const transcripts = await treeBytes(PROJECTS_DIR);
+  // Asked of the root before the walk, because `treeBytes` reads a directory it
+  // cannot list as empty — right for a subdirectory, and for the root the same
+  // zero that told a monitor the transcript store was empty while it was not
+  // looked at. The Settings card asks the same function.
+  const transcriptRoot = await transcriptRootState(PROJECTS_DIR);
+  const transcripts = transcriptRoot.readable
+    ? await treeBytes(PROJECTS_DIR)
+    : { bytes: 0, partial: false };
   const backups = await backupStore();
   return {
     databaseBytes:
@@ -345,6 +361,7 @@ async function measureStores(now: number): Promise<StoreUsage> {
     checkoutsBytes: checkouts,
     checkoutsUnmeasured: unmeasured,
     transcriptsBytes: transcripts.bytes,
+    transcriptsReadable: transcriptRoot.readable,
     partial: partial || transcripts.partial,
     measuredAt: now,
     backups: {

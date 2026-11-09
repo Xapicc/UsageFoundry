@@ -1105,11 +1105,23 @@ function StorageFigures({
 
       <ListRow
         label="Transcripts"
-        description={`${transcripts.path} — ${transcripts.files.toLocaleString()} session${transcripts.files === 1 ? "" : "s"}`}
+        description={
+          transcripts.measured
+            ? `${transcripts.path} — ${transcripts.files.toLocaleString()} session${transcripts.files === 1 ? "" : "s"}`
+            : `${transcripts.path} — ${transcripts.reason}`
+        }
       >
         <span className="tabular-nums text-sm">
-          {transcripts.partial ? "≥ " : ""}
-          {fmtBytes(transcripts.bytes)}
+          {transcripts.measured ? (
+            <>
+              {transcripts.partial ? "≥ " : ""}
+              {fmtBytes(transcripts.bytes)}
+            </>
+          ) : (
+            // The checkout rows' rule: a directory nobody could list is not an
+            // empty one, and "0 sessions, 0 B" would read as confident.
+            <Badge tone="warn">not measured</Badge>
+          )}
         </span>
       </ListRow>
 

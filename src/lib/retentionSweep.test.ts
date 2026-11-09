@@ -787,3 +787,70 @@ describe("storageReport's checkout stores", () => {
     },
   );
 });
+
+/**
+ * The transcript store on the same card, with the same rule: a projects
+ * directory this process cannot list is not an empty one. Read as empty it
+ * showed "0 sessions, 0 B" with no badge, while the store the operator sets a
+ * horizon against sat there unread — and `/api/status` told a monitor the same.
+ * The sweep is the other half: it deletes, so for it an unlistable root is
+ * correctly nothing to delete, and it must not start throwing.
+ */
+describe("storageReport's transcript store", () => {
+  const asRoot = process.getuid?.() === 0;
+  let projects: string;
+  // Past the checkout cases' clock above, and stepped on each reading, or the
+  // five-minute cache serves the reading before.
+  let clock = Date.now() + 24 * 60 * 60_000;
+  const reading = async () => {
+    clock += 10 * 60_000;
+    return (await retention.storageReport(clock)).transcripts;
+  };
+
+  before(() => {
+    projects = path.join(process.env.CLAUDE_HOME as string, "projects");
+  });
+
+  beforeEach(() => {
+    // Mode first: `rmSync` cannot enter a directory a failed case left shut.
+    if (fs.existsSync(projects)) fs.chmodSync(projects, 0o755);
+    fs.rmSync(projects, { recursive: true, force: true });
+  });
+
+  it("reads a projects directory that is not there as a true zero", async () => {
+    const absent = await reading();
+    assert.equal(absent.measured, true, `a fresh install read as ${JSON.stringify(absent)}`);
+    if (!absent.measured) return;
+    assert.equal(absent.files, 0);
+    assert.equal(absent.bytes, 0);
+  });
+
+  it(
+    "reads one it cannot list as not measured, and the sweep still reads it as empty",
+    { skip: asRoot ? "root ignores directory permissions, so mode 000 does not bind" : false },
+    async () => {
+      const dir = path.join(projects, "-repo");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "aaaaaaaa-0000-4000-8000-000000000001.jsonl"), "x".repeat(3001));
+
+      const open = await reading();
+      assert.equal(open.measured, true);
+      if (!open.measured) return;
+      assert.equal(open.files, 1);
+      assert.equal(open.bytes, 3001);
+
+      try {
+        fs.chmodSync(projects, 0);
+        const shut = await reading();
+        assert.equal(shut.measured, false, `an unlistable store read as ${JSON.stringify(shut)}`);
+        if (shut.measured) return;
+        assert.match(shut.reason, /cannot read the directory \(EACCES\)/);
+        assert.equal("files" in shut, false, "no zero on the wire for a directory nobody listed");
+
+        assert.deepEqual(await retention.sweepTranscripts(Date.now()), { removed: 0, bytes: 0 });
+      } finally {
+        fs.chmodSync(projects, 0o755);
+      }
+    },
+  );
+});

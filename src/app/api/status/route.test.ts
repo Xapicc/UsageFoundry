@@ -163,6 +163,7 @@ test("carries every documented key", async () => {
   assert.equal(typeof body.stores.checkoutsBytes, "number");
   assert.equal(typeof body.stores.checkoutsUnmeasured, "number");
   assert.equal(typeof body.stores.transcriptsBytes, "number");
+  assert.equal(typeof body.stores.transcriptsReadable, "boolean");
   assert.equal(body.stores.partial, false);
   assert.ok(body.stores.databaseBytes > 0, "the database file has a size");
 
@@ -246,6 +247,45 @@ test("leaves a linked checkout store out of the figure, and counts it as unmeasu
   // a silent zero for `Nested` either: its bytes are unknown, and said to be.
   assert.equal(body.stores.checkoutsBytes, 1_000);
   assert.equal(body.stores.checkoutsUnmeasured, 1);
+});
+
+test("says when the transcript directory cannot be listed, rather than reading it as 0 bytes", async (t) => {
+  const { statusReport } = await import("../../../lib/status");
+  const projects = path.join(root, "claude", "projects");
+  fs.rmSync(projects, { recursive: true, force: true });
+  let at = Date.now() + 40 * 60_000;
+  // Stepped past the five-minute cache on every reading.
+  const read = async () => (await statusReport((at += 10 * 60_000))).stores;
+
+  // A fresh install has no directory yet: a true zero a monitor must not page on.
+  const fresh = await read();
+  assert.equal(fresh.transcriptsReadable, true);
+  assert.equal(fresh.transcriptsBytes, 0);
+
+  fs.mkdirSync(path.join(projects, "-repo"), { recursive: true });
+  fs.writeFileSync(path.join(projects, "-repo", "a.jsonl"), Buffer.alloc(3001));
+  const readable = await read();
+  assert.equal(readable.transcriptsReadable, true);
+  assert.equal(readable.transcriptsBytes, 3001);
+
+  if (process.getuid?.() === 0) {
+    t.skip("root ignores directory permissions, so mode 000 does not bind");
+    return;
+  }
+  try {
+    fs.chmodSync(projects, 0);
+    const shut = await read();
+    // The reading that was 0 bytes and `partial: false`, indistinguishable from
+    // an empty store: the field is what a monitor can alert on.
+    assert.equal(shut.transcriptsReadable, false);
+    assert.equal(shut.transcriptsBytes, 0);
+  } finally {
+    fs.chmodSync(projects, 0o755);
+    fs.rmSync(projects, { recursive: true, force: true });
+  }
+  // The cache is one slot, so the reading this case ends on is the one every
+  // later case that calls `get()` is served.
+  assert.equal((await read()).transcriptsReadable, true);
 });
 
 test("counts the delivery attempts since the webhook last succeeded", async () => {
