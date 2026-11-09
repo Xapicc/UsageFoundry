@@ -568,6 +568,8 @@ export interface RunRow {
    * which carries why none of them is given a guess.
    */
   tmpdir_notice: string | null;
+  /** `'none'` for a run started without auto-memory, project note or vault pointer; null otherwise. */
+  knowledge: string | null;
   /**
    * 1 when this run ended because the server went down under it, rather than
    * for any reason of its own. Cleared when it is picked up again.
@@ -4683,6 +4685,12 @@ export interface CreateRunInput {
    * here.
    */
   taskIds?: readonly string[];
+  /**
+   * `"none"` starts the run without the knowledge this install hands runs —
+   * Claude Code's auto-memory, the vault's project note and the vault pointer —
+   * so one task can be run with and without it and compared.
+   */
+  knowledge?: "default" | "none";
 }
 
 /**
@@ -5535,6 +5543,9 @@ export function createRun(input: CreateRunInput): RunRow {
         input.originRef ?? null,
         taskSignature(folder, prompt),
       );
+    if (input.knowledge === "none") {
+      db().prepare("UPDATE runs SET knowledge = 'none' WHERE id = ?").run(id);
+    }
 
     // In the same transaction as the row it belongs to, because `promoteQueued`
     // below can start this run before this function returns and `startRun`
@@ -8347,6 +8358,19 @@ export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv 
 }
 
 /**
+ * What a cycle's environment adds for a run started with knowledge off.
+ *
+ * Claude Code's auto-memory is the CLI's own and is read from the main
+ * checkout's project directory whatever the cwd, so the switch is the CLI's
+ * variable rather than anything this app could leave out of a prompt. Exported
+ * for its test: a run meant to be the no-knowledge half of a comparison that
+ * silently kept its memory would make the comparison measure nothing.
+ */
+export function knowledgeEnv(knowledge: string | null): Record<string, string> {
+  return knowledge === "none" ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {};
+}
+
+/**
  * The environment a work cycle is spawned with: `childEnv`'s, with a local
  * cycle's server and token over it.
  *
@@ -9074,6 +9098,7 @@ export function runIteration(
         ...(backgroundWaitMs === null ? {} : { [BACKGROUND_WAIT_ENV]: backgroundWaitMs }),
         ...pluginEnv,
         ...cycleHomeEnv,
+        ...knowledgeEnv(getRun(runId)?.knowledge ?? null),
       },
       local,
     );
@@ -11347,6 +11372,7 @@ async function vaultPointerFor(
 ): Promise<(VaultPointer & { vaultRoot: string }) | null> {
   if (run.provider === "codex" || run.provider === "local") return null;
   if (run.origin_ref?.startsWith("dreaming:")) return null;
+  if (run.knowledge === "none") return null;
   if (isShuttingDown()) return null;
   const skill = prepareVaultSkill();
   if (skill.kind !== "ready") return null;
@@ -11414,6 +11440,10 @@ async function vaultPointerFor(
 function projectNoteFor(id: string, run: RunRow): { note: ProjectNote; vaultRoot: string } | null {
   if (run.provider === "codex" || run.provider === "local") return null;
   if (run.origin_ref?.startsWith("dreaming:")) return null;
+  if (run.knowledge === "none") {
+    log(id, "Started with knowledge off: no auto-memory, no vault project note and no vault pointer.");
+    return null;
+  }
   const repository = run.folder_repo ?? run.repo_root;
   if (!repository) return null;
   const skill = prepareVaultSkill();

@@ -347,6 +347,9 @@ async function postHandler(req: Request) {
   // agent", and a run silently started without it is bit-for-bit a run that was
   // never given one. What crosses the wire is an id — a definition would be a
   // route to an agent nobody saved.
+  if (body.knowledge !== undefined && body.knowledge !== "default" && body.knowledge !== "none") {
+    return NextResponse.json({ error: 'knowledge must be "default" or "none"' }, { status: 400 });
+  }
   const agent = resolveAgentForRun(body.agentId);
   if (!agent.ok) {
     return NextResponse.json({ error: agent.error }, { status: 400 });
@@ -451,6 +454,7 @@ async function postHandler(req: Request) {
       agent: agent.agent,
       budget: policy,
       dependsOn: deps.value,
+      knowledge: body.knowledge === "none" ? "none" : undefined,
       // The one route a person reaches with a form in front of them. There is
       // no authorising record beyond the request itself, which the request log
       // holds — see the `x-uf-subject` header set on the response below.

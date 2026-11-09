@@ -82,6 +82,7 @@ const {
   frozenRunModel,
   codexPromptPreamble,
   childEnv,
+  knowledgeEnv,
   cycleEnv,
   clampRunOffset,
   compactionNotice,
@@ -6602,6 +6603,16 @@ describe("agentCanCreateIn — read as root, for a different uid", () => {
       false,
     );
     assert.equal(agentCanCreateIn(dir(0, 0, 0o755), {}), true);
+  });
+});
+
+describe("knowledgeEnv", () => {
+  // The no-knowledge half of a comparison that kept its auto-memory would make
+  // the comparison measure nothing, and nothing on the run would say so.
+  it("turns the CLI's auto-memory off for a run started with knowledge off, and only for one", () => {
+    assert.deepEqual(knowledgeEnv("none"), { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
+    assert.deepEqual(knowledgeEnv(null), {});
+    assert.deepEqual(knowledgeEnv("default"), {});
   });
 });
 

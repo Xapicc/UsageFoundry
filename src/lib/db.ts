@@ -2294,6 +2294,13 @@ function migrate(db: Database.Database) {
   // [started_at, finished_at] afterwards counts a parked run as live.
   addColumn(db, "runs", "live_siblings", "TEXT");
 
+  // 'none' for a run started without the knowledge this install hands runs: no
+  // Claude Code auto-memory, no vault project note and no vault pointer. NULL
+  // is the default, every run before the column included. It exists so the
+  // same task can be run with and without that knowledge and the two compared;
+  // between different tasks the cost varies far more than any note moves it.
+  addColumn(db, "runs", "knowledge", "TEXT");
+
   // How full a live run's context was, sampled over the run's life.
   //
   // A run in flight had no readable answer to that at all: the reading was
