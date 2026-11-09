@@ -383,6 +383,7 @@ describe("a night that is waiting to land, as the pane reads it", () => {
     night: NIGHT,
     selected: [rollup("a"), rollup("b")],
     projectRuns: [],
+    projectTasks: [],
     createdAt: 1,
     attemptedAt,
   });

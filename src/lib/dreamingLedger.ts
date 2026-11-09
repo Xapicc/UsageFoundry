@@ -8,7 +8,7 @@ import type { RunStatus } from "./orchestrator";
 /**
  * What Dreaming has written, and what a night decided.
  *
- * Four tables and no model. `dreaming_notes` is the deduplication key *and* the
+ * Five tables and no model. `dreaming_notes` is the deduplication key *and* the
  * retraction list: the vault has no author field and nothing in a note that
  * says this app produced it (and was not a repository when this was written),
  * so "what did Dreaming write" is a question only this side can answer.
@@ -16,7 +16,8 @@ import type { RunStatus } from "./orchestrator";
  * notes, and a pane reading only the first table cannot tell that from a night
  * that never ran. `dreaming_pending` holds a night whose notes are on a branch
  * that has not landed, between those two. `dreaming_project_runs` is the
- * project pass's deduplication key: the runs whose reports a night was shown.
+ * project pass's deduplication key: the runs whose reports a night was shown,
+ * and `dreaming_project_tasks` the same for closed board tasks.
  *
  * Everything here is synchronous, like every other reader of this database.
  */
@@ -179,6 +180,36 @@ export function claimProjectRuns(
   })();
 }
 
+/** A closed board task a night's project pass showed its writer. */
+export interface ProjectTaskClaim {
+  taskId: string;
+  folder: string;
+}
+
+/** Every closed task a project pass has already shown a writer. */
+export function learnedProjectTasks(): Set<string> {
+  const rows = db().prepare("SELECT task_id FROM dreaming_project_tasks").all() as { task_id: string }[];
+  return new Set(rows.map((r) => r.task_id));
+}
+
+/** Record that a night's writer was shown these tasks, on `claimProjectRuns`' trade. */
+export function claimProjectTasks(
+  night: string,
+  writerRunId: string | null,
+  tasks: readonly ProjectTaskClaim[],
+  now = Date.now(),
+): number {
+  const insert = db().prepare(
+    `INSERT OR IGNORE INTO dreaming_project_tasks (task_id, night, writer_run, folder, claimed_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  );
+  return db().transaction(() => {
+    let claimed = 0;
+    for (const task of tasks) claimed += insert.run(task.taskId, night, writerRunId, task.folder, now).changes;
+    return claimed;
+  })();
+}
+
 /** A night's selection whose notes are on a branch that has not landed. */
 export interface PendingLanding {
   runId: string;
@@ -187,6 +218,8 @@ export interface PendingLanding {
   selected: SignatureRollup[];
   /** The runs its project pass was shown, claimed with the signatures when the branch lands. */
   projectRuns: ProjectRunClaim[];
+  /** The closed tasks its project pass was shown, claimed with them. */
+  projectTasks: ProjectTaskClaim[];
   createdAt: number;
   /** When the branch was last put in the merge queue, or null if it never was. */
   attemptedAt: number | null;
@@ -208,20 +241,22 @@ export function recordPendingLanding(
   rollups: readonly SignatureRollup[],
   now = Date.now(),
   projectRuns: readonly ProjectRunClaim[] = [],
+  projectTasks: readonly ProjectTaskClaim[] = [],
 ): void {
   db()
     .prepare(
-      `INSERT OR REPLACE INTO dreaming_pending (run_id, night, selected, created_at, attempted_at, project_runs)
-       VALUES (?, ?, ?, ?, NULL, ?)`,
+      `INSERT OR REPLACE INTO dreaming_pending
+         (run_id, night, selected, created_at, attempted_at, project_runs, project_tasks)
+       VALUES (?, ?, ?, ?, NULL, ?, ?)`,
     )
-    .run(runId, night, JSON.stringify(rollups), now, JSON.stringify(projectRuns));
+    .run(runId, night, JSON.stringify(rollups), now, JSON.stringify(projectRuns), JSON.stringify(projectTasks));
 }
 
 /** Oldest first, so a settle works through them in the order they were started. */
 export function pendingLandings(): PendingLanding[] {
   const rows = db()
     .prepare(
-      `SELECT run_id, night, selected, created_at, attempted_at, project_runs
+      `SELECT run_id, night, selected, created_at, attempted_at, project_runs, project_tasks
          FROM dreaming_pending ORDER BY created_at, rowid`,
     )
     .all() as Record<string, unknown>[];
@@ -230,6 +265,7 @@ export function pendingLandings(): PendingLanding[] {
     night: String(r.night),
     selected: JSON.parse(String(r.selected)) as SignatureRollup[],
     projectRuns: typeof r.project_runs === "string" ? (JSON.parse(r.project_runs) as ProjectRunClaim[]) : [],
+    projectTasks: typeof r.project_tasks === "string" ? (JSON.parse(r.project_tasks) as ProjectTaskClaim[]) : [],
     createdAt: Number(r.created_at),
     attemptedAt: (r.attempted_at as number | null) ?? null,
   }));
@@ -240,8 +276,8 @@ export function markLandingAttempted(runId: string, at = Date.now()): void {
 }
 
 /**
- * Move a pending selection into `dreaming_notes`, and its project runs into
- * `dreaming_project_runs`, and delete the pending row, as one transaction so a
+ * Move a pending selection into `dreaming_notes`, and its project runs and
+ * tasks into their tables, and delete the pending row, as one transaction so a
  * crash between them cannot leave a signature claimed and also still pending,
  * or pending with no claim after the row is gone.
  * Returns how many signatures were newly claimed; 0 when the row was already
@@ -253,6 +289,7 @@ export function claimPendingLanding(runId: string, now = Date.now()): number {
     if (!pending) return 0;
     const claimed = claimSignatures(pending.night, runId, pending.selected, now);
     claimProjectRuns(pending.night, runId, pending.projectRuns, now);
+    claimProjectTasks(pending.night, runId, pending.projectTasks, now);
     db().prepare("DELETE FROM dreaming_pending WHERE run_id = ?").run(runId);
     return claimed;
   })();

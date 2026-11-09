@@ -99,7 +99,13 @@
   in `usagefoundry.db` should show the night; `grep -rl "^repo:" "/workspace2/1
   Projects"` should list a note per repository; and the next run started in
   one of them should log "The opening prompt names <name>'s project note" and
-  carry `projectNote` on its first `iteration` event.
+  carry `projectNote` on its first `iteration` event. The board half is as
+  unseen: no night has been shown closed tasks, written a `## Keeps breaking`
+  entry or a `REGRESSION` line, and `landedRunPaths` has not been run against a
+  real landed run. Settle with `SELECT count(*) FROM dreaming_project_tasks`
+  after that night, and `SELECT task_id, outcome, filed_task_id FROM
+  dreaming_regressions` once a night has reported a regression, checking any
+  filed task's two ids by hand.
 
 - **No real Dreaming night has landed through the merge queue**: the code that
   queues a night's branch and claims after it (`dreamingLanding.ts`) has run only

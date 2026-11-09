@@ -1,7 +1,9 @@
 import path from "node:path";
 
 import { db } from "./db";
-import { TERMINAL_STATUSES } from "./orchestrator";
+import { landedRunPaths } from "./diff";
+import { TERMINAL_STATUSES, type RunRow } from "./orchestrator";
+import { createTask, getTask } from "./tasks";
 
 /**
  * Dreaming's project pass: what the night's writer is shown about the work runs
@@ -28,6 +30,18 @@ import { TERMINAL_STATUSES } from "./orchestrator";
  * unclaimed and age out of the window rather than queueing for ever — this is
  * learning, not accounting, and yesterday's runs are the ones a run starting
  * tomorrow most resembles.
+ *
+ * ## The board beside the reports
+ *
+ * Tasks closed on the board are shown too, on the same terms and with their own
+ * key, because a task carries what a report often does not: why the work was
+ * asked for, the notes left on it, and the earlier tasks it names. The board is
+ * also never swept, where a run's events go after thirty days. A task that
+ * names an earlier one is shown that task beside it, because the writer cannot
+ * query the board, and a task whose text says it undid an earlier fix is what
+ * the note's `## Keeps breaking` section is for. When the writer reports one,
+ * `fileRegressionTasks` checks from the landed commits whether either fix
+ * changed a test file and files a task for a test where neither did.
  */
 
 /** How far back a night looks for runs it has not read. Also the most a run waits to be read. */
@@ -35,6 +49,9 @@ export const LOOKBACK_DAYS = 7;
 
 /** Runs a night shows the writer for one repository. */
 export const RUNS_PER_REPOSITORY = 20;
+
+/** Closed tasks a night shows the writer for one repository. */
+export const TASKS_PER_REPOSITORY = 30;
 
 /** How much of a run's task and of its final report the writer is shown. */
 const TASK_CHARS = 400;
@@ -54,11 +71,37 @@ export interface ProjectRun {
   report: string;
 }
 
-/** One repository's runs for one night. */
+/** An earlier task a closed task names by its id. */
+export interface CitedTask {
+  taskId: string;
+  title: string;
+  status: string;
+  closedAt: number | null;
+}
+
+/** One task closed on the board, as the writer is shown it. */
+export interface ProjectTask {
+  taskId: string;
+  /** The folder the task was filed against, as an absolute path. */
+  folder: string;
+  title: string;
+  body: string;
+  status: string;
+  closedAt: number;
+  /** Its last notes, oldest first. */
+  notes: string[];
+  /** The runs started for it or that completed it. */
+  runIds: string[];
+  /** Earlier tasks its title, text or notes name by id. */
+  cites: CitedTask[];
+}
+
+/** One repository's runs and closed tasks for one night. */
 export interface ProjectBatch {
   /** The repository's folder name, which is what its project note's `repo:` field holds. */
   name: string;
   runs: ProjectRun[];
+  tasks: ProjectTask[];
 }
 
 /**
@@ -87,8 +130,108 @@ export function groupProjectRuns(
     byName.set(name, list);
   }
   return [...byName]
-    .map(([name, list]) => ({ name, runs: list }))
+    .map(([name, list]) => ({ name, runs: list, tasks: [] as ProjectTask[] }))
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * `batches` with each repository's unread closed tasks added, newest close
+ * first and capped, on `groupProjectRuns`' rules: grouped by the folder's name,
+ * and the vault's own tasks left out. A repository with closed tasks and no
+ * unread run gets a batch of its own.
+ */
+export function withProjectTasks(
+  batches: readonly ProjectBatch[],
+  tasks: readonly ProjectTask[],
+  o: { learned: ReadonlySet<string>; vaultRoot: string | null; perRepository?: number },
+): ProjectBatch[] {
+  const perRepository = o.perRepository ?? TASKS_PER_REPOSITORY;
+  const byName = new Map(batches.map((b) => [b.name, { ...b, tasks: [...b.tasks] }]));
+  for (const task of [...tasks].sort((a, b) => b.closedAt - a.closedAt)) {
+    if (o.learned.has(task.taskId)) continue;
+    if (o.vaultRoot !== null && insideOrEqual(o.vaultRoot, task.folder)) continue;
+    const name = path.posix.basename(task.folder.replace(/\/+$/, ""));
+    if (name === "") continue;
+    const batch = byName.get(name) ?? { name, runs: [], tasks: [] };
+    if (batch.tasks.length < perRepository) batch.tasks.push(task);
+    byName.set(name, batch);
+  }
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The tasks of `ids` that `text` names, by a full id or the eight-character
+ * prefix runs and people write, other than `selfId`.
+ *
+ * A prefix that matches two tasks names neither: shown the wrong earlier task,
+ * the writer would record a regression of something that never broke. A
+ * commit's short hash can collide with a task's prefix, but at a few thousand
+ * tasks against 2^32 prefixes that is not a rate worth a rule.
+ */
+export function citedTaskIds(text: string, selfId: string, ids: readonly string[]): string[] {
+  const found = new Set<string>();
+  const pattern = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\b/g;
+  for (const match of text.toLowerCase().matchAll(pattern)) {
+    const named = ids.filter((id) => id.startsWith(match[0]));
+    if (named.length === 1 && named[0] !== selfId) found.add(named[0]);
+  }
+  return [...found];
+}
+
+/**
+ * Tasks closed within the look-back on a folder, with their last two notes,
+ * their runs and the earlier tasks they name. `learned` is filtered by
+ * `withProjectTasks`, so the query does not need the ledger.
+ */
+export function closedProjectTasks(now: number): ProjectTask[] {
+  const since = now - LOOKBACK_DAYS * 86_400_000;
+  const all = db().prepare("SELECT id, title, status, closed_at, created_at FROM tasks").all() as {
+    id: string;
+    title: string;
+    status: string;
+    closed_at: number | null;
+    created_at: number;
+  }[];
+  const byId = new Map(all.map((t) => [t.id, t]));
+  const ids = all.map((t) => t.id);
+  const closed = db()
+    .prepare(
+      `SELECT id, title, body, status, folder, closed_at, created_at, completed_by_run_id
+         FROM tasks
+        WHERE status IN ('done', 'dropped') AND closed_at >= ? AND folder IS NOT NULL`,
+    )
+    .all(since) as Record<string, unknown>[];
+  const notesOf = db().prepare(
+    "SELECT body FROM task_comments WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 2",
+  );
+  const runsOf = db().prepare("SELECT run_id FROM run_tasks WHERE task_id = ? ORDER BY position");
+  return closed.map((t) => {
+    const id = String(t.id);
+    const notes = (notesOf.all(id) as { body: string }[]).map((n) => n.body).reverse();
+    const runIds = [
+      ...new Set([
+        ...(runsOf.all(id) as { run_id: string }[]).map((r) => r.run_id),
+        ...(t.completed_by_run_id ? [String(t.completed_by_run_id)] : []),
+      ]),
+    ];
+    const createdAt = Number(t.created_at);
+    const cites = citedTaskIds([t.title, t.body, ...notes].join("\n"), id, ids)
+      .map((cited) => byId.get(cited)!)
+      // Only an earlier task can be one this task undid.
+      .filter((c) => c.created_at < createdAt)
+      .map((c) => ({ taskId: c.id, title: c.title, status: c.status, closedAt: c.closed_at }));
+    return {
+      taskId: id,
+      folder: String(t.folder),
+      title: String(t.title),
+      body: String(t.body ?? ""),
+      status: String(t.status),
+      closedAt: Number(t.closed_at),
+      notes,
+      runIds,
+      cites,
+    };
+  });
 }
 
 /** Whether `vaultRoot` is `repository` or sits inside it, in which case the run worked on the vault. */
@@ -144,6 +287,22 @@ function reportText(payload: string): string {
   }
 }
 
+/** One closed task as the writer is shown it, with the earlier tasks it names. */
+function renderTask(task: ProjectTask): string {
+  const day = (at: number | null) => (at === null ? "not closed" : `closed ${new Date(at).toISOString().slice(0, 10)}`);
+  const runs = task.runIds.length > 0 ? `, runs ${task.runIds.map((id) => id.slice(0, 8)).join(" ")}` : "";
+  return [
+    `#### Task ${task.taskId.slice(0, 8)}: ${task.status}, ${day(task.closedAt)}${runs}`,
+    "",
+    `Title: ${excerpt(task.title, 300)}`,
+    ...(task.body.trim() ? ["", "Text:", "```", excerpt(task.body, TASK_CHARS), "```"] : []),
+    ...(task.notes.length > 0 ? ["", "Last notes:", "```", task.notes.map((n) => excerpt(n, 500)).join("\n---\n"), "```"] : []),
+    ...task.cites.map(
+      (c) => `Names earlier task ${c.taskId.slice(0, 8)} (${c.status}, ${day(c.closedAt)}): ${excerpt(c.title, 200)}`,
+    ),
+  ].join("\n");
+}
+
 /** A run-written text cut to `max` characters, said to be cut where it was. */
 function excerpt(text: string, max: number): string {
   const trimmed = text.trim();
@@ -162,6 +321,9 @@ function excerpt(text: string, max: number): string {
  * section. A report is what a run said, not what is true, so it is attributed.
  * And leave out what the repository's own docs say, because every run there
  * reads those already, which is the redundancy TokenEconomizer's manual had.
+ * Beside those, the `REGRESSION` line's exact form, because
+ * `fileRegressionTasks` files a board task from it, and the sentence that a
+ * citation alone is not one, because most citations are not.
  */
 export function buildProjectSection(batches: readonly ProjectBatch[], night: string): string {
   const repositories = batches
@@ -189,7 +351,12 @@ export function buildProjectSection(batches: readonly ProjectBatch[], night: str
           ].join("\n");
         })
         .join("\n\n");
-      return [`### ${batch.name} (${batch.runs.length} run${batch.runs.length === 1 ? "" : "s"})`, "", runs].join("\n");
+      const tasks = batch.tasks.map(renderTask).join("\n\n");
+      const counts = [
+        `${batch.runs.length} run${batch.runs.length === 1 ? "" : "s"}`,
+        `${batch.tasks.length} closed task${batch.tasks.length === 1 ? "" : "s"}`,
+      ].join(", ");
+      return [`### ${batch.name} (${counts})`, ...(runs ? ["", runs] : []), ...(tasks ? ["", tasks] : [])].join("\n");
     })
     .join("\n\n");
 
@@ -197,9 +364,11 @@ export function buildProjectSection(batches: readonly ProjectBatch[], night: str
     `## Projects`,
     ``,
     `Below, grouped by repository, are work runs that finished in this install up to`,
-    `the night of ${night} and that no earlier night has read: each run's task as it`,
-    `was given, how it ended, and its own final report. The point is that a run`,
-    `starting in that repository later knows what these runs had to find out.`,
+    `the night of ${night} and that no earlier night has read, each with its task as`,
+    `it was given, how it ended and its own final report, and the tasks closed on`,
+    `this install's board in the same days, each with its text, its last notes and`,
+    `the earlier tasks it names. The point is that a run starting in that`,
+    `repository later knows what this work had to find out.`,
     ``,
     `For each repository, find its project note: the note whose frontmatter has`,
     `\`type: project\` and \`repo:\` set to the repository's name as given in its`,
@@ -233,6 +402,20 @@ export function buildProjectSection(batches: readonly ProjectBatch[], night: str
     `that supports. If a repository's runs taught nothing a later run could use,`,
     `write nothing for it.`,
     ``,
+    `Some tasks name an earlier task by id, and that task is shown beside them.`,
+    `Where a task's own text says it undid, reintroduced or regressed what the`,
+    `earlier task fixed, record it in the note's \`## Keeps breaking\` section: what`,
+    `broke, where, and both task ids. That section is the list of fragile spots a`,
+    `run should know before it touches them. A citation alone is not a regression;`,
+    `most tasks name others for other reasons. For each regression you record, also`,
+    `end your final message with one line, exactly:`,
+    ``,
+    `REGRESSION <task id> undoes <earlier task id>`,
+    ``,
+    `with the 8-character ids as shown. This app then checks whether either fix`,
+    `changed a test file and files a board task for a regression test where neither`,
+    `did, so write the line only for a regression the task's text states.`,
+    ``,
     `When you are done, regenerate the vault's index if its conventions ask you to,`,
     `and end your final message with one line for each repository whose note you`,
     `wrote, exactly:`,
@@ -248,3 +431,198 @@ export function buildProjectSection(batches: readonly ProjectBatch[], night: str
     repositories,
   ].join("\n");
 }
+
+/* ------------------------------------------------------------------ */
+/*               A test for a fix that was undone                      */
+/* ------------------------------------------------------------------ */
+
+/** One `REGRESSION <task> undoes <earlier>` line a night's writer reported, ids as written. */
+export interface RegressionLine {
+  task: string;
+  earlier: string;
+}
+
+/**
+ * The `REGRESSION` lines of a night's report, tolerant of the bullet or
+ * backticks a model adds, as `scanNoteLines` is. Anything else on the line is
+ * a different sentence and is dropped rather than guessed at, because a line
+ * read wrongly files a task on somebody's board.
+ */
+export function parseRegressionLines(report: string): RegressionLine[] {
+  const lines: RegressionLine[] = [];
+  for (const raw of report.split("\n")) {
+    const line = raw.trim().replace(/^[-*]\s*/, "").replace(/`/g, "");
+    const m = /^REGRESSION\s+([0-9a-f-]{8,36})\s+undoes\s+([0-9a-f-]{8,36})\s*$/i.exec(line);
+    if (m) lines.push({ task: m[1].toLowerCase(), earlier: m[2].toLowerCase() });
+  }
+  return lines;
+}
+
+/** Whether a changed path is a test, by the layouts of the repositories this app works on. */
+export function isTestPath(p: string): boolean {
+  const lower = p.toLowerCase();
+  return (
+    /(^|\/)(tests?|__tests__|specs?)\//.test(lower) ||
+    /\.(test|spec)\.[cm]?[jt]sx?$/.test(lower) ||
+    /_test\.(go|py|rs|rb)$/.test(lower) ||
+    /(^|\/)test_[^/]+\.py$/.test(lower) ||
+    /tests?\.swift$/.test(lower)
+  );
+}
+
+export type RegressionVerdict = "tested" | "untested" | "unknown";
+
+/**
+ * Whether a regression gets a task for a test.
+ *
+ * Either fix having changed a test file files nothing: the earlier one shipped
+ * with a test, or the second one added one. Both having changed none is the
+ * case the task is for. Anything unread files nothing too, because a task
+ * filed on a guess is work a loop on that board may start and pay for.
+ */
+export function regressionVerdict(fix: { task: boolean | null; earlier: boolean | null }): RegressionVerdict {
+  if (fix.task === true || fix.earlier === true) return "tested";
+  if (fix.task === false && fix.earlier === false) return "untested";
+  return "unknown";
+}
+
+/**
+ * Whether the landed work of a task's runs changed a test file, or null where
+ * none of it can be read: a run that never landed, or commits that are gone.
+ */
+export async function taskFixChangedTests(taskId: string): Promise<boolean | null> {
+  const runs = db()
+    .prepare(
+      `SELECT repo_root, worktree_base, landed_tip, landed_commit FROM runs
+        WHERE landed_commit IS NOT NULL
+          AND (id IN (SELECT run_id FROM run_tasks WHERE task_id = ?)
+               OR id = (SELECT completed_by_run_id FROM tasks WHERE id = ?))`,
+    )
+    .all(taskId, taskId) as Pick<RunRow, "repo_root" | "worktree_base" | "landed_tip" | "landed_commit">[];
+  let read = false;
+  for (const run of runs) {
+    const paths = await landedRunPaths(run);
+    if (paths === null) continue;
+    read = true;
+    if (paths.some(isTestPath)) return true;
+  }
+  return read ? false : null;
+}
+
+/** The one task `token` names by full id or prefix, or null where it names none or several. */
+function taskNamed(ids: readonly string[], token: string): string | null {
+  const named = ids.filter((id) => id.startsWith(token));
+  return named.length === 1 ? named[0] : null;
+}
+
+/**
+ * File a board task for a regression test wherever a finished night reported
+ * a regression and neither fix changed a test file. Returns how many it filed.
+ *
+ * Each regression is decided once, keyed on the task that says it undid the
+ * earlier fix, and the decision is recorded whatever it was, so an unknown is
+ * not asked again every minute. Only a night whose run completed is read: a
+ * stopped night is the operator's veto here as it is for its branch. The task
+ * is filed as a run's, the night's, under the regression task, on the
+ * regression task's folder, because that is the board a run there reads.
+ * Recorded and filed in one synchronous transaction after the checks, so a
+ * second tick that reached the same line while the first awaited git files
+ * nothing.
+ */
+export async function fileRegressionTasks(
+  o: { now?: number; fixChangedTests?: (taskId: string) => Promise<boolean | null> } = {},
+): Promise<number> {
+  const now = o.now ?? Date.now();
+  const check = o.fixChangedTests ?? taskFixChangedTests;
+  const nights = db()
+    .prepare(
+      `SELECT id, origin_ref FROM runs
+        WHERE origin_ref LIKE 'dreaming:%' AND status = 'completed' AND finished_at >= ?`,
+    )
+    .all(now - LOOKBACK_DAYS * 86_400_000) as { id: string; origin_ref: string }[];
+  const lastReport = db().prepare(
+    "SELECT payload FROM run_events WHERE run_id = ? AND kind = 'assistant' ORDER BY id DESC LIMIT 1",
+  );
+  const decided = db().prepare("SELECT 1 FROM dreaming_regressions WHERE task_id = ?");
+  let ids: string[] | null = null;
+  let filed = 0;
+  for (const night of nights) {
+    const event = lastReport.get(night.id) as { payload: string } | undefined;
+    for (const line of event ? parseRegressionLines(reportText(event.payload)) : []) {
+      ids ??= (db().prepare("SELECT id FROM tasks").all() as { id: string }[]).map((r) => r.id);
+      const taskId = taskNamed(ids, line.task);
+      const earlierId = taskNamed(ids, line.earlier);
+      if (!taskId || !earlierId || taskId === earlierId || decided.get(taskId)) continue;
+      const verdict = regressionVerdict({ task: await check(taskId), earlier: await check(earlierId) });
+      if (recordRegression({ taskId, earlierId, nightRunId: night.id, night: night.origin_ref.slice("dreaming:".length), verdict, now })) {
+        filed++;
+      }
+    }
+  }
+  return filed;
+}
+
+/** Record one decision and file its task if it is `untested`; true when a task was filed. */
+function recordRegression(o: {
+  taskId: string;
+  earlierId: string;
+  nightRunId: string;
+  night: string;
+  verdict: RegressionVerdict;
+  now: number;
+}): boolean {
+  return db().transaction(() => {
+    const claimed = db()
+      .prepare(
+        `INSERT OR IGNORE INTO dreaming_regressions
+           (task_id, earlier_task_id, writer_run, outcome, filed_task_id, decided_at)
+         VALUES (?, ?, ?, ?, NULL, ?)`,
+      )
+      .run(o.taskId, o.earlierId, o.nightRunId, o.verdict, o.now);
+    if (claimed.changes === 0 || o.verdict !== "untested") return false;
+    const task = getTask(o.taskId);
+    const earlier = getTask(o.earlierId);
+    if (!task || !earlier) return false;
+    const filed = createTask({
+      title: `Add a regression test for: ${oneLine(earlier.title, 160)}`,
+      body: regressionTaskBody(task, earlier, o.night, o.nightRunId),
+      priority: "normal",
+      origin: "run",
+      mountId: task.mountId,
+      folder: task.folder,
+      createdByRunId: o.nightRunId,
+      parentTaskId: task.id,
+      operatorOnly: false,
+    });
+    if (!filed.ok) {
+      console.error(`[usagefoundry] dreaming could not file a regression test task: ${filed.error}`);
+      return false;
+    }
+    db().prepare("UPDATE dreaming_regressions SET filed_task_id = ? WHERE task_id = ?").run(filed.task.id, o.taskId);
+    return true;
+  })();
+}
+
+function oneLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`;
+}
+
+/** The filed task's brief, which a future run reads with no other context. */
+export function regressionTaskBody(
+  task: { id: string; title: string },
+  earlier: { id: string; title: string },
+  night: string,
+  nightRunId: string,
+): string {
+  const t = task.id.slice(0, 8);
+  const e = earlier.id.slice(0, 8);
+  return [
+    `Task ${t} ("${oneLine(task.title, 200)}") says it undid what task ${e} ("${oneLine(earlier.title, 200)}") had fixed, and neither fix changed a test file: the landed commits of the runs behind ${e} and ${t} touch no path that looks like a test. Nothing stops the next change from undoing it again.`,
+    ``,
+    `Add a test that fails if ${e}'s fix is undone, and say in the test why it exists. Read both tasks first: the fix to protect is whatever ${t} restored.`,
+    ``,
+    `Filed by Dreaming's night of ${night} (run ${nightRunId.slice(0, 8)}) from that run's REGRESSION line. The regression is that run's reading of the two tasks, and "no test" is a match on file paths, so check both before working this.`,
+  ].join("\n");
+}
+

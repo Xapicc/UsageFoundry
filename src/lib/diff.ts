@@ -581,6 +581,34 @@ async function rangeDiff(run: RunRow): Promise<RunDiff> {
 }
 
 /**
+ * The paths a landed run changed, or null where nothing it landed can be read.
+ *
+ * Evidence on `wholeCommitDiff`'s terms: null is "no evidence", never "it
+ * changed nothing". The run's own range, `<base>...<landed tip>`, is asked
+ * first because it is the run's commits whatever the land strategy; the landed
+ * commit's own change is the fallback for when those commits are gone, which
+ * is the whole change for a squash or a merge and only the last commit for a
+ * fast-forward. Names only, so the byte budget is never what decides.
+ */
+export async function landedRunPaths(
+  run: Pick<RunRow, "repo_root" | "worktree_base" | "landed_tip" | "landed_commit">,
+): Promise<string[] | null> {
+  const repoRoot = run.repo_root ? repoPathFor(run.repo_root) : null;
+  if (!repoRoot) return null;
+  const ranges = [
+    ...(run.worktree_base && run.landed_tip ? [`${run.worktree_base}...${run.landed_tip}`] : []),
+    ...(run.landed_commit ? [`${run.landed_commit}^..${run.landed_commit}`] : []),
+  ];
+  for (const range of ranges) {
+    const names = await git(repoRoot, ["diff", ...DIFF_FLAGS, "--name-only", "-z", range], {
+      maxBytes: MAX_DIFF_BYTES,
+    });
+    if (names.ok) return names.stdout.split("\0").filter((p) => p !== "");
+  }
+  return null;
+}
+
+/**
  * One commit's own change against its first parent, in the shape `diffAsText`
  * renders, or null when any part of it cannot be read.
  *

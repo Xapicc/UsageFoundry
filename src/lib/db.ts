@@ -2834,6 +2834,36 @@ function migrate(db: Database.Database) {
   // before the project pass, which held signatures only.
   addColumn(db, "dreaming_pending", "project_runs", "TEXT");
 
+  // The closed board tasks a night's project pass showed its writer, on
+  // `dreaming_project_runs`' rule and claimed with it. `folder` is the task's.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS dreaming_project_tasks (
+      task_id     TEXT PRIMARY KEY,
+      night       TEXT NOT NULL,
+      writer_run  TEXT,
+      folder      TEXT NOT NULL,
+      claimed_at  INTEGER NOT NULL
+    );
+  `);
+  addColumn(db, "dreaming_pending", "project_tasks", "TEXT");
+
+  // A regression a night's writer reported, decided once: the task that says
+  // it undid an earlier task's fix, whether either fix changed a test file
+  // (`tested`, `untested`, `unknown`), and the board task filed for a test when
+  // neither did. Keyed on the regressing task so a later night, or a second
+  // tick, never files a second test task for it; an `unknown` is recorded too,
+  // so it is not asked again every minute.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS dreaming_regressions (
+      task_id          TEXT PRIMARY KEY,
+      earlier_task_id  TEXT NOT NULL,
+      writer_run       TEXT NOT NULL,
+      outcome          TEXT NOT NULL,
+      filed_task_id    TEXT,
+      decided_at       INTEGER NOT NULL
+    );
+  `);
+
   // Dreaming's cursor was a `YYYY-MM-DD` day key and is now an instant under a
   // different key, because a day key closed the whole day a boot landed in and
   // so stopped the nightly pass firing at all on any day the server restarted.

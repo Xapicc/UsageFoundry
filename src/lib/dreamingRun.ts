@@ -2,15 +2,20 @@ import { db, getJSON, setJSON } from "./db";
 import { dayKey, scanDreaming, selectWritable, type SignatureRollup } from "./dreaming";
 import {
   buildProjectSection,
+  closedProjectTasks,
+  fileRegressionTasks,
   finishedProjectRuns,
   groupProjectRuns,
+  withProjectTasks,
   type ProjectBatch,
 } from "./dreamingProjects";
 import { settleDreamingLandings } from "./dreamingLanding";
 import {
   claimProjectRuns,
+  claimProjectTasks,
   claimSignatures,
   learnedProjectRuns,
+  learnedProjectTasks,
   pendingLandings,
   recordNight,
   recordNotePath,
@@ -477,10 +482,11 @@ export async function runDreamingNight(opts: {
   ).slice(0, Math.max(1, settings.dreamingMaxPerNight));
   // Read after the settle above for the same reason as the signatures: a land
   // it just claimed has taken its project runs off the list.
-  const projects = groupProjectRuns(finishedProjectRuns(now), {
-    learned: learnedProjectRuns(),
-    vaultRoot: root.root,
-  });
+  const projects = withProjectTasks(
+    groupProjectRuns(finishedProjectRuns(now), { learned: learnedProjectRuns(), vaultRoot: root.root }),
+    closedProjectTasks(now),
+    { learned: learnedProjectTasks(), vaultRoot: root.root },
+  );
 
   if (selected.length === 0 && projects.length === 0) {
     // The success case for a write-on-recurrence policy, and the one the pane
@@ -536,6 +542,9 @@ export function startDreamingWriter(opts: {
   const projectRuns = projects.flatMap((batch) =>
     batch.runs.map((run) => ({ runId: run.runId, repository: run.repository })),
   );
+  const projectTasks = projects.flatMap((batch) =>
+    batch.tasks.map((task) => ({ taskId: task.taskId, folder: task.folder })),
+  );
   const prompt = buildDreamingPrompt(selected, night, projects);
 
   let runId: string;
@@ -588,13 +597,14 @@ export function startDreamingWriter(opts: {
     // Held, not claimed: nothing is in the vault until the branch lands, and a
     // land can be refused. The row is made before the run has done anything so
     // a crash mid-way leaves a night the next settle can find.
-    recordPendingLanding(night, runId, selected, now, projectRuns);
+    recordPendingLanding(night, runId, selected, now, projectRuns, projectTasks);
   } else {
     // Claimed *after* the run exists so the row can name it, and before the run
     // has written anything so a crash mid-way cannot hand the same signatures to
     // tomorrow. `claimSignatures` documents which way that trade runs.
     claimSignatures(night, runId, selected, now);
     claimProjectRuns(night, runId, projectRuns, now);
+    claimProjectTasks(night, runId, projectTasks, now);
   }
 
   const result: NightResult = {
@@ -733,6 +743,15 @@ export async function tickDreaming(): Promise<void> {
     await settleDreamingLandings({ revisit: false });
   } catch (err) {
     console.error("[usagefoundry] dreaming could not settle a night's landing", err);
+  }
+  // Every tick for the same reason: a night's report is final when its run
+  // ends, and the test task it calls for belongs on the board then, not when
+  // the next window opens. It does not wait for the branch to land, because
+  // the board is not the vault and a refused land changes nothing about it.
+  try {
+    await fileRegressionTasks();
+  } catch (err) {
+    console.error("[usagefoundry] dreaming could not file a regression test task", err);
   }
 
   const now = Date.now();

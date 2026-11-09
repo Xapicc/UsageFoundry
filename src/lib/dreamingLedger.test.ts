@@ -532,3 +532,121 @@ describe("project runs", () => {
     assert.equal(ledger.claimPendingLanding("old-night", 2), 1);
   });
 });
+
+/**
+ * The board half's database side: closed tasks claimed with the night's
+ * branch, the query that decides which tasks and which earlier tasks a writer
+ * is shown, and the filing of a test task from a night's report. A task filed
+ * twice, or filed from a stopped night, is work a loop on that board may start.
+ */
+describe("project tasks and regression filing", () => {
+  beforeEach(() => {
+    dbMod
+      .db()
+      .exec(
+        "DELETE FROM dreaming_project_tasks; DELETE FROM dreaming_pending; DELETE FROM dreaming_regressions; DELETE FROM task_comments; DELETE FROM run_tasks; DELETE FROM tasks;",
+      );
+  });
+
+  const addTask = (
+    id: string,
+    o: { status?: string; folder?: string | null; createdAt?: number; closedAt?: number | null; title?: string; body?: string; completedBy?: string | null } = {},
+  ) =>
+    dbMod
+      .db()
+      .prepare(
+        `INSERT INTO tasks (id, title, body, status, priority, origin, mount_id, folder, completed_by_run_id, created_at, updated_at, closed_at)
+         VALUES (?, ?, ?, ?, 'normal', 'operator', ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        o.title ?? `title ${id}`,
+        o.body ?? "",
+        o.status ?? "done",
+        o.folder === null ? null : "workspace",
+        o.folder === undefined ? "/workspace/Dockrac" : o.folder,
+        o.completedBy ?? null,
+        o.createdAt ?? 1,
+        o.createdAt ?? 1,
+        o.closedAt === undefined ? 1_800_000_000_000 - 1_000 : o.closedAt,
+      );
+
+  it("holds a branch night's tasks until it lands, then claims them once", () => {
+    const shown = [{ taskId: "task-1", folder: "/workspace/Dockrac" }];
+    ledger.recordPendingLanding("2026-11-10", "night-run", [], 1, [], shown);
+    assert.deepEqual([...ledger.learnedProjectTasks()], []);
+    ledger.claimPendingLanding("night-run", 2);
+    assert.deepEqual([...ledger.learnedProjectTasks()], ["task-1"]);
+    assert.equal(ledger.claimProjectTasks("2026-11-11", "later", shown), 0);
+  });
+
+  it("reads closed tasks with their last notes, runs and the earlier tasks they name", async () => {
+    const { closedProjectTasks } = await import("./dreamingProjects");
+    const now = 1_800_000_000_000;
+    const EARLIER = "7b444070-1111-4222-8333-444455556666";
+    const LATER = "99990000-1111-4222-8333-444455556666";
+    addTask(EARLIER, { createdAt: 10, closedAt: 20, title: "Stop asking for the list" });
+    addTask("fix-1", { createdAt: 50, body: `Undoes board task 7b444070; see 99990000.`, completedBy: "run-b" });
+    addTask(LATER, { createdAt: 60, status: "open", closedAt: null });
+    addTask("open-1", { status: "open", closedAt: null });
+    addTask("nofolder", { folder: null });
+    const note = dbMod.db().prepare("INSERT INTO task_comments (id, task_id, author, body, created_at) VALUES (?,?,?,?,?)");
+    note.run("n1", "fix-1", "run", "first", 1);
+    note.run("n2", "fix-1", "run", "second", 2);
+    note.run("n3", "fix-1", "run", "third", 3);
+    dbMod.db().prepare("INSERT INTO run_tasks (run_id, task_id, position) VALUES (?,?,?)").run("run-a", "fix-1", 0);
+
+    const tasks = closedProjectTasks(now);
+    const fix = tasks.find((t) => t.taskId === "fix-1");
+    assert.deepEqual(tasks.map((t) => t.taskId), ["fix-1"], "an open task, an old close and a folderless task are not read");
+    assert.deepEqual(fix?.notes, ["second", "third"]);
+    assert.deepEqual(fix?.runIds, ["run-a", "run-b"]);
+    // The later task it names cannot be one it undid.
+    assert.deepEqual(fix?.cites.map((c) => c.taskId), [EARLIER]);
+  });
+
+  it("files one test task for a regression neither fix tested, under the regression task, from a completed night only", async () => {
+    const { fileRegressionTasks } = await import("./dreamingProjects");
+    const now = 1_800_000_000_000;
+    const R = "11112222-1111-4222-8333-444455556666";
+    const O = "7b444070-1111-4222-8333-444455556666";
+    const T = "33334444-1111-4222-8333-444455556666";
+    const T0 = "55556666-1111-4222-8333-444455556666";
+    addTask(O, { createdAt: 10, title: "Stop asking for the list" });
+    addTask(R, { createdAt: 50, title: "Status sent first again" });
+    addTask(T, { createdAt: 51 });
+    addTask(T0, { createdAt: 52 });
+    const night = (id: string, status: string, report: string) => {
+      dbMod
+        .db()
+        .prepare(
+          "INSERT INTO runs (id, folder, prompt, status, budget, created_at, finished_at, origin_ref) VALUES (?,?,?,?,?,?,?,?)",
+        )
+        .run(id, "/workspace2", "dream", status, "{}", 1, now - 1_000, "dreaming:2026-11-10");
+      dbMod
+        .db()
+        .prepare("INSERT INTO run_events (run_id, ts, kind, payload) VALUES (?,?,?,?)")
+        .run(id, 1, "assistant", JSON.stringify({ text: report }));
+    };
+    night("night-ok", "completed", "Done.\nREGRESSION 11112222 undoes 7b444070\nREGRESSION 33334444 undoes 7b444070");
+    night("night-stopped", "stopped", "REGRESSION 55556666 undoes 7b444070");
+    const tested = new Set([T]);
+    const fixChangedTests = async (id: string) => (tested.has(id) ? true : false);
+
+    assert.equal(await fileRegressionTasks({ now, fixChangedTests }), 1);
+    const filed = dbMod.db().prepare("SELECT * FROM tasks WHERE parent_task_id = ?").all(R) as Record<string, unknown>[];
+    assert.equal(filed.length, 1);
+    assert.equal(filed[0].created_by_run_id, "night-ok");
+    assert.equal(filed[0].folder, "/workspace/Dockrac");
+    assert.equal(filed[0].status, "open");
+    assert.match(String(filed[0].title), /^Add a regression test for: Stop asking for the list$/);
+    const decisions = dbMod.db().prepare("SELECT task_id, outcome FROM dreaming_regressions ORDER BY task_id").all();
+    assert.deepEqual(decisions, [
+      { task_id: R, outcome: "untested" },
+      { task_id: T, outcome: "tested" },
+    ]);
+    // A stopped night was not read, and a second pass files nothing more.
+    assert.equal(await fileRegressionTasks({ now, fixChangedTests }), 0);
+    assert.equal((dbMod.db().prepare("SELECT count(*) AS n FROM tasks WHERE parent_task_id IS NOT NULL").get() as { n: number }).n, 1);
+  });
+});

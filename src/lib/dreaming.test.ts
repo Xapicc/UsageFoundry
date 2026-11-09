@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { dayKey, rollUp, selectWritable, signatureOf, type ErrorObservation } from "./dreaming";
-import { groupProjectRuns, type ProjectRun } from "./dreamingProjects";
+import {
+  buildProjectSection,
+  citedTaskIds,
+  groupProjectRuns,
+  isTestPath,
+  parseRegressionLines,
+  regressionTaskBody,
+  regressionVerdict,
+  withProjectTasks,
+  type ProjectRun,
+  type ProjectTask,
+} from "./dreamingProjects";
 import {
   buildDreamingPrompt,
   parseNoteLines,
@@ -310,7 +321,7 @@ describe("the project pass", () => {
   it("says the repo field must be exactly the name, because it is the only way a run finds the note", () => {
     assert.match(projectOnly, /`repo: <name>`/);
     assert.match(projectOnly, /must be exactly the name/);
-    assert.match(projectOnly, /### UsageFoundry \(1 run\)/);
+    assert.match(projectOnly, /### UsageFoundry \(1 run, 0 closed tasks\)/);
   });
 
   it("grows a project note by appending in topic sections and never licenses rewriting it", () => {
@@ -331,6 +342,139 @@ describe("the project pass", () => {
     assert.match(projectOnly, /shared tmpdir/);
     assert.match(projectOnly, /PROJECT <name> created </);
     assert.match(projectOnly, /PROJECT <name> edited </);
+  });
+});
+
+/**
+ * The board half of the project pass. A task attached to the wrong earlier task
+ * records a regression of something that never broke; a regression line read
+ * wrongly, or a test-file match that misses, files a task on somebody's board
+ * that a loop may start and pay for; one missed leaves a fix unguarded. All of
+ * it reads as a plausible note or a plausible task.
+ */
+describe("the project pass's board half", () => {
+  const ids = [
+    "7b444070-1111-4222-8333-444455556666",
+    "7b444070-9999-4222-8333-444455556666",
+    "c011fcd1-0000-4000-8000-000000000000",
+    "abcdef01-2222-4333-8444-555566667777",
+  ];
+
+  it("names a task by its prefix or full id, never by an ambiguous prefix, a commit hash or itself", () => {
+    const text =
+      "Undoes board task C011FCD1, see also abcdef01-2222-4333-8444-555566667777 and 7b444070, " +
+      "introduced by c011fcd1aa00bb11cc22dd33ee44ff5566778899.";
+    assert.deepEqual(citedTaskIds(text, "none", ids), [ids[2], ids[3]]);
+    assert.deepEqual(citedTaskIds("about c011fcd1", ids[2], ids), [], "a task does not cite itself");
+  });
+
+  const task = (taskId: string, folder: string, closedAt: number, extra: Partial<ProjectTask> = {}): ProjectTask => ({
+    taskId,
+    folder,
+    title: `Task ${taskId}`,
+    body: "",
+    status: "done",
+    closedAt,
+    notes: [],
+    runIds: [],
+    cites: [],
+    ...extra,
+  });
+
+  it("adds closed tasks to each repository's batch, newest first, without read ones or the vault's", () => {
+    const runs = groupProjectRuns(
+      [{ runId: "r1", repository: "/workspace/UsageFoundry", status: "completed", stopReason: null, needsReviewReason: null, landed: false, finishedAt: 1, task: "t", report: "r" }],
+      { learned: new Set(), vaultRoot: null },
+    );
+    const batches = withProjectTasks(
+      runs,
+      [
+        task("t-old", "/workspace/UsageFoundry", 1),
+        task("t-new", "/workspace/UsageFoundry", 3),
+        task("t-read", "/workspace/UsageFoundry", 4),
+        task("t-vault", "/workspace2", 5),
+        task("t-dock", "/workspace/Dockrac", 2),
+        task("t-over", "/workspace/UsageFoundry", 0),
+      ],
+      { learned: new Set(["t-read"]), vaultRoot: "/workspace2", perRepository: 2 },
+    );
+    assert.deepEqual(
+      batches.map((b) => [b.name, b.runs.map((r) => r.runId), b.tasks.map((t) => t.taskId)]),
+      [
+        ["Dockrac", [], ["t-dock"]],
+        ["UsageFoundry", ["r1"], ["t-new", "t-old"]],
+      ],
+    );
+  });
+
+  it("shows a task with its notes and the earlier task it names, and asks for regressions in one exact form", () => {
+    const section = buildProjectSection(
+      [
+        {
+          name: "Dockrac",
+          runs: [],
+          tasks: [
+            task("11112222-aaaa", "/workspace/Dockrac", Date.parse("2026-11-09T12:00:00Z"), {
+              title: "Every CLI command sends status first again",
+              notes: ["Found by the bug hunt", "Fixed in the client"],
+              runIds: ["99998888-run"],
+              cites: [{ taskId: "7b444070-x", title: "Stop asking for the container list on connect", status: "done", closedAt: Date.parse("2026-10-20T08:00:00Z") }],
+            }),
+          ],
+        },
+      ],
+      "2026-11-10",
+    );
+    assert.match(section, /### Dockrac \(0 runs, 1 closed task\)/);
+    assert.match(section, /#### Task 11112222: done, closed 2026-11-09, runs 99998888/);
+    assert.match(section, /Found by the bug hunt\n---\nFixed in the client/);
+    assert.match(section, /Names earlier task 7b444070 \(done, closed 2026-10-20\): Stop asking/);
+    assert.match(section, /## Keeps breaking/);
+    assert.match(section, /A citation alone is not a regression/);
+    assert.match(section, /^REGRESSION <task id> undoes <earlier task id>$/m);
+  });
+
+  it("reads a regression line however it is bulleted or quoted, and nothing that only resembles one", () => {
+    const report = [
+      "REGRESSION 11112222 undoes 7B444070",
+      "- `REGRESSION 33334444 undoes 55556666`",
+      "REGRESSION 11112222 undoes 7b444070 and also something else",
+      "regression in 11112222",
+      "NOTE 1 created x.md",
+    ].join("\n");
+    assert.deepEqual(parseRegressionLines(report), [
+      { task: "11112222", earlier: "7b444070" },
+      { task: "33334444", earlier: "55556666" },
+    ]);
+  });
+
+  it("knows a test by the layouts of the repositories here", () => {
+    for (const p of ["src/lib/land.test.ts", "cmd/dockrac/daemon_test.go", "gui/tests/prune-test.sh", "tests/test_x.py", "Sources/AppTests.swift", "web/a.spec.tsx"]) {
+      assert.equal(isTestPath(p), true, p);
+    }
+    for (const p of ["src/lib/land.ts", "docs/agent/testing.md", "scripts/test-reporter.mjs", "contest/x.go"]) {
+      assert.equal(isTestPath(p), false, p);
+    }
+  });
+
+  it("files a test task only when both fixes were read and neither changed a test", () => {
+    assert.equal(regressionVerdict({ task: false, earlier: false }), "untested");
+    assert.equal(regressionVerdict({ task: true, earlier: false }), "tested");
+    assert.equal(regressionVerdict({ task: null, earlier: true }), "tested");
+    assert.equal(regressionVerdict({ task: false, earlier: null }), "unknown");
+    assert.equal(regressionVerdict({ task: null, earlier: null }), "unknown");
+  });
+
+  it("writes a brief a run can act on with no other context, and says what it rests on", () => {
+    const body = regressionTaskBody(
+      { id: "11112222-aaaa", title: "Sends status first again" },
+      { id: "7b444070-bbbb", title: "Stop asking for the list" },
+      "2026-11-10",
+      "abcd0000-night",
+    );
+    assert.match(body, /Task 11112222 .* undid what task 7b444070/);
+    assert.match(body, /Add a test that fails if 7b444070's fix is undone/);
+    assert.match(body, /check both before working this/);
   });
 });
 

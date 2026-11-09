@@ -49,6 +49,9 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - A repository's runs are shown newest first, twenty a night, from the last seven days, and the rest age out.
 - The note is found by its `repo:` field, which is the only link between a run and its project's note.
 - The prompt is the enforcement, as on the error half, and five of its sentences are asserted in `dreaming.test.ts`.
+- Closed board tasks are read beside the reports, with a key of their own.
+- A task that names an earlier one is shown that task, and a regression the writer reports goes in the note's `## Keeps breaking` section.
+- A regression whose fixes changed no test file gets a board task for one, and the app files it, not the writer.
 - What this does not cover.
 
 ## [Landing: a night on a branch, and when its signatures are claimed](dreaming/landing.md)
