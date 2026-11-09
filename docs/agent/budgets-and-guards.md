@@ -53,4 +53,4 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 
 ## [The doors that ask `windowGuardRefusal`, and the ones that do not](budgets-and-guards/window-guard-doors.md)
 
-- Six doors ask `windowGuardRefusal` — `POST /api/runs`, the reopen route, per run the fleet pick-up and the restart notice's, the chat approval's click, and a workflow's press of Run (every block it can create) — and the later creators of workflow members (deferred nodes, loop passes, orchestrator emissions) and the dreaming pass do not, on purpose.
+- Six doors ask `windowGuardRefusal` — `POST /api/runs`, the reopen route, per run the fleet pick-up and the restart notice's, the chat approval's click, and a workflow's press of Run (every block it can create) — and the later creators of workflow members (`advanceInstanceRound`, `stepPass`, `settleBlock`'s emitted runs and `driveReviewItem`'s review fix round) and the dreaming pass do not, on purpose.
