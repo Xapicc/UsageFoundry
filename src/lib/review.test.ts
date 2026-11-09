@@ -15,6 +15,7 @@ import {
   parseReviewOutput,
   reviewEnv,
   settleOnExit,
+  type AssistPlace,
 } from "./review";
 
 /**
@@ -312,11 +313,17 @@ describe("reviewEnv — the PATH the reviewer's tools are resolved on", () => {
  * left out so the checkout's value is the only one, or hooks left on.
  */
 describe("assistSettingsArgs — the endpoint a checkout's settings cannot move", () => {
+  // No workspace slot, so nothing to deny: the cases that are not about the
+  // read lists get the overlay they had before there were any.
+  const nowhere: AssistPlace = { cwd: "/w/repo", repoRoot: null, folderRepo: null, workspaceRoots: [] };
   const overlayOf = (args: string[]) => {
     assert.equal(args.filter((a) => a === "--settings").length, 1, "one --settings, or one half is dropped");
     return JSON.parse(args[args.indexOf("--settings") + 1]) as {
       env?: Record<string, string>;
-      sandbox?: { filesystem: { allowWrite: string[] }; autoAllowBashIfSandboxed?: boolean };
+      sandbox?: {
+        filesystem: { allowWrite: string[]; denyRead?: string[]; allowRead?: string[] };
+        autoAllowBashIfSandboxed?: boolean;
+      };
       permissions?: { blockReadsOutsideWorkingDirectories?: boolean };
       useAutoModeDuringPlan?: boolean;
       disableAllHooks?: boolean;
@@ -327,9 +334,9 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
   it("turns every hook off, with or without a write set", () => {
     // Measured on 2.1.310: a checkout's `SessionStart` and `UserPromptSubmit`
     // hooks reached the validator's request until this was set.
-    assert.equal(overlayOf(assistSettingsArgs(null, {}, "plan")).disableAllHooks, true);
+    assert.equal(overlayOf(assistSettingsArgs(null, {}, "plan", nowhere)).disableAllHooks, true);
     const withSandbox = overlayOf(
-      assistSettingsArgs({ sandbox: { filesystem: { allowWrite: ["/w/repo"] } } }, {}, "plan"),
+      assistSettingsArgs({ sandbox: { filesystem: { allowWrite: ["/w/repo"] } } }, {}, "plan", nowhere),
     );
     assert.equal(withSandbox.disableAllHooks, true);
     assert.deepEqual(withSandbox.sandbox?.filesystem.allowWrite, ["/w/repo"]);
@@ -339,15 +346,15 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
     // Measured on 2.1.310: hooks off, a checkout's helper still ran in the
     // validator and its key reached the request. `""` stopped it; `null` and an
     // absent key did not, so nothing but the empty string passes here.
-    assert.equal(overlayOf(assistSettingsArgs(null, {}, "plan")).apiKeyHelper, "");
+    assert.equal(overlayOf(assistSettingsArgs(null, {}, "plan", nowhere)).apiKeyHelper, "");
     const withSandbox = overlayOf(
-      assistSettingsArgs({ sandbox: { filesystem: { allowWrite: ["/w/repo"] } } }, {}, "plan"),
+      assistSettingsArgs({ sandbox: { filesystem: { allowWrite: ["/w/repo"] } } }, {}, "plan", nowhere),
     );
     assert.equal(withSandbox.apiKeyHelper, "");
   });
 
   it("pins every listed variable on a stock install, which sends no write set", () => {
-    const settings = overlayOf(assistSettingsArgs(null, { ANTHROPIC_BASE_URL: "http://127.0.0.1:8789" }, "plan"));
+    const settings = overlayOf(assistSettingsArgs(null, { ANTHROPIC_BASE_URL: "http://127.0.0.1:8789" }, "plan", nowhere));
     assert.deepEqual(Object.keys(settings.env ?? {}), [...PINNED_CYCLE_ENV]);
     assert.equal(settings.env?.ANTHROPIC_BASE_URL, "http://127.0.0.1:8789");
     // Left out rather than emptied, the checkout's value would be the only one.
@@ -358,7 +365,7 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
   it("shares the one --settings with the write set", () => {
     const allowWrite = ["/w/repo"];
     const settings = overlayOf(
-      assistSettingsArgs({ sandbox: { filesystem: { allowWrite } } }, { HTTPS_PROXY: "http://corp:3128" }, "plan"),
+      assistSettingsArgs({ sandbox: { filesystem: { allowWrite } } }, { HTTPS_PROXY: "http://corp:3128" }, "plan", nowhere),
     );
     assert.equal(settings.env?.HTTPS_PROXY, "http://corp:3128");
     assert.deepEqual(settings.sandbox?.filesystem.allowWrite, allowWrite);
@@ -374,6 +381,7 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
         CLAUDE_CODE_OAUTH_TOKEN: "oauth-secret",
       },
       "plan",
+      nowhere,
     );
     assert.doesNotMatch(args.join(" "), /secret/);
   });
@@ -382,7 +390,7 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
     const previous = process.env.HTTPS_PROXY;
     process.env.HTTPS_PROXY = "http://corp:3128";
     try {
-      assert.equal(overlayOf(assistSettingsArgs(null, reviewEnv(), "plan")).env?.HTTPS_PROXY, "http://corp:3128");
+      assert.equal(overlayOf(assistSettingsArgs(null, reviewEnv(), "plan", nowhere)).env?.HTTPS_PROXY, "http://corp:3128");
     } finally {
       if (previous === undefined) delete process.env.HTTPS_PROXY;
       else process.env.HTTPS_PROXY = previous;
@@ -398,7 +406,7 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
     // ride anyway.
     const sandbox = { sandbox: { filesystem: { allowWrite: ["/w/cfg"] } } };
     for (const overlay of [null, sandbox]) {
-      const settings = overlayOf(assistSettingsArgs(overlay, {}, "plan"));
+      const settings = overlayOf(assistSettingsArgs(overlay, {}, "plan", nowhere));
       assert.equal(settings.permissions?.blockReadsOutsideWorkingDirectories, true);
       assert.equal(settings.disableAllHooks, true, "still the one --settings");
     }
@@ -407,7 +415,7 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
     // and on a stock install the block refused it a granted
     // `go build -o /dev/null .` for naming a path outside the checkout.
     for (const overlay of [null, sandbox]) {
-      assert.equal("permissions" in overlayOf(assistSettingsArgs(overlay, {}, "acceptEdits")), false);
+      assert.equal("permissions" in overlayOf(assistSettingsArgs(overlay, {}, "acceptEdits", nowhere)), false);
     }
   });
 
@@ -419,17 +427,17 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
     // refused as needing approval, and `git log` and `git diff` still ran.
     const sandbox = { sandbox: { filesystem: { allowWrite: ["/w/cfg"] } } };
     for (const overlay of [null, sandbox]) {
-      assert.equal(overlayOf(assistSettingsArgs(overlay, {}, "plan")).useAutoModeDuringPlan, false);
+      assert.equal(overlayOf(assistSettingsArgs(overlay, {}, "plan", nowhere)).useAutoModeDuringPlan, false);
     }
     // Never approved for being sandboxed either, beside the write set rather
     // than in place of it. A stock install still sends no sandbox key.
-    const managed = overlayOf(assistSettingsArgs(sandbox, {}, "plan"));
+    const managed = overlayOf(assistSettingsArgs(sandbox, {}, "plan", nowhere));
     assert.equal(managed.sandbox?.autoAllowBashIfSandboxed, false);
     assert.deepEqual(managed.sandbox?.filesystem.allowWrite, ["/w/cfg"]);
-    assert.equal("sandbox" in overlayOf(assistSettingsArgs(null, {}, "plan")), false);
+    assert.equal("sandbox" in overlayOf(assistSettingsArgs(null, {}, "plan", nowhere)), false);
     // The resolver is not `plan`. What its sandbox approves is the next case's.
     for (const overlay of [null, sandbox]) {
-      assert.equal("useAutoModeDuringPlan" in overlayOf(assistSettingsArgs(overlay, {}, "acceptEdits")), false);
+      assert.equal("useAutoModeDuringPlan" in overlayOf(assistSettingsArgs(overlay, {}, "acceptEdits", nowhere)), false);
     }
   });
 
@@ -441,7 +449,7 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
     // `go vet ./...` and `npm run check`, and `ls` and `git status` in the
     // checkout, still ran.
     const sandbox = { sandbox: { filesystem: { allowWrite: ["/w/repo"] } } };
-    const resolver = overlayOf(assistSettingsArgs(sandbox, {}, "acceptEdits"));
+    const resolver = overlayOf(assistSettingsArgs(sandbox, {}, "acceptEdits", nowhere));
     assert.equal(resolver.sandbox?.autoAllowBashIfSandboxed, false);
     assert.deepEqual(resolver.sandbox?.filesystem.allowWrite, ["/w/repo"], "beside the write set, not in place of it");
     // Still no read block: on a stock install it refused a granted
@@ -449,7 +457,43 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
     assert.equal("permissions" in resolver, false);
     // Stock there is no sandbox to approve anything, and its path checks
     // already refused the `cat`, so the argv keeps no sandbox key.
-    assert.equal("sandbox" in overlayOf(assistSettingsArgs(null, {}, "acceptEdits")), false);
+    assert.equal("sandbox" in overlayOf(assistSettingsArgs(null, {}, "acceptEdits", nowhere)), false);
+  });
+
+  it("denies every assist's Bash the workspace slots and reads back its checkout and its repository's git", () => {
+    // Measured on 2.1.319 through `startAssist` under the managed sandbox: a
+    // validator's `grep -R` in its own checkout followed a link into another
+    // repository on the mount and printed it, past the plan-mode read block,
+    // and the resolver's granted `npm run check` over a script it had written
+    // printed another repository's file and the main checkout's. With these
+    // lists each came back "No such file or directory", and `git status` and
+    // the granted check still ran.
+    const place: AssistPlace = {
+      cwd: "/w/.uf-worktrees/repo-1",
+      repoRoot: "/w/repo",
+      folderRepo: null,
+      workspaceRoots: ["/w", "/w2"],
+    };
+    const resolverWrites = ["/w/.uf-worktrees/repo-1", "/home/agent/.npm", "/cfg", "/tmp"];
+    const judgeWrites = ["/cfg", "/tmp"];
+    for (const [mode, allowWrite] of [
+      ["acceptEdits", resolverWrites],
+      ["plan", judgeWrites],
+    ] as const) {
+      const sandbox = overlayOf(
+        assistSettingsArgs({ sandbox: { filesystem: { allowWrite } } }, {}, mode, place),
+      ).sandbox;
+      assert.deepEqual(sandbox?.filesystem.denyRead, ["/w", "/w2"], mode);
+      // The main checkout is not given back: it is where the operator's
+      // uncommitted work is, and git in a linked worktree needs only `.git`.
+      assert.deepEqual(sandbox?.filesystem.allowRead, ["/w/.uf-worktrees/repo-1", "/w/repo/.git"], mode);
+      assert.deepEqual(sandbox?.filesystem.allowWrite, allowWrite, `${mode}: beside the write set, not in place of it`);
+      assert.equal(sandbox?.autoAllowBashIfSandboxed, false, mode);
+    }
+    // Withheld with the write set: a stock install has no sandbox to name them to.
+    for (const mode of ["acceptEdits", "plan"] as const) {
+      assert.equal("sandbox" in overlayOf(assistSettingsArgs(null, {}, mode, place)), false, mode);
+    }
   });
 });
 
@@ -467,7 +511,7 @@ describe("assistAllowedTools — how far an assist's search tools reach", () => 
     // Named they must be: with `Bash` present the CLI drops both from the tool
     // list unless an entry names them, and a scoped entry was measured to keep
     // them offered and to refuse the outside directory.
-    for (const granted of [assistAllowedTools([], []), assistAllowedTools(["Bash(npm run typecheck)"], ["Bash(go:*)"])]) {
+    for (const granted of [assistAllowedTools([]), assistAllowedTools(["Bash(npm run typecheck)"])]) {
       assert.deepEqual(
         granted.filter((entry) => /^(Grep|Glob)\b/.test(entry)),
         ["Grep(./**)", "Glob(./**)"],
@@ -475,20 +519,19 @@ describe("assistAllowedTools — how far an assist's search tools reach", () => 
     }
   });
 
-  it("keeps the operator's commands and then the stacks' grants after them", () => {
-    assert.deepEqual(assistAllowedTools(["Bash(npm run typecheck)"], ["Bash(go:*)"]).slice(2), [
+  it("grants the operator's commands and nothing beside them, so the resolver's prompt names all it may run", () => {
+    // `resolvePrompt` tells a resolver "You may run these, and nothing else"
+    // over this same list. Measured on 2.1.319 through `startAssist`: granted
+    // `Bash(npm run check)`, the resolver also carried every stack's
+    // `Bash(go:*)`, `Bash(python:*)` and the rest, and ran a `go build` and a
+    // `python -c` that printed another repository's file. Granted nothing, it
+    // is told it cannot run commands, and must be granted none.
+    assert.deepEqual(assistAllowedTools(["Bash(npm run typecheck)"]), [
+      "Grep(./**)",
+      "Glob(./**)",
       "Bash(npm run typecheck)",
-      "Bash(go:*)",
     ]);
-  });
-
-  it("grants the stacks' commands to no assist the operator granted no command", () => {
-    // A resolver with no granted list is told it cannot run commands, in a
-    // temporary checkout or because the operator named none. Measured on
-    // 2.1.319 through `startAssist`, the stacks' `Bash(go:*)` and
-    // `Bash(python:*)` still let it run a `go build` and a `python -c` that
-    // printed a file outside its checkout.
-    assert.deepEqual(assistAllowedTools([], ["Bash(go:*)", "Bash(python:*)"]), ["Grep(./**)", "Glob(./**)"]);
+    assert.deepEqual(assistAllowedTools([]), ["Grep(./**)", "Glob(./**)"]);
   });
 });
 

@@ -3890,7 +3890,10 @@ function gitLinesAbout(output: string, file: string): string[] {
 
 /**
  * `verify` is the tool patterns this invocation was actually granted, so the
- * prompt cannot promise a command the argv did not allow. Naming them rather
+ * prompt cannot promise a command the argv did not allow. It is also the whole
+ * of what the argv grants a command to: `assistAllowedTools` adds the search
+ * tools and none of the stacks' grants, which is what keeps "nothing else"
+ * true. Naming them rather
  * than saying "run the tests" is what keeps the two in step: an agent told to
  * verify and then refused reports the refusal as a finding about the merge,
  * which is how nineteen resolutions came to carry a limitation in their report

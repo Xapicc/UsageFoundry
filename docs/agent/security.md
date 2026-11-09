@@ -154,8 +154,9 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - What it costs is a judge's reads of anything but its own checkout, and on this install that is almost nothing.
 - The resolver is left without it, and its `Grep` and `Glob` are granted for its checkout instead.
 - The resolver's sandbox approves none of its `Bash` commands for being sandboxed, through `autoAllowBashIfSandboxed: false` beside its write set.
-- What a granted command can run is accepted, and the stacks' interpreter grants stay on the resolver.
-- A resolver granted no command carries none of the stacks' grants, and keeps their denials.
+- The resolver is granted the operator's commands and none of the stacks', and keeps their denials, so its prompt names everything it may run.
+- Every assist's `Bash` is denied the workspace slots, and reads back its checkout and its repository's `.git`, through a work cycle's read lists beside its write set.
+- What a granted command can still read is accepted: the paths outside the slots, and on a stock install whatever its processes open.
 - What it does not cover.
 
 ## [What a reviewer or validator may run](security/assist-bash-writes.md)
