@@ -3404,9 +3404,10 @@ async function startResolution(
   // worktree when that tree is still standing on the branch, and otherwise
   // cuts a fresh one that has no dependency tree in it — where a check fails for
   // a reason that is not the merge, and an agent reading a missing-module error
-  // as its own bad resolution will "fix" code that was right. Empty, it keeps
-  // the stacks' commands off the argv too (`assistAllowedTools`), so nothing
-  // grants a command to a resolver the prompt tells it may run none.
+  // as its own bad resolution will "fix" code that was right. The argv grants
+  // the resolver this list and none of the stacks' commands, empty or not
+  // (`assistAllowedTools`), so a resolver the prompt tells it may run none gets
+  // none.
   const verifyTools = checkout.temporary ? [] : getSettings().resolveAllowedTools;
 
   const outcome = startAssist({
