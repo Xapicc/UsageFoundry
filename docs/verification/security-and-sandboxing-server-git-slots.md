@@ -199,6 +199,34 @@ Split out of [security-and-sandboxing-server-git-directories.md](security-and-sa
   between the run loop's pre-spawn check and the spawn still has the agent
   spawned through it (read in code, not driven).
 
+- **A link planted at a run's slot while its TokenEconomizer seed waited
+  its turn had `te` and the agent spawned through it, and neither is with
+  the change, 2026-11-09.** Board task `2dbe18b7`, branch off `7287a96f`,
+  git 2.39.5. Driven through the real `createRun` and run loop with
+  TokenEconomizer on and tool pruning `auto`, its probe and catalog
+  answered through their `globalThis` keys, `spawn` wrapped to answer the
+  agent and `te` in-process and record each cwd, and the seed queue handed
+  a head the test held: once the run's seed joined behind it, the slot was
+  replaced by a link to a directory outside the mount and the head
+  released. At `7287a96f`, `te --cwd <slot> --host claude status --json`
+  was spawned with the link as its cwd, then the agent with
+  `--permission-mode acceptEdits`, `--project-config-root <slot>` and the
+  link as its cwd. With the change no child was spawned through the link,
+  the target's listing was unchanged, the log said the deny list "was not
+  copied into this checkout", and the run failed "Refusing to spawn this
+  work cycle: the checkout at … is no longer a directory" with
+  `iterations` 0. The seed's check after its queue wait, the refusal before
+  `runIteration` and its refund each fail the test when removed alone
+  (compiled build edited in place). `slotLinkBeforeSpawn.test.ts`; drive it
+  with `npx tsc -p tsconfig.test.json --outDir .test-build/<tag> && node
+  --test .test-build/<tag>/lib/slotLinkBeforeSpawn.test.js`. Caveat: the
+  stub `te` answers `status` with no record, so `apply` and its own check
+  are not reached; the link was planted by the test, not a chat turn; a
+  Codex cycle's home wait was not driven, though the refusal comes after
+  it; and each check still precedes the spawn's own resolution of the
+  path, so a link planted in the few synchronous lines after the last one
+  still gets through.
+
 ## Not yet verified by hand
 
 - **Where a link planted between a slot's `lstat` and git's own `mkdir`
@@ -215,3 +243,14 @@ Split out of [security-and-sandboxing-server-git-directories.md](security-and-sa
   replaces the slot with a link to another checkout of the branch when the
   first `rev-parse --abbrev-ref HEAD` in it is spawned, then read where
   `commitPending`'s `add -A` ran.
+
+- **Whether `toolprune apply` runs through a link planted between the
+  seed's `te status` and its `apply`.** Board task `2dbe18b7`. Inferred:
+  no, since the seed asks `isSlotDirectory` again with no `await` before
+  `apply` is spawned. Not driven because reaching `apply` needs `te
+  status` to name a state directory under the image's fixed
+  `/home/node/.tokeneconomizer` holding an `untool_applied.json` with a
+  tool to seed. Settle in the image on `slotLinkBeforeSpawn.test.ts`'
+  harness with such a record planted there and the stub `te` planting the
+  link when `status` is spawned, then check that no `apply` was spawned
+  and the target has no `.claude/settings.local.json`.
