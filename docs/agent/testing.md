@@ -55,9 +55,14 @@ The cases in `runWriteOrder.test.ts`, listed under the section above, that pin t
 |---|---|
 | `backgroundWork.test.ts` |  |
 | `cycleDeadline.test.ts` |  |
-| `cycleEndingSentence.test.ts` |  |
 | `priorReads.test.ts` |  |
-| `resumeMissingTranscript.test.ts` |  |
+
+## [Refused resumes and the CLI's own sentences](testing/refused-resumes-and-cli-sentences.md)
+
+| Test file | Also in |
+|---|---|
+| `cycleEndingSentence.test.ts` |  |
+| `resumeMissingTranscript.test.ts` | [cycle] |
 
 ## [Dependency edges: `edgeSatisfied`, the rival pair and the restart-closed case](testing/dependency-edges-and-rivals.md)
 
