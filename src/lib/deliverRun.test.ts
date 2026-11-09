@@ -788,6 +788,34 @@ describe("neither exit nor the handoff lets a file seeding copied in leave on th
 });
 
 /**
+ * The handoff card reads the operator's checkout, and was handed the stored
+ * `runs.folder` with nothing proving it again: a link planted there since the
+ * run was created had the card read another repository's status and branch,
+ * and offer a merge command over a checkout it never looked at (board task
+ * 962b02df). The link's target is a clean clone holding the run's branch, so
+ * read through, it offers the merge; the checkout itself is dirty.
+ */
+describe("the handoff reads the operator's checkout only at the path it was created at", () => {
+  it("offers no merge through a link planted at the run's folder", async () => {
+    const s = scene("handoff-linked");
+    fs.writeFileSync(path.join(s.repo, "scratch.txt"), "the operator's own work\n");
+    const clone = path.join(root, MOUNT_DIR, "handoff-linked-clone");
+    git(root, "clone", "-q", s.repo, clone);
+    git(clone, "branch", s.branch, `origin/${s.branch}`);
+    fs.renameSync(s.repo, `${s.repo}-aside`);
+    fs.symlinkSync(clone, s.repo);
+
+    const handoff = await handoffOf(s);
+
+    assert.equal(handoff.merge, null);
+    assert.equal(
+      handoff.mergeBlocked,
+      "Could not read your checkout's status, so no merge command is offered. Check it by hand.",
+    );
+  });
+});
+
+/**
  * Which commits Deliver may leave out of the seeded-file read: what the remote
  * already has, and never what the operator's local target has.
  *

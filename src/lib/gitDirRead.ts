@@ -675,9 +675,21 @@ export async function readGitDirAgain(baseline: GitDirBaseline): Promise<GitDirR
  * the state before it first worked, so what it changed before a park or a
  * reopen is still in the comparison at its end. A failed read is stored as
  * one, so the end reports the run as unreadable rather than unchanged.
+ *
+ * `cwd` is proved again before git runs in it, because this is taken ahead of
+ * the first cycle's own proof: for a run with isolation off it is the folder
+ * proved at creation, and a link planted there since would have the target's
+ * git directory read and kept as this run's. One that fails throws, and is
+ * kept as nothing, since the cycle it would be compared after is refused.
+ * `diff.ts` is imported here rather than at the top for `handoffSeededRefusal`'s
+ * reason: it imports the orchestrator, which imports this module.
  */
 export async function recordGitDirBaseline(runId: string, cwd: string): Promise<void> {
   if (baselineOf(runId) !== null) return;
+  const { repoPathFor } = await import("./diff");
+  if (repoPathFor(cwd) === null) {
+    throw new Error(`${cwd} is gone, or no longer resolves to itself inside its mount`);
+  }
   const baseline = await readGitDirBaseline(cwd, Date.now());
   if (baseline === null) return;
   db()

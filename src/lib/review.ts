@@ -6,7 +6,7 @@ import { CLAUDE_BIN, spawnCommand } from "./config";
 import { db } from "./db";
 import { headBranchOf, isSlotDirectory } from "./git";
 import { childCredentials, deprioritiseChildForOom } from "./privsep";
-import { diffAsText, runDiff, type RunDiff } from "./diff";
+import { diffAsText, repoPathFor, runDiff, type RunDiff } from "./diff";
 import { agentsArgs, type AgentDefinition } from "./agents";
 import { installBudgetRefusal } from "./installBudget";
 import { clipToolInput } from "./logLine";
@@ -854,15 +854,21 @@ async function reviewCwd(run: RunRow): Promise<string | null> {
  * shared rather than copied. Each caller keeps its own `own` — the reviewer
  * its work directory, the validator the slot's top level — because under
  * `blockReadsOutsideWorkingDirectories` the cwd is what a judge may read.
+ *
+ * Every candidate is proved again by `repoPathFor` rather than `existsSync`,
+ * which follows a link: the operator's folder and repository root were proved
+ * once, at creation, and whatever can write the mount root can put a link
+ * there afterwards. A run with isolation off has no slot or branch to ask, so
+ * that proof is the only check its `own` gets. A path that fails it is gone.
  */
 export async function assistCwd(run: RunRow, own: string): Promise<string | null> {
   const slotStands = run.worktree_path === null || isSlotDirectory(run.worktree_path);
-  if (slotStands && fs.existsSync(own)) {
-    const { branch } = await headBranchOf(own);
-    if (!run.worktree_branch || branch === run.worktree_branch) return own;
+  const ownProved = slotStands ? repoPathFor(own) : null;
+  if (ownProved !== null) {
+    const { branch } = await headBranchOf(ownProved);
+    if (!run.worktree_branch || branch === run.worktree_branch) return ownProved;
   }
-  if (run.repo_root && fs.existsSync(run.repo_root)) return run.repo_root;
-  return fs.existsSync(run.folder) ? run.folder : null;
+  return (run.repo_root ? repoPathFor(run.repo_root) : null) ?? repoPathFor(run.folder);
 }
 
 /**

@@ -50,6 +50,7 @@ const { saveSettings } = require("./settings") as typeof import("./settings");
 const tasks = require("./tasks") as typeof import("./tasks");
 const validation = require("./validation") as typeof import("./validation");
 const review = require("./review") as typeof import("./review");
+const orchestrator = require("./orchestrator") as typeof import("./orchestrator");
 const { db } = require("./db") as typeof import("./db");
 
 saveSettings({ validateTaskCompletion: true, maxConcurrentRuns: 0 });
@@ -155,5 +156,73 @@ describe("the directory a completion check's validator is started in", () => {
     const handed = await cwdsHandedOn(t, runId, task);
 
     assert.deepEqual(handed, [slot]);
+  });
+});
+
+/**
+ * The operator's own repository root and folder, which are not a slot.
+ *
+ * Both were proved inside the mount when the run was created, and `assistCwd`
+ * then read them with `existsSync`, which follows a link: one planted at
+ * either since (by a chat turn, or a run with isolation off on the mount root)
+ * became the validator's cwd, and so what it may read (board task 962b02df).
+ * The diff is read before the cwd and proves the repository root itself, so
+ * the root is replaced in `assistRefusal`, the one call between the two; the
+ * guard is that the replacement happened at all, since a diff that read
+ * nothing never gets that far. The link's target is another repository inside
+ * the mount, which passes the containment check and fails only the realpath's
+ * equality with the stored path.
+ */
+describe("the directory a completion check's validator is started in, past the slot", () => {
+  it("is not a link planted at the repository root once the run's slot is gone", async (t) => {
+    const { repo, branch, base } = repoWithRunBranch("root-linked");
+    const { repo: target } = repoWithRunBranch("root-linked-target");
+    const slot = path.join(store, "root-linked-slot-removed");
+    const { runId, task } = completedRunAt("root-linked", repo, branch, base, slot);
+    let swapped = false;
+    t.mock.method(review, "assistRefusal", async () => {
+      fs.renameSync(repo, `${repo}-aside`);
+      fs.symlinkSync(target, repo);
+      swapped = true;
+      return null;
+    });
+
+    const handed = await cwdsHandedOn(t, runId, task);
+
+    assert.equal(swapped, true, "the repository was never replaced, so this proves nothing");
+    assert.deepEqual(handed, [], "the validator was started through the link at the repository root");
+  });
+
+  it("is still the repository root once the run's slot is gone and nothing was planted", async (t) => {
+    const { repo, branch, base } = repoWithRunBranch("root-plain");
+    const slot = path.join(store, "root-plain-slot-removed");
+    const { runId, task } = completedRunAt("root-plain", repo, branch, base, slot);
+
+    const handed = await cwdsHandedOn(t, runId, task);
+
+    assert.deepEqual(handed, [repo]);
+  });
+
+  it("is not a link planted at the folder of a run with isolation off, asked directly", async () => {
+    // No door reaches this today — the check skips a shared folder
+    // (`validationSkipReason`) and a review refuses a diff with no files, which
+    // a folder's always is — so `assistCwd` is asked as they would ask it. Its
+    // `own` is the folder, with no slot or branch to hold it to.
+    const { repo } = repoWithRunBranch("off-linked");
+    const { repo: target } = repoWithRunBranch("off-linked-target");
+    const runId = "cwd-off-linked";
+    db()
+      .prepare(
+        `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations,
+                           created_at, finished_at, isolation, repo_root)
+         VALUES (?, ?, 'change a', 'completed', '{"maxIterations":1}', 1, 1, ?, ?, 'none', ?)`,
+      )
+      .run(runId, repo, Date.now(), Date.now(), repo);
+    const run = orchestrator.getRun(runId)!;
+    assert.equal(await review.assistCwd(run, run.folder), repo, "the folder was refused before any link");
+    fs.renameSync(repo, `${repo}-aside`);
+    fs.symlinkSync(target, repo);
+
+    assert.equal(await review.assistCwd(run, run.folder), null);
   });
 });

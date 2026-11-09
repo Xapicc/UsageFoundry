@@ -4229,11 +4229,15 @@ export function seedReport(
  * `land.ts` is imported here rather than at the top of the file because it
  * imports this module, and a static import back would make the pair a cycle.
  */
-async function handoffSeededRefusal(run: RunRow, branch: string): Promise<string | null> {
+async function handoffSeededRefusal(
+  run: RunRow,
+  branch: string,
+  folder: string,
+): Promise<string | null> {
   const { seedGlobsOf, seededOnBranch, seededRefusal } = await import("./land");
   const globs = seedGlobsOf(run);
   if (globs.length === 0) return null;
-  const target = (await headBranchOf(run.folder)).branch ?? run.worktree_base_branch;
+  const target = (await headBranchOf(folder)).branch ?? run.worktree_base_branch;
   if (!target) {
     return (
       `Your checkout has no branch checked out and this run recorded none it started from, so ` +
@@ -4242,7 +4246,7 @@ async function handoffSeededRefusal(run: RunRow, branch: string): Promise<string
     );
   }
   return seededRefusal(
-    await seededOnBranch(run.folder, `refs/heads/${branch}`, target, run.worktree_base, globs, "land"),
+    await seededOnBranch(folder, `refs/heads/${branch}`, target, run.worktree_base, globs, "land"),
     { branch, target, exit: "land" },
   );
 }
@@ -4314,18 +4318,24 @@ export async function emitHandoff(id: string, run: RunRow, workDir: string): Pro
   // whoever renders them next should not have to rediscover this.
   const leftover = (await git(workDir, ["status", "--porcelain"], { trim: false })).stdout;
 
+  // The operator's checkout proved again, as the diff and Land prove it, before
+  // git runs there: it was proved at creation, and a link planted at it since
+  // would have this card read, and offer a merge into, another repository. A
+  // folder that fails reads as one whose status could not be read.
+  const { repoPathFor } = await import("./diff");
+  const folder = repoPathFor(run.folder);
   // "Could not tell" counts as dirty. A status that timed out or failed on a
   // stray index.lock would otherwise read as an empty stdout — i.e. clean — and
   // publish the merge command precisely when it is least safe to run.
-  const mainStatus = await git(run.folder, ["status", "--porcelain"]);
-  const mainDirty = !mainStatus.ok || mainStatus.stdout !== "";
+  const mainStatus = folder === null ? null : await git(folder, ["status", "--porcelain"]);
+  const mainDirty = mainStatus === null || !mainStatus.ok || mainStatus.stdout !== "";
   // The seeded file ahead of the dirty checkout, because this card is written
   // once and never read again: told only to commit their changes, the operator
   // would then merge the file in.
   const mergeBlocked =
-    (await handoffSeededRefusal(run, branch)) ??
+    (folder === null ? null : await handoffSeededRefusal(run, branch, folder)) ??
     (mainDirty
-      ? mainStatus.ok
+      ? mainStatus?.ok
         ? "Your checkout has uncommitted changes — commit or stash them before merging."
         : "Could not read your checkout's status, so no merge command is offered. Check it by hand."
       : null);
