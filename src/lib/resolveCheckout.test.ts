@@ -742,3 +742,66 @@ describe("a run's own slot replaced by a link to a checkout of its branch", () =
     assert.ok(fs.lstatSync(slot).isSymbolicLink(), "the link was not left as it was");
   });
 });
+
+/**
+ * A finished run's own slot standing as a real directory, under a store that
+ * has been moved out of the mount and replaced by a symbolic link to where it
+ * went. An `lstat` of the slot follows every component but the last, so the
+ * leaf check alone read the far checkout as the run's, and Commit committed
+ * its uncommitted change onto the branch from outside every mount (measured,
+ * board task f21be77c). The store is the mount's only one, so the link is
+ * undone after each case for the cases that follow.
+ */
+function ownSlotUnderLinkedStore(name: string) {
+  const branch = `uf/${name}`;
+  const repo = makeRepo(name, [branch]);
+  fixtureGit(repo, ["config", "user.email", "test@example.invalid"]);
+  fixtureGit(repo, ["config", "user.name", "Test"]);
+  const base = fixtureGit(repo, ["rev-parse", "main"]);
+  const store = path.join(ws, ".uf-worktrees");
+  const slot = path.join(store, `${name}-slot`);
+  fixtureGit(repo, ["worktree", "add", "-q", slot, branch]);
+  fs.writeFileSync(path.join(slot, "README.md"), "uncommitted, outside the mount\n");
+
+  const runId = `store-linked-${name}`;
+  db()
+    .prepare(
+      `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations,
+                         created_at, finished_at, work_dir, isolation, repo_root, worktree_path,
+                         worktree_branch, worktree_base, worktree_base_branch)
+       VALUES (?, ?, 'change the readme', 'completed', '{"maxIterations":1}', 1, 1, ?, ?, ?,
+               'worktree', ?, ?, ?, ?, 'main')`,
+    )
+    .run(runId, repo, Date.now(), Date.now(), slot, repo, slot, branch, base);
+
+  const outside = path.join(tmp, `outside-${name}`);
+  fs.renameSync(store, outside);
+  fs.symlinkSync(outside, store);
+  const restore = () => {
+    fs.unlinkSync(store);
+    fs.renameSync(outside, store);
+  };
+  return { runId, repo, slot, far: path.join(outside, `${name}-slot`), branch, restore };
+}
+
+describe("a run's own slot under a store replaced by a link out of the mount", () => {
+  it("refuses a Commit as a checkout that is gone, and runs no git at the far end", async () => {
+    const { runId, repo, slot, far, branch, restore } = ownSlotUnderLinkedStore("store-commit");
+    try {
+      const tip = fixtureGit(repo, ["rev-parse", branch]);
+
+      let committed = null as Awaited<ReturnType<typeof land.commitPending>> | null;
+      const through = await gitSpawnedThrough(slot, far, async () => {
+        committed = await land.commitPending(runId, "Keep the run's notes");
+      });
+
+      assert.deepEqual(through, [], "Commit ran git outside the mount, through the store's link");
+      assert.equal(fixtureGit(repo, ["rev-parse", branch]), tip, "the far checkout's change was committed onto the branch");
+      assert.equal(committed!.ok, false);
+      assert.match(committed!.ok ? "" : committed!.reason, /The checkout this run worked in is gone/);
+      assert.equal(fs.readFileSync(path.join(far, "README.md"), "utf8"), "uncommitted, outside the mount\n");
+    } finally {
+      restore();
+    }
+  });
+});
