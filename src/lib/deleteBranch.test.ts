@@ -499,4 +499,45 @@ describe("a run's slot replaced by a link to a directory holding its .git file",
     assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.reason);
     assert.equal(branchExists(s.repo, s.branch), false);
   });
+
+  it("does not stop Delete freeing a slot that was deleted by hand", async () => {
+    // `git status` cannot run in a directory that is not there, and Delete read
+    // that failure as work left in the checkout: "still holds uncommitted work"
+    // about a path with nothing in it, refused until something pruned the
+    // registry. A plain `worktree remove` on a missing path drops only the
+    // registration (measured, git 2.39.5), so the branch can go as it does for
+    // Purge.
+    const s = scene("delete-slot-gone");
+    git(s.repo, "merge", "-q", "--no-ff", "-m", "land", s.branch);
+    fs.rmSync(s.slot, { recursive: true });
+
+    const outcome = await land.deleteBranch(s.runId);
+
+    assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.reason);
+    assert.equal(branchExists(s.repo, s.branch), false);
+    assert.equal(
+      git(s.repo, "worktree", "list", "--porcelain").includes(s.slot),
+      false,
+      "the registration for the deleted slot was left behind",
+    );
+  });
+
+  it("says a slot whose status cannot be read is unreadable, not that it holds work", async () => {
+    // The other half of the same reading: a directory is there, so Delete must
+    // not go on to remove it, but a failed `status` is not a finding of
+    // uncommitted work. A `.git` file git cannot parse fails the same way a
+    // missing directory does, and there is nothing in the slot to clear.
+    const s = scene("delete-slot-unreadable");
+    git(s.repo, "merge", "-q", "--no-ff", "-m", "land", s.branch);
+    fs.writeFileSync(path.join(s.slot, ".git"), "not a gitfile\n");
+
+    const outcome = await land.deleteBranch(s.runId);
+
+    assert.equal(outcome.ok, false);
+    const reason = outcome.ok ? "" : outcome.reason;
+    assert.match(reason, /status of its checkout at .+ could not be read/);
+    assert.doesNotMatch(reason, /uncommitted work/);
+    assert.equal(branchExists(s.repo, s.branch), true);
+    assert.ok(fs.existsSync(s.slot), "the checkout was removed after its status failed");
+  });
 });
