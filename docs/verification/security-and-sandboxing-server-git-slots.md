@@ -149,6 +149,25 @@ Split out of [security-and-sandboxing-server-git-directories.md](security-and-sa
   git's own resolution of the path, so a link swapped in between still
   gets through.
 
+- **The status payload's checkout gauge walked a linked store from outside
+  every mount, and reads it, and an unreadable one, as unmeasured with the
+  change, 2026-11-09.** Board tasks `5a07b853` and `4686a585`, branch off
+  `dce20c55`, uid 1000. Driven through the compiled `statusReport` and
+  `storageReport` over a scratch mount configured through a link to it,
+  with a store holding one 500-byte file. Plain: `checkoutsBytes` 500,
+  `checkoutsUnmeasured` 0, the card `measured: true, count: 1, bytes: 500`.
+  Store at mode 000: `checkoutsBytes` 0 and `checkoutsUnmeasured` 1, the
+  card `measured: false` "this server cannot read the directory (EACCES)".
+  Store moved out of the mount with a link in its place: the same two
+  figures, the card's reason "a symbolic link". In
+  `src/app/api/status/route.test.ts`, `Nested`'s store replaced by a link
+  to a 70,000-byte tree read `checkoutsBytes` 71,000 at `dce20c55` and
+  1,000 with `checkoutsUnmeasured` 1 after. The store is taken from
+  `worktreeStores` rather than from the configured mount path because
+  `isStoreDirectory` was false for `<link-to-mount>/.uf-worktrees` and true
+  for its realpath, measured on the same fixture. Caveat: the check
+  precedes the walk, so a link swapped in between still gets walked.
+
 ## Not yet verified by hand
 
 - **Where a link planted between a slot's `lstat` and git's own `mkdir`

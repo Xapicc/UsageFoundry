@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { DB_PATH, PROJECTS_DIR, WORKSPACE_MOUNTS } from "./config";
+import { DB_PATH, PROJECTS_DIR } from "./config";
 import { type SchemaFault, db, schemaFaultsThisBoot } from "./db";
 import { webhookHealth } from "./notify";
 import { opsCounters, recentOpsEvents } from "./ops";
-import { conflictKey, currentSnapshot, restartClosedCount } from "./orchestrator";
-import { backupStore } from "./retention";
+import { conflictKey, currentSnapshot, restartClosedCount, worktreeStores } from "./orchestrator";
+import { backupStore, checkoutStoreState } from "./retention";
 import { ownsDataDir } from "./serverLock";
 import { toolCounts } from "./toolInventory";
 
@@ -37,6 +37,13 @@ export interface StoreUsage {
   databaseBytes: number;
   /** Every distinct `.uf-worktrees` checkout store, added together; slots aliasing one directory count once. */
   checkoutsBytes: number;
+  /**
+   * Stores in no figure above: unreadable, or a link, not a directory or outside
+   * their mount — each one a store every run start on that mount refuses. Their
+   * bytes are unknown rather than zero, so above zero `checkoutsBytes` is the
+   * rest's sum and says nothing about these.
+   */
+  checkoutsUnmeasured: number;
   /** The transcript tree this install parses. */
   transcriptsBytes: number;
   /**
@@ -279,11 +286,14 @@ interface StoreCache {
   inFlight: Promise<StoreUsage> | null;
 }
 
-const storeCache = ((globalThis as unknown as { __ufStoreUsage?: StoreCache })
-  .__ufStoreUsage ??= {
+// `V2` since `checkoutsUnmeasured`: a pre-upgrade value would be served without
+// it for up to the TTL after a dev reload.
+const storeCache = ((globalThis as unknown as { __ufStoreUsageV2?: StoreCache })
+  .__ufStoreUsageV2 ??= {
   value: {
     databaseBytes: 0,
     checkoutsBytes: 0,
+    checkoutsUnmeasured: 0,
     transcriptsBytes: 0,
     partial: false,
     measuredAt: 0,
@@ -294,6 +304,7 @@ const storeCache = ((globalThis as unknown as { __ufStoreUsage?: StoreCache })
 
 async function measureStores(now: number): Promise<StoreUsage> {
   let checkouts = 0;
+  let unmeasured = 0;
   let partial = false;
   // `conflictKey` is the identity the folder claim already uses for "the same
   // directory", so two slots over one host directory — compose defaults
@@ -303,12 +314,25 @@ async function measureStores(now: number): Promise<StoreUsage> {
   // mount nested inside another still has a store of its own, and it needs the
   // directory to exist for nothing.
   const measured = new Set<string>();
-  for (const mount of WORKSPACE_MOUNTS) {
-    const store = path.join(mount.path, ".uf-worktrees");
+  // `worktreeStores` rather than each configured mount path, because a store is
+  // proved inside its mount against the mount's realpath: through a mount path
+  // that is itself a link, a sound store would read as one outside it.
+  for (const { path: store } of worktreeStores()) {
     const { rootKey, segs } = conflictKey(store);
     const identity = JSON.stringify([rootKey, segs]);
     if (measured.has(identity)) continue;
     measured.add(identity);
+    // The Settings card's reading, so the two cannot disagree about a store:
+    // `treeBytes`' first `readdir` follows a link at the store itself, and a
+    // monitor was handed the size of wherever it pointed, walked from outside
+    // every mount. Such a store, or one this process cannot read, is counted as
+    // unmeasured rather than added in as zero.
+    const state = await checkoutStoreState(store);
+    if (state.state === "absent") continue;
+    if (state.state === "unmeasured") {
+      unmeasured += 1;
+      continue;
+    }
     const res = await treeBytes(store);
     checkouts += res.bytes;
     partial = partial || res.partial;
@@ -319,6 +343,7 @@ async function measureStores(now: number): Promise<StoreUsage> {
     databaseBytes:
       fileBytes(DB_PATH) + fileBytes(`${DB_PATH}-wal`) + fileBytes(`${DB_PATH}-shm`),
     checkoutsBytes: checkouts,
+    checkoutsUnmeasured: unmeasured,
     transcriptsBytes: transcripts.bytes,
     partial: partial || transcripts.partial,
     measuredAt: now,

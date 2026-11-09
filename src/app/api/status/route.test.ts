@@ -161,6 +161,7 @@ test("carries every documented key", async () => {
   assert.equal(typeof body.tools.notOk, "number");
   assert.equal(typeof body.stores.databaseBytes, "number");
   assert.equal(typeof body.stores.checkoutsBytes, "number");
+  assert.equal(typeof body.stores.checkoutsUnmeasured, "number");
   assert.equal(typeof body.stores.transcriptsBytes, "number");
   assert.equal(body.stores.partial, false);
   assert.ok(body.stores.databaseBytes > 0, "the database file has a size");
@@ -222,6 +223,29 @@ test("measures one checkout store once however many slots name its directory", a
   // inside the same tree but its store is another directory, so it is added —
   // the opposite error, a store dropped, understates and reads as headroom.
   assert.equal(body.stores.checkoutsBytes, 10_300);
+});
+
+test("leaves a linked checkout store out of the figure, and counts it as unmeasured", async () => {
+  const { statusReport } = await import("../../../lib/status");
+  const store = path.join(root, "workspace", ".uf-worktrees");
+  const nestedStore = path.join(root, "workspace", "nested", ".uf-worktrees");
+  fs.rmSync(store, { recursive: true, force: true });
+  fs.rmSync(nestedStore, { recursive: true, force: true });
+  fs.mkdirSync(path.join(store, "repo-1"), { recursive: true });
+  fs.writeFileSync(path.join(store, "repo-1", "a.bin"), Buffer.alloc(1_000));
+  // Anything that can write the mount can put a link where `Nested`'s store
+  // goes, and the walk's first `readdir` followed it out of every mount.
+  const elsewhere = path.join(root, "elsewhere");
+  fs.mkdirSync(path.join(elsewhere, "repo-1"), { recursive: true });
+  fs.writeFileSync(path.join(elsewhere, "repo-1", "big.bin"), Buffer.alloc(70_000));
+  fs.symlinkSync(elsewhere, nestedStore);
+
+  const body = await statusReport(Date.now() + 30 * 60_000);
+
+  // Not 71,000, the far end's size added to a monitor's disk threshold, and not
+  // a silent zero for `Nested` either: its bytes are unknown, and said to be.
+  assert.equal(body.stores.checkoutsBytes, 1_000);
+  assert.equal(body.stores.checkoutsUnmeasured, 1);
 });
 
 test("counts the delivery attempts since the webhook last succeeded", async () => {
