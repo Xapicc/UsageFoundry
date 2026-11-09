@@ -3263,6 +3263,39 @@ export async function resolveConflicts(
   }
 }
 
+/**
+ * Why a resolution may not hand its checkout to the resolver, or run git in it
+ * once the resolver is done, or null when it may. Asked where nothing awaits
+ * before either.
+ *
+ * `startResolution` proves the repository root, and `resolveCheckout` the slot,
+ * before awaiting the merge and the conflict reads; `after` runs minutes later,
+ * once the resolver has exited. Whatever can write the mount root or the store
+ * can put a link at either in that time, and the resolver was then spawned with
+ * `acceptEdits` in the link's target and its commit made there. Nothing is
+ * rolled back on a refusal, because `merge --abort` and `worktree remove
+ * --force` through a link act on whatever it points at.
+ */
+function resolutionMovedRefusal(
+  repoRoot: string,
+  checkout: ResolveCheckout,
+  branch: string,
+  at: "spawn" | "commit",
+): string | null {
+  const moved =
+    repoPathFor(repoRoot) !== repoRoot
+      ? `This run's repository at ${repoRoot} is no longer the folder it recorded inside its workspace mount`
+      : !isSlotDirectory(checkout.path)
+        ? `${path.basename(checkout.path)}, the checkout the merge was opened in, is no longer a directory in the checkout store`
+        : null;
+  if (!moved) return null;
+  return (
+    `${moved}, so ${at === "spawn" ? "no resolver was started" : "the resolution was not committed"} ` +
+    `and nothing was rolled back through it. The merge may still be open where it was made: ` +
+    `look at ${path.basename(checkout.path)} and at ${branch} before landing.`
+  );
+}
+
 /** The body of `resolveConflicts`, bracketed by its claim. */
 async function startResolution(
   run: RunRow,
@@ -3440,6 +3473,11 @@ async function startResolution(
   // none.
   const verifyTools = checkout.temporary ? [] : getSettings().resolveAllowedTools;
 
+  // Last, so nothing awaits between this and the spawn: the merge and the
+  // conflict reads above came after both were proved.
+  const movedBeforeSpawn = resolutionMovedRefusal(repoRoot, checkout, branch, "spawn");
+  if (movedBeforeSpawn) return { ok: false, reason: movedBeforeSpawn };
+
   const outcome = startAssist({
     run,
     kind: "resolve",
@@ -3462,6 +3500,11 @@ async function startResolution(
     // at the spawn rather than when the batch was queued, the read guard's rule.
     maxBudgetUSD: getSettings().resolutionBudgetUSD,
     after: async (result) => {
+      // Before any read or git, on every outcome: the resolver ran for
+      // minutes, and the rollback below runs git in both paths too.
+      const moved = resolutionMovedRefusal(repoRoot, checkout, branch, "commit");
+      if (moved) return { status: "failed" as const, error: moved };
+
       // The spawn itself failed — a crash, a timeout, a refusal. Roll back and
       // keep its own error: reporting "markers are still in f.txt" would be
       // true and useless, because the agent never ran.

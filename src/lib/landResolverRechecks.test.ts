@@ -401,3 +401,63 @@ describe("Land and Deliver re-prove the operator's checkout before writing in it
     assert.match(delivered.ok ? "" : delivered.reason, /so nothing was pushed and no pull request was opened\./);
   });
 });
+
+/** The resolution's `run_reviews` row once it has settled, or null when none was written. */
+async function settled(runId: string): Promise<{ status: string; error: string | null } | null> {
+  const read = () =>
+    dbMod.db().prepare("SELECT status, error FROM run_reviews WHERE run_id = ? AND kind = 'resolve'").get(runId) as
+      | { status: string; error: string | null }
+      | undefined;
+  for (let i = 0; i < 1000 && read()?.status === "running"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return read() ?? null;
+}
+
+/** The merge `startResolution` opens in the run's own slot. */
+const theMergeIn = (slot: string) => (args: string[], cwd: string) =>
+  cwd === slot && args.includes("merge") && args.includes("--no-edit");
+
+describe("a conflict resolution re-proves its checkout and repository before the resolver and its commit", () => {
+  for (const where of ["slot", "repository root"] as const) {
+    it(`starts no resolver after a link at the ${where} planted as the merge ends`, async () => {
+      const s = scene(`resolve-spawn-${where === "slot" ? "slot" : "root"}`, { conflicting: true });
+      const p = where === "slot" ? atSlot(s) : atRepo(s);
+      const tip = git(s.repo, "rev-parse", s.branch);
+      watch = { ...p, atExitOf: theMergeIn(s.slot) };
+
+      const outcome = await land.resolveConflicts(s.runId);
+      const row = await settled(s.runId);
+
+      assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+      assert.deepEqual(resolvers, [], "a resolver was spawned after the link was planted");
+      assert.equal(outcome.ok, false);
+      assert.match(
+        outcome.ok ? "" : outcome.reason,
+        where === "slot"
+          ? /the checkout the merge was opened in, is no longer a directory in the checkout store, so no resolver was started/
+          : /repository at .* is no longer the folder it recorded inside its workspace mount, so no resolver was started/,
+      );
+      assert.equal(row, null, "a resolution was recorded as started");
+      assert.equal(git(p.target, "rev-parse", s.branch), tip, "the branch moved in the link's target");
+    });
+
+    it(`commits nothing after a link at the ${where} planted while the resolver ran`, async () => {
+      const s = scene(`resolve-after-${where === "slot" ? "slot" : "root"}`, { conflicting: true });
+      const p = where === "slot" ? atSlot(s) : atRepo(s);
+      const tip = git(s.repo, "rev-parse", s.branch);
+      watch = { ...p, inResolver: true };
+
+      const outcome = await land.resolveConflicts(s.runId);
+      const row = await settled(s.runId);
+
+      assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.reason);
+      assert.deepEqual(resolvers, [s.slot], "the resolver was not spawned in the run's slot");
+      assert.ok(isPlanted(p), "the resolver did not plant the link, so the window was not exercised");
+      assert.deepEqual(through, [], "git ran through the link after the resolver");
+      assert.equal(git(p.target, "rev-parse", s.branch), tip, "the resolution was committed in the link's target");
+      assert.equal(row?.status, "failed");
+      assert.match(row?.error ?? "", /so the resolution was not committed and nothing was rolled back through it/);
+    });
+  }
+});
