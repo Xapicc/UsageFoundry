@@ -4,6 +4,8 @@
 
 Read before editing `resolveInMount`, `conflictKey` or `ensureWorktree` in `src/lib/orchestrator.ts`, `buildArgs` or `promptArgs` in `src/lib/cycleInvocation.ts`, `gitArgs`, `git` or `gitSync` in `src/lib/git.ts`, or how `POST /api/runs` takes `permissionMode`.
 
+What `ensureWorktree` proves again before it seeds a new checkout, and what the seed may write, is in [worktree-seeding.md](worktree-seeding.md).
+
 - `resolveInMount()` (`orchestrator.ts`) checks containment on the lexically resolved path **before** touching the filesystem, then **again** after `realpathSync` — a symlink inside the root can still point out of it. Both checks are load-bearing. `resolveWorkspaceFolder()` runs that pair against **one mount at a time**; multiple mounts widen which roots are legal, never what counts as contained. A run is confined to the mount it started in. When `realpathSync` fails, only `ENOENT` and `ENOTDIR` say "No such folder": `EACCES` says the folder cannot be read, and any other errno is named, because a slot under a store that lost its permissions is a checkout sitting there whole. None of the three names the path the error carries, which past a link inside the mount is outside it, and the sentence reaches a model through `list_tasks`.
 
 - Containment stays **per mount**, while collision detection is deliberately **cross-mount**: `conflictKey`/`overlaps` see two mounts onto one directory as one folder. Widening what counts as a collision never widens what a run is permitted to touch.
