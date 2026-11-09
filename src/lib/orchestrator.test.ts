@@ -6344,7 +6344,7 @@ describe("cycleReadBoundary — what a cycle's Bash may not read", () => {
     assert.equal(cycleReadBoundary({ ...base, workspaceRoots: [ws], writableRoots: [ws], workDir: ws, repoRoot: null }), null);
   });
 
-  it("withholds it where an entry read back would land on a path the cycle writes", () => {
+  it("without a listing, withholds it where an entry read back would land on a path the cycle writes", () => {
     // Measured: a run on a subdirectory given its repository back had its own
     // folder bound read-only over, and bwrap failed every command.
     const sub = `${repo}/packages/a`;
@@ -6360,6 +6360,119 @@ describe("cycleReadBoundary — what a cycle's Bash may not read", () => {
       cycleReadBoundary({ ...base, writableRoots: [repo], workDir: repo, repoRoot: null, vaultPath: `${repo}/notes` }),
       { denyRead: [ws, ws2], allowRead: [repo, `${repo}/notes`] },
     );
+  });
+
+  /** A listing of the given directories only, so a directory off the way down fails the case. */
+  const listing =
+    (tree: Record<string, string[]>, links: readonly string[] = []) =>
+    (dir: string) => {
+      const names = tree[dir];
+      if (names === undefined) throw new Error(`listed ${dir}, which is not on the way down to what is given back`);
+      return names.map((name) => ({ name, isSymbolicLink: () => links.includes(name) }));
+    };
+
+  it("denies a subdirectory run's slot sibling by sibling, keeping its repository whole", () => {
+    // Measured: a run on `repo/sub` denied this way ran `git status`, `npm
+    // test` and `go run ..` against its repository's root and wrote in its
+    // folder, and was refused another repository and a sibling worktree.
+    const sub = `${repo}/packages/a`;
+    const tree = { [ws]: ["RepoOne", "Other", ".uf-worktrees", "notes.txt", "link"] };
+    assert.deepEqual(
+      cycleReadBoundary({
+        ...base,
+        writableRoots: [sub, "/tmp"],
+        workDir: sub,
+        repoRoot: null,
+        folderRepo: repo,
+        listDirectory: listing(tree, ["link"]),
+      }),
+      { denyRead: [ws2, `${ws}/.uf-worktrees`, `${ws}/Other`, `${ws}/notes.txt`], allowRead: [] },
+    );
+    // Deeper down, every directory on the way is listed and only its way down kept.
+    const deep = `${ws}/group/RepoTwo`;
+    assert.deepEqual(
+      cycleReadBoundary({
+        ...base,
+        writableRoots: [`${deep}/src`],
+        workDir: `${deep}/src`,
+        repoRoot: null,
+        folderRepo: deep,
+        listDirectory: listing({ [ws]: ["group", "RepoOne"], [`${ws}/group`]: ["RepoTwo", "Shared"] }),
+      }),
+      { denyRead: [ws2, `${ws}/RepoOne`, `${ws}/group/Shared`], allowRead: [] },
+    );
+  });
+
+  it("denies a vault writer's slot sibling by sibling, and leaves the vault on another slot given back", () => {
+    const sub = `${repo}/packages/a`;
+    assert.deepEqual(
+      cycleReadBoundary({
+        ...base,
+        writableRoots: [sub],
+        workDir: sub,
+        repoRoot: null,
+        vaultPath: repo,
+        listDirectory: listing({ [ws]: ["RepoOne", "Other"] }),
+      }),
+      { denyRead: [ws2, `${ws}/Other`], allowRead: [] },
+    );
+    // An isolated run whose `.git` is in the vault keeps its worktree and the
+    // vault, and is refused the other worktrees.
+    assert.deepEqual(
+      cycleReadBoundary({
+        ...base,
+        writableRoots: isolatedSet,
+        workDir: own,
+        repoRoot: repo,
+        vaultPath: repo,
+        listDirectory: listing({ [ws]: ["RepoOne", ".uf-worktrees", "Other"], [`${ws}/.uf-worktrees`]: ["repoone-1", "repoone-2"] }),
+      }),
+      { denyRead: [ws2, `${ws}/.uf-worktrees/repoone-2`, `${ws}/Other`], allowRead: [] },
+    );
+    const vault = `${ws2}/Notes`;
+    assert.deepEqual(
+      cycleReadBoundary({
+        ...base,
+        writableRoots: [sub],
+        workDir: sub,
+        repoRoot: null,
+        folderRepo: repo,
+        vaultPath: vault,
+        listDirectory: listing({ [ws]: ["RepoOne", "Other"] }),
+      }),
+      { denyRead: [ws2, `${ws}/Other`], allowRead: [vault] },
+    );
+  });
+
+  it("never lists for a boundary it could already give, so those answers are unchanged", () => {
+    const listDirectory = listing({});
+    assert.deepEqual(
+      cycleReadBoundary({ ...base, writableRoots: isolatedSet, workDir: own, repoRoot: repo, folderRepo: repo, listDirectory }),
+      { denyRead: [ws, ws2], allowRead: [own, `${repo}/.git`] },
+    );
+    assert.deepEqual(
+      cycleReadBoundary({ ...base, writableRoots: [repo], workDir: repo, repoRoot: null, folderRepo: repo, listDirectory }),
+      { denyRead: [ws, ws2], allowRead: [repo] },
+    );
+  });
+
+  it("withholds a sibling-by-sibling boundary past its budget, or with a sibling the CLI reads as a glob", () => {
+    const sub = `${repo}/packages/a`;
+    const run = (names: string[]) =>
+      cycleReadBoundary({
+        ...base,
+        writableRoots: [sub],
+        workDir: sub,
+        repoRoot: null,
+        folderRepo: repo,
+        listDirectory: listing({ [ws]: ["RepoOne", ...names] }),
+      });
+    // Measured: 1,400 denies of 80-byte paths took a cycle's profile past
+    // where the CLI moves it into a file, and every command failed.
+    const named = (count: number) => Array.from({ length: count }, (_, i) => `repository-${String(i).padStart(60, "0")}`);
+    assert.equal(run(named(100))?.denyRead.length, 101);
+    assert.equal(run(named(1400)), null);
+    assert.equal(run(["Other", "notes[1].txt"]), null);
   });
 
   it("is withheld with the write set, and for a path the CLI reads as a glob", () => {
