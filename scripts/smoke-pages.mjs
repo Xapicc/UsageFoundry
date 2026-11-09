@@ -30,15 +30,19 @@
  * equal to `clientWidth` and assertion 3 green. `clippedOverflow` below carries
  * the measurement that proved it.
  *
- * `/` is visited three times. The second and third visits have their
+ * `/` is visited five times. The four after the plain one have their
  * `/api/usage` poll answered from a fixture (`USAGE_FIXTURES`), so the states the
  * sandbox cannot produce are drawn under the same four assertions: the second
  * carries `CodexWindows` and `LiveTelemetry` with a run working, the third the
  * window meters filled with a percentage and a run-out line (an install that is
- * signed in or has a ceiling). The plain visit stays as it is — no credential, no
- * ceiling, hatched meters — because that is what most installs see. It is still a
- * load check: nothing is clicked and no text is looked for; the only extra check
- * is on the harness, that the fixture was in fact served.
+ * signed in or has a ceiling), the fourth the window card's per-model weekly
+ * line, the guard's hatched band and a window that "lasts to reset", and the
+ * fifth the install card with a limit set. The plain visit stays as it is — no
+ * credential, no ceiling, hatched meters — because that is what most installs
+ * see. It is still a load check: nothing is clicked and nothing on the interface
+ * is read; the only extra checks are on the harness, that the fixture was in fact
+ * served and, for a fixture with an `expectText`, that the page printed the line
+ * the fixture exists to draw.
  *
  * Assertion 2 has no exception list, and `/knowledge` is why it does not need
  * one. That page is the only one here whose interesting half — the note list,
@@ -408,12 +412,12 @@ function usageWithCodexAndLiveTelemetry(real) {
  * fixture's name — the failure `served.count` cannot see, because the route was
  * still hit.
  */
-function requireKeys(object, keys, where) {
+function requireKeys(object, keys, where, fixtureName) {
   for (const key of keys) {
     if (object === null || typeof object !== "object" || !(key in object)) {
       throw new Error(
-        `GET /api/usage no longer carries \`${where}.${key}\`, so the plan-ceilings fixture ` +
-          "would override a field the page does not read. Update usageWithPlanCeilings.",
+        `GET /api/usage no longer carries \`${where}.${key}\`, so ${fixtureName} ` +
+          `would override a field the page does not read. Update ${fixtureName}.`,
       );
     }
   }
@@ -449,11 +453,74 @@ function requireKeys(object, keys, where) {
  * the 5-hour window the fixture claims.
  */
 function usageWithPlanCeilings(real) {
+  const minute = 60_000;
+  const hour = 60 * minute;
+  return withProviderWindows(real, "usageWithPlanCeilings", {
+    session: { utilization: 0.62, guardFraction: 0.62, projectedInMs: 75 * minute },
+    weekly: { utilization: 0.38, guardFraction: 0.38, projectedInMs: 52 * hour },
+    scopedWeekly: [],
+  });
+}
+
+/**
+ * What `/api/usage` answers on an install whose Claude plan reading carries a
+ * per-model weekly wall, a guard reading above the measured one on each meter,
+ * and a window that is not projected to run out: the states of the window card
+ * `usageWithPlanCeilings` leaves out so that it can keep showing the plain
+ * "Runs out" pair.
+ *
+ * Provider-backed for the reasons that fixture is, and built by the same
+ * function, so the two cannot drift on which fields make a window provider-backed.
+ * What differs is each of these in turn:
+ *
+ * - The weekly meter's `guardFraction` is the Opus wall, 0.71, over a measured
+ *   0.38: `makeWindow` takes the worst of the carried-forward reading and every
+ *   model-scoped wall, so a wall above the all-model figure is exactly what puts
+ *   the hatched band on that meter, and `scopedWeekly` is what prints the
+ *   "Per-model weekly" line under it. The line carries two walls, the longest
+ *   realistic one, and the figures are invented.
+ * - The session's `guardFraction` is above its `fraction` by the spend the
+ *   provider has not yet seen. The 0.07 is invented; `makeWindow` computes it
+ *   from the sandbox's own transcripts, which this fixture does not want to
+ *   depend on.
+ * - The session's `projectedExhaustionAt` is null, so its line reads "Lasts to
+ *   reset" and, because only the week then runs out, the burn rate moves onto the
+ *   week's line (`rateOnWeekly` in `src/app/page.tsx`) — a placement the other
+ *   fixture, where the session runs out first, never draws.
+ *
+ * `scopedWeekly` lives inside `snapshot.plan`, which the sandbox answers `null`
+ * because it holds no credential, so `requireKeys` cannot see that key in the real
+ * response. `expectText` on this fixture's entry is what fails the visit when a
+ * rename leaves the page without the line.
+ */
+function usageWithModelWallAndGuardBand(real) {
+  const minute = 60_000;
+  const hour = 60 * minute;
+  return withProviderWindows(real, "usageWithModelWallAndGuardBand", {
+    session: { utilization: 0.34, guardFraction: 0.41, projectedInMs: null },
+    weekly: { utilization: 0.38, guardFraction: 0.71, projectedInMs: 52 * hour },
+    scopedWeekly: [
+      { label: "Opus", utilization: 0.71 },
+      { label: "Sonnet", utilization: 0.22 },
+    ],
+  });
+}
+
+/**
+ * Both provider-backed windows, built from the real response and a description
+ * of each.
+ *
+ * `spec.<window>.projectedInMs` is when that window runs out, from the response's
+ * own `now`, or null for a window that is not projected to; `guardFraction` is
+ * handed in because it is the number a band is drawn from and the one thing the
+ * two callers differ on besides the run-outs.
+ */
+function withProviderWindows(real, fixtureName, spec) {
   const snapshot = real?.snapshot;
   const now = snapshot?.now;
   if (typeof now !== "number") {
     throw new Error(
-      `GET /api/usage answered a snapshot.now of ${JSON.stringify(now)}, so the fixture has no instant ` +
+      `GET /api/usage answered a snapshot.now of ${JSON.stringify(now)}, so ${fixtureName} has no instant ` +
         "to put the resets and the run-outs after.",
     );
   }
@@ -469,22 +536,30 @@ function usageWithPlanCeilings(real) {
     "limitMetric",
     "projectedExhaustionAt",
   ];
-  requireKeys(snapshot.session, windowKeys, "snapshot.session");
-  requireKeys(snapshot.weekly, windowKeys, "snapshot.weekly");
-  requireKeys(snapshot, ["plan", "currentPlan"], "snapshot");
-  requireKeys(real.meta, ["hasSessionCeiling", "hasWeeklyCeiling", "planUsageFromApi"], "meta");
+  requireKeys(snapshot.session, windowKeys, "snapshot.session", fixtureName);
+  requireKeys(snapshot.weekly, windowKeys, "snapshot.weekly", fixtureName);
+  requireKeys(snapshot, ["plan", "currentPlan"], "snapshot", fixtureName);
+  requireKeys(
+    real.meta,
+    ["hasSessionCeiling", "hasWeeklyCeiling", "planUsageFromApi"],
+    "meta",
+    fixtureName,
+  );
 
   const minute = 60_000;
   const hour = 60 * minute;
   const day = 24 * hour;
-  const providerWindow = (base, { label, fraction, startsAt, endsAt, projectedExhaustionAt }) => ({
+  const providerWindow = (
+    base,
+    { label, fraction, guardFraction, startsAt, endsAt, projectedExhaustionAt },
+  ) => ({
     ...base,
     label,
     startsAt,
     endsAt,
     fraction,
     planFraction: fraction,
-    guardFraction: fraction,
+    guardFraction,
     fractionMetric: "plan",
     limit: null,
     limitMetric: "plan",
@@ -493,10 +568,16 @@ function usageWithPlanCeilings(real) {
 
   const sessionEndsAt = now + 150 * minute;
   const weeklyEndsAt = now + 4 * day;
+  // Null stays null: a window that is not projected to run out carries no
+  // instant, and `now + null` would invent 1970 plus a clock.
+  const projectedAt = (inMs) => (inMs === null ? null : now + inMs);
   const plan = {
-    session: { utilization: 0.62, resetsAt: sessionEndsAt },
-    weekly: { utilization: 0.38, resetsAt: weeklyEndsAt },
-    scopedWeekly: [],
+    session: { utilization: spec.session.utilization, resetsAt: sessionEndsAt },
+    weekly: { utilization: spec.weekly.utilization, resetsAt: weeklyEndsAt },
+    scopedWeekly: spec.scopedWeekly.map(({ label, utilization }) => ({
+      label,
+      window: { utilization, resetsAt: weeklyEndsAt },
+    })),
     fetchedAt: now - minute,
   };
   return {
@@ -506,9 +587,10 @@ function usageWithPlanCeilings(real) {
       session: providerWindow(snapshot.session, {
         label: snapshot.session.label,
         fraction: plan.session.utilization,
+        guardFraction: spec.session.guardFraction,
         startsAt: sessionEndsAt - 5 * hour,
         endsAt: sessionEndsAt,
-        projectedExhaustionAt: now + 75 * minute,
+        projectedExhaustionAt: projectedAt(spec.session.projectedInMs),
       }),
       weekly: providerWindow(snapshot.weekly, {
         // `buildSnapshot` calls a week with a known reset "Weekly quota" and one
@@ -516,9 +598,10 @@ function usageWithPlanCeilings(real) {
         // instant would draw a heading that contradicts the line next to it.
         label: "Weekly quota",
         fraction: plan.weekly.utilization,
+        guardFraction: spec.weekly.guardFraction,
         startsAt: weeklyEndsAt - 7 * day,
         endsAt: weeklyEndsAt,
-        projectedExhaustionAt: now + 52 * hour,
+        projectedExhaustionAt: projectedAt(spec.weekly.projectedInMs),
       }),
       plan,
       currentPlan: plan,
@@ -533,8 +616,55 @@ function usageWithPlanCeilings(real) {
 }
 
 /**
+ * What `/api/usage` answers on an install that has set an install limit: the
+ * "This install, last 24 hours" card with a filled bar, the guard's hatched
+ * upper band and the longer "$X of $Y; the guard reads $Z" line, where the plain
+ * visit draws the hatched "no install limit set" state.
+ *
+ * Only `install` is replaced, and in the browser, for the reason
+ * `usageWithPlanCeilings` gives: the other road to a limit is `PUT
+ * /api/settings`, whose write every later visit would read.
+ *
+ * The spend is invented and sits below the limit with the guard's reading above
+ * the measured one, which is what a run in flight does to it (`InstallSpendCard`
+ * prints the second only while it is the higher). Two Codex runs are included so
+ * the card's last line is drawn too — it is the one that names the limit as not
+ * bounding them, so it only exists beside a limit, and with it the card is at
+ * its tallest.
+ */
+function usageWithInstallLimit(real) {
+  const installKeys = [
+    "spentUSD",
+    "spentGuardUSD",
+    "limitUSD",
+    "windowHours",
+    "codexRuns",
+    "codexTokens",
+  ];
+  requireKeys(real, ["install"], "(response)", "usageWithInstallLimit");
+  requireKeys(real.install, installKeys, "install", "usageWithInstallLimit");
+  return {
+    ...real,
+    install: {
+      ...real.install,
+      limitUSD: 10,
+      spentUSD: 4.2,
+      spentGuardUSD: 6.1,
+      codexRuns: 2,
+      codexTokens: 184_000,
+    },
+  };
+}
+
+/**
  * The `/api/usage` answers a visit can be given, each with the sentence the
  * harness uses when the page never asked for it.
+ *
+ * `expectText`, where present, is text the served page must print. It is the
+ * harness's check that a fixture still reaches the state it is named for, for the
+ * keys `requireKeys` cannot see — a field that is `null` in the sandbox's real
+ * response, so there is nothing to look a key up in. It is not an assertion about
+ * the interface and is not applied to the four checks below.
  */
 const USAGE_FIXTURES = {
   codexAndTelemetry: {
@@ -544,6 +674,16 @@ const USAGE_FIXTURES = {
   planCeilings: {
     build: usageWithPlanCeilings,
     drew: "the filled meters and run-out lines",
+  },
+  modelWallAndGuardBand: {
+    build: usageWithModelWallAndGuardBand,
+    drew: "the per-model weekly line, the guard bands and the lasts-to-reset outlook",
+    expectText: ["Per-model weekly: Opus 71.0% · Sonnet 22.0%", "Lasts to reset"],
+  },
+  installLimit: {
+    build: usageWithInstallLimit,
+    drew: "the install card with a limit set",
+    expectText: ["$4.20 of $10.00; the guard reads $6.10"],
   },
 };
 
@@ -1127,6 +1267,17 @@ async function checkPage(context, baseUrl, route, width, skin, usageFixture = nu
           `usage fixture was never requested: this visit drew the plain page, not ${usageFixture.drew}`,
         );
       }
+      if (fixture.count > 0 && (usageFixture.expectText ?? []).length > 0) {
+        const printed = await page.evaluate(() => document.body.innerText);
+        for (const text of usageFixture.expectText) {
+          if (!printed.includes(text)) {
+            problems.push(
+              `usage fixture was served but the page never printed "${text}": ` +
+                `this visit did not draw ${usageFixture.drew}`,
+            );
+          }
+        }
+      }
     }
 
     // Not a check of the interface but of this harness: everything the skin axis
@@ -1271,8 +1422,8 @@ async function main() {
     const seeds = await seed(baseUrl, headers, sandbox.workspace);
     const pages = [
       ...routes(patterns, seeds),
-      // The second and third visits to `/`, named apart so a failure says which
-      // of the three it was. Appended rather than replacing the plain one: that
+      // The visits to `/` after the plain one, named apart so a failure says which
+      // of the five it was. Appended rather than replacing the plain one: that
       // visit is the only one that draws the idle line where the live card goes,
       // no Codex section, and the hatched meters under the "No percentages
       // available" notice, which is what most installs see.
@@ -1285,6 +1436,16 @@ async function main() {
         pattern: "/ [plan ceilings + run-out]",
         url: "/",
         usageFixture: USAGE_FIXTURES.planCeilings,
+      },
+      {
+        pattern: "/ [model wall + guard band + lasts to reset]",
+        url: "/",
+        usageFixture: USAGE_FIXTURES.modelWallAndGuardBand,
+      },
+      {
+        pattern: "/ [install limit]",
+        url: "/",
+        usageFixture: USAGE_FIXTURES.installLimit,
       },
     ];
     console.log(
