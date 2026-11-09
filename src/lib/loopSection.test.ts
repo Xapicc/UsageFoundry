@@ -2084,6 +2084,38 @@ describe("a pass of a section whose in-folder tail is an orchestrator", () => {
     assert.notEqual(loopBlock(instanceId).status, "failed", loopBlock(instanceId).error ?? "");
   });
 
+  it("does not read the folder through a link planted at its repository root since", async () => {
+    // The real checkout dirty and the link's target a clean clone, so a status
+    // read through the link opens pass 2 over what the tail left.
+    const clone = path.join(root, MOUNT_DIR, "repo-clone");
+    const moved = `${repoRoot()}-moved`;
+    git(path.join(root, MOUNT_DIR), "clone", "-q", repoRoot(), clone);
+    const instanceId = scene({ ...(await orchestratedTail()), maxPasses: 2 });
+    try {
+      await driveTail(instanceId, () => {
+        editTrackedFile();
+        fs.renameSync(repoRoot(), moved);
+        fs.symlinkSync(clone, repoRoot());
+      });
+
+      assert.deepEqual(
+        workflows.blocksOf(instanceId).map((b) => b.nodeId).filter(passTwo),
+        [],
+        "pass 2 was opened on the status of the repository the link points at",
+      );
+      const loop = loopBlock(instanceId);
+      assert.equal(loop.status, "failed", loop.error ?? "");
+      assert.match(loop.error ?? "", /Pass 2 of “Chip away” was not started/);
+      assert.match(loop.error ?? "", /could not be read \(.+ no longer resolves to itself inside its mount\)/);
+    } finally {
+      if (fs.lstatSync(repoRoot(), { throwIfNoEntry: false })?.isSymbolicLink()) {
+        fs.unlinkSync(repoRoot());
+        fs.renameSync(moved, repoRoot());
+      }
+      fs.rmSync(clone, { recursive: true, force: true });
+    }
+  });
+
   describe("and the loop failed over what it left", () => {
     /** Spawns made while `body` runs, of the two calls `git.ts` makes a process with. */
     function spawnsDuring<T>(body: () => T): { result: T; spawns: number } {
