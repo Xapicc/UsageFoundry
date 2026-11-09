@@ -154,7 +154,7 @@ with winnow the same day, and so was the approximation it stood next to (a
 prune's saving priced at the receipt's own instant rather than each later
 turn's); no code prices a counterfactual that way now, so the caveat has nothing
 left to attach to. The one remaining caller that passes `at`, `transcripts.ts`'s
-`parseLine`, has no case pinning that it does.
+`parseLine`, is pinned by the scan in the paragraph on it below.
 
 **Claude Haiku 5.5 earned a block, because its trap is the sum rather than a
 neighbour.** It is the first row priced by each request's prompt length: $0.10
