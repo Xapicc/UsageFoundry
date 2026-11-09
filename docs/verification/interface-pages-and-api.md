@@ -7,6 +7,27 @@ The runs list, the run inspector and `/runs/live` are in
 
 ## Verified
 
+- **`npm run smoke-pages` draws the per-model wall line, the guard's hatched
+  band, "Lasts to reset" and the install card with a limit, 2026-11-09.** Two
+  more visits to `/`, built from the server's own response:
+  `/ [model wall + guard band + lasts to reset]` (`usageWithModelWallAndGuardBand`,
+  Opus 71.0% and Sonnet 22.0% over a 38.0% weekly bar, whose band runs to the
+  wall, a session band 34.0% to 41.0%, and a session that is not projected to run
+  out) and `/ [install limit]` (`usageWithInstallLimit`, $4.20 of $10.00, guard
+  $6.10, two Codex runs). `install` is rewritten in the browser, not through `PUT
+  /api/settings`. Against the standalone bundle: 30 visits, **120/120 clean**,
+  exit 0; all eight screenshots read, the 390 install ones at a 2000px viewport.
+  At 390 the wall line wraps to three lines and "Runs out … 1d 20h before reset"
+  to two, the install detail line stays on one, and nothing clips. The burn rate
+  moved onto the week's line, as `rateOnWeekly` says. `scopedWeekly` sits inside
+  `snapshot.plan`, which is null in the sandbox, so `requireKeys` cannot see it;
+  a fixture's `expectText` fails the visit instead, and did on its first run when
+  the string said "71%" for the page's "71.0%". **Caveat:** invented figures. The
+  meters' `aria-valuetext` for the band reads "once unpriced models are charged"
+  (filed as board task fa2de3a5). Still not drawn: a warn or danger fill, an
+  install over its limit, a typed ceiling, a pinned reset and the "Reset since
+  this reading" and trailing outlooks (board tasks 7321ba8b and f70ecd30).
+
 - **`npm run smoke-pages` draws `/`'s meters filled, with a percentage and a
   run-out line, 2026-11-09.** A third visit to `/`, named `/ [plan ceilings +
   run-out]`, answers the page's `/api/usage` polls with the server's response
