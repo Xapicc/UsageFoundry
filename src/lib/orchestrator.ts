@@ -337,7 +337,11 @@ export interface RunRow {
   exit_code: number | null;
   spent_usd: number;
   spent_tokens: number;
-  /** Claude Code's own session id, persisted so a run survives a restart. */
+  /**
+   * The id the run's own CLI issued for its conversation — Claude Code's session
+   * id, or a Codex thread id for a `codex` run — persisted so a run survives a
+   * restart. Which kind is read off `provider`, since a run never changes it.
+   */
   session_id: string | null;
   /** Where the agent actually runs — the worktree when isolated, else `folder`. */
   work_dir: string | null;
@@ -2658,8 +2662,14 @@ const SESSION_CANNOT_CONTINUE = [
  * so "claude --resume <thread id>" sends the operator to a command that has
  * never heard of it. `codex resume` is the subcommand the pinned 0.153.4 lists
  * for picking a recorded session back up by hand (`codex exec resume` is the
- * non-interactive one this app spawns). A local run, and a row that predates
- * the `provider` column, is Claude Code.
+ * non-interactive one this app spawns). A local run is Claude Code.
+ *
+ * So is a NULL provider, an exception to `RunRow.provider`'s rule that NULL is
+ * never read as Claude: the run page still says "not recorded", because nobody
+ * chose a CLI for it, but `session_id` holds whatever the run's own spawn
+ * reported and `selectCycleAdapter` spawns a NULL row as Claude Code. A row older than the column cannot be a Codex run either:
+ * the column arrived refusing Codex at the door (26ec909d), before any cycle
+ * could be spawned as Codex (d91c2cc31).
  */
 function handResumeCommand(provider: RunProviderDTO | null, sessionId: string): string {
   return provider === "codex" ? `codex resume ${sessionId}` : `claude --resume ${sessionId}`;
