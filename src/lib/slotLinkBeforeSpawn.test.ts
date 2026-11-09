@@ -1,0 +1,222 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import { after, describe, it } from "node:test";
+
+/**
+ * A link planted at a run's slot between the run loop's containment check and
+ * its spawn is followed by neither TokenEconomizer's seed nor the cycle.
+ *
+ * The check proves the slot once per cycle, and between it and the spawn the
+ * loop awaits TokenEconomizer's catalog and then its seed, which waits its turn
+ * on an install-wide queue before running `te` with the slot as its cwd.
+ * Whatever can write `.uf-worktrees` — a chat turn, a run with isolation off on
+ * the mount root — can put a link at the slot in that wait, and the agent was
+ * then spawned with `acceptEdits` in the link's target.
+ *
+ * `slotLinkAfterCycle.test.ts`' harness, with two of `tokenEconomizer.ts`'
+ * `globalThis` keys set before it loads: the plugin is not in the tree a test
+ * runs from, so its probe is answered "there" and its catalog "refreshed", and
+ * the seed queue is given a head this test releases — the hook the link is
+ * planted from, which is the window itself rather than a stand-in for it.
+ */
+
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-slot-link-before-spawn-")));
+fs.mkdirSync(path.join(tmp, "claude", "projects"), { recursive: true });
+
+process.env.DATA_DIR = path.join(tmp, "data");
+process.env.CLAUDE_HOME = path.join(tmp, "claude");
+process.env.CLAUDE_CONFIG_DIR = path.join(tmp, "claude");
+process.env.WORKSPACE_ROOT = path.join(tmp, "workspace");
+delete process.env.WORKSPACE_ROOTS;
+process.env.CLAUDE_BIN = path.join(tmp, "no-such-claude");
+
+let releaseQueue: () => void = () => {};
+const queueHead = new Promise<void>((resolve) => {
+  releaseQueue = resolve;
+});
+const teKeys = globalThis as unknown as {
+  __ufTokenEconomizerProbeV1?: { at: number; ok: boolean };
+  __ufTokenEconomizerCatalogV1?: { pending: Promise<void> | null };
+  __ufTokenEconomizerSeedQueueV1?: { tail: Promise<unknown> };
+};
+// An answer taken "now" for good, since the probe reuses one for a minute.
+teKeys.__ufTokenEconomizerProbeV1 = { at: Number.MAX_SAFE_INTEGER, ok: true };
+teKeys.__ufTokenEconomizerCatalogV1 = { pending: Promise.resolve() };
+teKeys.__ufTokenEconomizerSeedQueueV1 = { tail: queueHead };
+
+const config = require("./config") as typeof import("./config");
+assert.equal(
+  config.DATA_DIR,
+  process.env.DATA_DIR,
+  "config was already loaded by another test file in this process — refusing to " +
+    "run against the real database",
+);
+
+const orchestrator = require("./orchestrator") as typeof import("./orchestrator");
+const dbMod = require("./db") as typeof import("./db");
+const { saveSettings } = require("./settings") as typeof import("./settings");
+const { TOKENECONOMIZER_HOME } = require("./tokenEconomizer") as typeof import("./tokenEconomizer");
+
+/** The cwd of every agent and every `te` child spawned, in order. */
+const spawned: Array<{ who: "claude" | "te"; cwd: string; args: string[] }> = [];
+
+const childProcess = require("node:child_process") as Record<string, unknown>;
+const realSpawn = childProcess.spawn as (...args: unknown[]) => unknown;
+
+/** A child that prints `lines` and exits 0 on the next turn of the loop. */
+function fakeChild(lines: string[]): unknown {
+  const stdout = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    stdout,
+    stderr: new PassThrough(),
+    pid: undefined as number | undefined,
+    kill: () => true,
+  });
+  setImmediate(() => {
+    for (const line of lines) stdout.write(`${line}\n`);
+    stdout.end();
+    child.emit("exit", 0, null);
+    child.emit("close", 0, null);
+  });
+  return child;
+}
+
+childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
+  const args = rest[0] as string[];
+  const cwd = (rest[1] as { cwd: string }).cwd;
+  if (command === config.CLAUDE_BIN) {
+    spawned.push({ who: "claude", cwd, args });
+    // What an agent under `acceptEdits` does first: write in its checkout.
+    fs.writeFileSync(path.join(cwd, "note.md"), "the run's work\n");
+    return fakeChild([
+      JSON.stringify({ type: "system", subtype: "init", session_id: "sess-before-spawn" }),
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        result: "DONE",
+        total_cost_usd: 0,
+        session_id: "sess-before-spawn",
+      }),
+    ]);
+  }
+  if (typeof args?.[0] === "string" && args[0].endsWith("te_bootstrap.py")) {
+    spawned.push({ who: "te", cwd, args });
+    // `status --json` naming a state directory with no record in it, which the
+    // seed reads as nothing to copy: the first `te` is what is at stake here.
+    return fakeChild([
+      JSON.stringify({ state: path.join(TOKENECONOMIZER_HOME, "uf-test-no-such-state"), toolprune: {} }),
+    ]);
+  }
+  return realSpawn(command, ...rest);
+};
+
+after(() => {
+  childProcess.spawn = realSpawn;
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+const AGENT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "UsageFoundry Agent",
+  GIT_AUTHOR_EMAIL: "agent@example.invalid",
+  GIT_COMMITTER_NAME: "UsageFoundry Agent",
+  GIT_COMMITTER_EMAIL: "agent@example.invalid",
+};
+
+function sh(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", env: AGENT_ENV }).trim();
+}
+
+function makeRepo(at: string): string {
+  fs.mkdirSync(at, { recursive: true });
+  sh(at, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(at, "seed.txt"), "seed\n");
+  sh(at, "add", "-A");
+  sh(at, "commit", "-q", "-m", "seed");
+  return at;
+}
+
+/** Every path under `dir`, relative to it, so a write anywhere below shows. */
+function tree(dir: string): string[] {
+  return fs.readdirSync(dir, { recursive: true, encoding: "utf8" }).sort();
+}
+
+function logLines(id: string): string[] {
+  const rows = dbMod
+    .db()
+    .prepare("SELECT payload FROM run_events WHERE run_id = ? AND kind = 'log' ORDER BY id")
+    .all(id) as Array<{ payload: string }>;
+  return rows.map((row) => String((JSON.parse(row.payload) as { message?: unknown }).message));
+}
+
+async function until(what: string, test: () => boolean): Promise<void> {
+  for (let i = 0; i < 1_000; i++) {
+    if (test()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.fail(`never: ${what}`);
+}
+
+describe("a link planted at a run's slot while its TokenEconomizer seed waits its turn", () => {
+  it("gets no `te` and no cycle spawned through it, and the cycle is refused uncharged", async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "seeded"));
+    const far = path.join(tmp, "elsewhere");
+    fs.mkdirSync(far);
+    fs.writeFileSync(path.join(far, "theirs.txt"), "not this app's\n");
+    const farBefore = tree(far);
+    saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: true, tokenEconomizerToolprune: "auto" });
+
+    const id = orchestrator.createRun({
+      folder: "seeded",
+      mountId: null,
+      prompt: "write a note",
+      budget: { maxIterations: 1 },
+      origin: "form",
+      isolate: true,
+    }).id;
+    const slot = orchestrator.getRun(id)!.worktree_path!;
+    assert.ok(slot.startsWith(path.join(tmp, "workspace", ".uf-worktrees")), slot);
+
+    // The seed has joined the queue behind the head this test holds: the run
+    // has passed its containment check and is waiting its turn.
+    const queue = teKeys.__ufTokenEconomizerSeedQueueV1!;
+    await until("the run's seed joined the queue", () => queue.tail !== queueHead);
+    assert.ok(fs.lstatSync(slot).isDirectory(), "the slot was not set up as a directory");
+    fs.rmSync(slot, { recursive: true });
+    fs.symlinkSync(far, slot);
+    releaseQueue();
+
+    await until("the run settled", () => {
+      const status = orchestrator.getRun(id)!.status;
+      return status !== "queued" && status !== "running";
+    });
+    const run = orchestrator.getRun(id)!;
+
+    assert.ok(fs.lstatSync(slot).isSymbolicLink(), "the fixture's link is gone");
+    assert.deepEqual(
+      spawned.filter((child) => child.cwd === slot || child.cwd === far || child.args.includes(slot)),
+      [],
+      "a child was spawned through the link",
+    );
+    assert.deepEqual(tree(far), farBefore, "something was written in the link's target");
+
+    assert.equal(run.status, "failed");
+    const refusal = `Refusing to spawn this work cycle: the checkout at ${slot} is no longer a directory`;
+    assert.ok(run.stop_reason?.startsWith(refusal), `stop reason: ${run.stop_reason}`);
+    assert.equal(run.iterations, 0, "a cycle that was never spawned was charged");
+    const lead = `TokenEconomizer's deny list was not copied into this checkout: the checkout at ${slot}`;
+    const lines = logLines(id);
+    assert.ok(
+      lines.some((line) => line.startsWith(lead)),
+      `no log line starting "${lead}" in:\n${lines.join("\n")}`,
+    );
+    // The operator's own repository is untouched as well.
+    assert.equal(sh(repo, "rev-list", "--count", "main"), "1");
+  });
+});

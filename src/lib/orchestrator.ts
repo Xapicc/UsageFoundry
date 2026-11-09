@@ -119,6 +119,7 @@ import {
   ensureTokenEconomizerCatalog,
   seedTokenEconomizerSlot,
   tokenEconomizerFor,
+  type SlotSeed,
 } from "./tokenEconomizer";
 import {
   forgetContextCheck,
@@ -12150,6 +12151,19 @@ export async function startRun(id: string): Promise<void> {
       // the way its own stop reason says to, and a pick-up's note was cleared
       // although nothing ever received it.
       //
+      // One is taken below them and refunds instead: the slot asked again
+      // immediately before `runIteration`. Between here and there are awaits —
+      // a Codex cycle's home, the TokenEconomizer catalog and the seed's
+      // install-wide queue — and a link planted at the slot in any of them is
+      // followed by the spawn. Moving those awaits up here would not let the
+      // check stay here: the seed's `sessionId === null` gate reads the
+      // fresh-start decision below the increment, and the synchronous stretch
+      // after the last await (the argv, the read boundary's listing, the board's
+      // config file) is still time another process can plant one in. So that
+      // refusal gives back what the increment and the clears took, with the
+      // `iterations -= 1` and `handBack(handed)` a refused resume takes, before
+      // it throws; what it cannot give back is the cycle's `iteration` event.
+      //
       // A run can last hours, and the working directory was validated once when
       // it was created. Re-checking before every spawn means a folder that has
       // since been replaced by a symlink out of the mount cannot be handed to a
@@ -12551,12 +12565,22 @@ export async function startRun(id: string): Promise<void> {
           run.isolation === "worktree" &&
           settings.tokenEconomizerToolprune === "auto"
         ) {
-          const seed = await seedTokenEconomizerSlot({
-            slot: workDir,
-            env: teEnv,
-            credentials: childCredentials(),
-          });
-          if (seed.kind === "seeded") {
+          // Asked here and again by the seed once its turn in the queue comes:
+          // `te` runs in the slot and writes its settings file, and the awaits
+          // since the containment check above, the catalog's and the queue's,
+          // are where a link can have been planted there.
+          const slotStands = () => isSlotDirectory(workDir);
+          const seed: SlotSeed = slotStands()
+            ? await seedTokenEconomizerSlot({
+                slot: workDir,
+                slotStands,
+                env: teEnv,
+                credentials: childCredentials(),
+              })
+            : { kind: "slot-gone" };
+          if (seed.kind === "slot-gone") {
+            log(id, `TokenEconomizer's deny list was not copied into this checkout: ${slotGoneReason(workDir)}.`);
+          } else if (seed.kind === "seeded") {
             log(
               id,
               `TokenEconomizer: this checkout now leaves out ${seed.tools.length} tool${seed.tools.length === 1 ? "" : "s"} this repository's runs have not used (${seed.tools.join(", ")}). \`te toolprune restore\` gives them back.`,
@@ -12823,6 +12847,22 @@ export async function startRun(id: string): Promise<void> {
       // Codex reported the cycle itself.
       let codexCycleEnd: ReturnType<typeof endCodexCycle> = null;
       try {
+        // The slot again, with no `await` between this and the spawn: the
+        // containment check above came before a Codex cycle's home, the
+        // TokenEconomizer catalog and the seed's install-wide queue, and through
+        // a link planted in any of them the child would work with `acceptEdits`
+        // in the link's target under a write set made from the slot's path.
+        // Inside the `try` so the `finally` below takes down what was set up for
+        // a child that never existed, and refunded first, because this is the
+        // one refusal below the increment and the clears (the comment above
+        // `stillContained` says why it cannot sit above them).
+        if (run.isolation === "worktree" && !isSlotDirectory(workDir)) {
+          iterations -= 1;
+          handBack(handed);
+          throw new Error(
+            `Refusing to spawn this work cycle: ${slotGoneReason(workDir)}. It was not spawned, so it was not counted against the run's limit.`,
+          );
+        }
         res = await runIteration(
           id,
           workDir,

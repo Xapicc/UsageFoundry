@@ -373,7 +373,9 @@ export function denyListToSeed(o: {
 export type SlotSeed =
   | { kind: "seeded"; tools: string[] }
   | { kind: "nothing" }
-  | { kind: "failed"; reason: string };
+  | { kind: "failed"; reason: string }
+  /** `slotStands` turned the slot down, so no `te` was run in it. */
+  | { kind: "slot-gone" };
 
 /** Each `te` call reads a few small JSON files; a minute means it is stuck. */
 const SEED_STEP_TIMEOUT_MS = 60_000;
@@ -402,9 +404,19 @@ const seedQueue = ((globalThis as unknown as {
  *
  * Never fails a cycle: a seed that cannot be taken leaves the slot as the
  * plugin alone would have it, and the run's log says so.
+ *
+ * `slotStands` is asked once this seed's turn in the queue comes and again
+ * before `toolprune apply`, each time with no `await` before the `te` it
+ * guards. Each `te` runs with the slot as its cwd and its `--cwd`, and `apply`
+ * writes the slot's `.claude/settings.local.json`, so through a link either
+ * would act on whatever checkout the link points at; the queue is install-wide
+ * and its wait is exactly the stretch in which whatever can write the store
+ * can plant one. Required, `runIteration`'s `cwdIsSlot` reason: a caller that
+ * could omit it would drop the check by omission.
  */
 export function seedTokenEconomizerSlot(o: {
   slot: string;
+  slotStands: () => boolean;
   env: NodeJS.ProcessEnv;
   credentials: { uid?: number; gid?: number };
 }): Promise<SlotSeed> {
@@ -415,9 +427,11 @@ export function seedTokenEconomizerSlot(o: {
 
 async function seedSlot(o: {
   slot: string;
+  slotStands: () => boolean;
   env: NodeJS.ProcessEnv;
   credentials: { uid?: number; gid?: number };
 }): Promise<SlotSeed> {
+  if (!o.slotStands()) return { kind: "slot-gone" };
   const status = await readTeStatus(o.slot, o);
   if (!status.ok) return { kind: "failed", reason: status.reason };
   const record = readAppliedRecord(status.state);
@@ -433,6 +447,7 @@ async function seedSlot(o: {
   });
   if (tools.length === 0) return { kind: "nothing" };
 
+  if (!o.slotStands()) return { kind: "slot-gone" };
   const apply = await runTe(["--cwd", o.slot, "--host", "claude", "toolprune", "apply", ...tools], {
     env: o.env,
     credentials: o.credentials,
