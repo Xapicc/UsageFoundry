@@ -99,8 +99,7 @@ Split out of [security-and-sandboxing-server-git-directories.md](security-and-sa
   back empty and the review started. `resolveCheckout.test.ts`' case "a
   run's own slot under a store replaced by a link out of the mount" failed
   against `533e498a`'s source with that `add -A` and `commit` in the far
-  checkout, and passes; the whole suite passed but for one case that fails
-  on `533e498a` too. Caveat: the probe for the six other readers is not
+  checkout, and passes; `npm test` passed whole on the branch. Caveat: the probe for the six other readers is not
   committed, the link was planted from the test, and a store swapped
   between this check and git's own resolution of the path still gets
   through, as the leaf does.
