@@ -9,6 +9,40 @@ other page, the panels and the API payloads are in
 
 ## Verified
 
+- **`npm run smoke-pages` draws a warn fill, a danger fill and the install
+  card over its limit, 2026-11-09.** A sixth visit to `/`, `/ [warn + danger
+  meters + install over limit]` (`usageWithSeverityAndInstallOverLimit`), built
+  by `withProviderWindows` and a new `withInstallSpend` that
+  `usageWithInstallLimit` now calls too: the session provider-backed at 78.0%
+  (the `warn` fill, 0.7 up to 0.9) and run out in 40 minutes, the week at 93.0%
+  with a guard reading of 97.0% (the `danger` fill, 0.9 and over, with the
+  hatched band past it) and the install $12.50 of a $10.00 limit with the guard
+  at $13.40. Every earlier visit drew solid fills at 62% or less, so each was
+  the green `bg-ok`. Against the standalone bundle (Next 15.5.24, headless
+  Chromium), one full pass run once this visit and the two entered above it were
+  in: 33 visits, **132/132 clean**, exit 0; all four screenshots read, the 390
+  ones at a 2400px viewport. Standard skin: an amber fill on the session,
+  red on the week with the band visible at 93–97%, and a full red bar on the
+  install card; ascii skin: filled cells in the same two colours, hatched cells
+  at 93–97%. The install head prints "125.0% – 134.0%" over a bar that is full
+  with no band visible, because fill and band both clamp to the track; its
+  detail line "$12.50 of $10.00; the guard reads $13.40" is one line at 390.
+  Contrast from computed styles, not antialiased pixels, and new:
+  `interface-styles.md` records the buttons' and not the meter fills'. Fill
+  against the track, light / dark: warn 5.19:1 / 8.79:1, danger 4.94:1 /
+  6.41:1; against the card surface warn 5.65:1 / 6.96:1, danger 5.38:1 /
+  5.07:1, all over the 3:1 WCAG 1.4.11 asks of a graphical object. In the ascii
+  skin the track box is transparent and the cell colours are those two against
+  the card. At 390 the run-out lines wrap to two lines in 324px boxes (35px
+  tall) and every head stays on one line, with nothing clipped (a Range count
+  of "2" on a head is the smaller-font band span's own rect; the box is 20px).
+  `expectText` names 78.0%, 93.0% – 97.0%, 125.0% – 134.0% and the detail line.
+  **Caveat:** invented figures; the green fill's contrast was not measured, and
+  the install card was drawn only in danger. Filed from this reading: board
+  tasks cd4bc686 (the head's range names a band the clamped bar cannot show) and
+  0f049267 (the ascii install label wraps at 390, which the plain visit already
+  draws).
+
 - **`npm run smoke-pages` draws the per-model wall line, the guard's hatched
   band, "Lasts to reset" and the install card with a limit, 2026-11-09.** Two
   more visits to `/`, built from the server's own response:
@@ -110,10 +144,11 @@ other page, the panels and the API payloads are in
 
 ## Not yet verified by hand
 
-- **No visit draws a warn or danger fill, or the install card over its limit.**
-  Every `/` visit's solid fill is under 0.7, so each is the `bg-ok` green.
-  `scripts/smoke-pages.mjs` needs a fixture with one window in 0.7–0.9, one at
-  0.9 or over and `install.spentUSD` above `limitUSD` (board task 7321ba8b).
+- **The install card in the warn fill, a window meter past 100% and the `ok`
+  fill's contrast are undrawn or unmeasured.** The sixth visit draws warn on a
+  window and danger on the week and the install card. A meter past 100% prints
+  the raw figure, which no window fixture sets. Contrast for the green fill:
+  `getComputedStyle` on `[data-sev="ok"]` against `.uf-meter`, in both themes.
 
 - **No visit draws a typed ceiling, a pinned session reset, "Reset since this
   reading" or a trailing "Not projected to run out".** The window card is drawn

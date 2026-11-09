@@ -30,14 +30,15 @@
  * equal to `clientWidth` and assertion 3 green. `clippedOverflow` below carries
  * the measurement that proved it.
  *
- * `/` is visited five times. The four after the plain one have their
+ * `/` is visited six times. The five after the plain one have their
  * `/api/usage` poll answered from a fixture (`USAGE_FIXTURES`), so the states the
  * sandbox cannot produce are drawn under the same four assertions: the second
  * carries `CodexWindows` and `LiveTelemetry` with a run working, the third the
  * window meters filled with a percentage and a run-out line (an install that is
  * signed in or has a ceiling), the fourth the window card's per-model weekly
- * line, the guard's hatched band and a window that "lasts to reset", and the
- * fifth the install card with a limit set. The plain visit stays as it is — no
+ * line, the guard's hatched band and a window that "lasts to reset", the fifth
+ * the install card with a limit set, and the sixth a meter in the warn fill, one
+ * in the danger fill and the install card over its limit. The plain visit stays as it is — no
  * credential, no ceiling, hatched meters — because that is what most installs
  * see. It is still a load check: nothing is clicked and nothing on the interface
  * is read; the only extra checks are on the harness, that the fixture was in fact
@@ -633,6 +634,19 @@ function withProviderWindows(real, fixtureName, spec) {
  * its tallest.
  */
 function usageWithInstallLimit(real) {
+  return withInstallSpend(real, "usageWithInstallLimit", {
+    limitUSD: 10,
+    spentUSD: 4.2,
+    spentGuardUSD: 6.1,
+  });
+}
+
+/**
+ * The `install` half of `usageWithInstallLimit`, with the spend handed in, so the
+ * same card can be drawn under its limit and over it by the one function that
+ * knows which keys make the card a card.
+ */
+function withInstallSpend(real, fixtureName, { limitUSD, spentUSD, spentGuardUSD }) {
   const installKeys = [
     "spentUSD",
     "spentGuardUSD",
@@ -641,19 +655,55 @@ function usageWithInstallLimit(real) {
     "codexRuns",
     "codexTokens",
   ];
-  requireKeys(real, ["install"], "(response)", "usageWithInstallLimit");
-  requireKeys(real.install, installKeys, "install", "usageWithInstallLimit");
+  requireKeys(real, ["install"], "(response)", fixtureName);
+  requireKeys(real.install, installKeys, "install", fixtureName);
   return {
     ...real,
     install: {
       ...real.install,
-      limitUSD: 10,
-      spentUSD: 4.2,
-      spentGuardUSD: 6.1,
+      limitUSD,
+      spentUSD,
+      spentGuardUSD,
       codexRuns: 2,
       codexTokens: 184_000,
     },
   };
+}
+
+/**
+ * What `/api/usage` answers when the meters are past the two thresholds
+ * `severityFor` draws a colour for, and the install is over its limit: the
+ * session at 78% (the warn fill, 0.7 up to 0.9), the week at 93% (the danger
+ * fill, 0.9 and over) and the install at 125%, where the fill is clamped to the
+ * track and the head prints the raw figure.
+ *
+ * Every other visit stays under 0.7, so each draws the green `bg-ok` fill and
+ * the amber and red ones — and the ascii skin's `SEVERITY_TEXT` colours for the
+ * same two — were drawn by none. Built by `withProviderWindows` so the windows
+ * are provider-backed exactly as `usageWithPlanCeilings`' are and the two cannot
+ * drift, and by `withInstallSpend` so the card keeps the keys the install-limit
+ * visit's does.
+ *
+ * Both Claude meters carry a run-out, the longest line under a meter. The week's
+ * guard reading sits above its fill (0.93 to 0.97), so the hatched band is drawn
+ * against the danger colour as well as the green; the session's guard equals its
+ * fill, the ordinary settled state. The install's guard reads $13.40 over a
+ * measured $12.50, which is what a cycle in flight does to a card already over.
+ * Invented figures throughout.
+ */
+function usageWithSeverityAndInstallOverLimit(real) {
+  const minute = 60_000;
+  const hour = 60 * minute;
+  const windows = withProviderWindows(real, "usageWithSeverityAndInstallOverLimit", {
+    session: { utilization: 0.78, guardFraction: 0.78, projectedInMs: 40 * minute },
+    weekly: { utilization: 0.93, guardFraction: 0.97, projectedInMs: 9 * hour },
+    scopedWeekly: [],
+  });
+  return withInstallSpend(windows, "usageWithSeverityAndInstallOverLimit", {
+    limitUSD: 10,
+    spentUSD: 12.5,
+    spentGuardUSD: 13.4,
+  });
 }
 
 /**
@@ -684,6 +734,19 @@ const USAGE_FIXTURES = {
     build: usageWithInstallLimit,
     drew: "the install card with a limit set",
     expectText: ["$4.20 of $10.00; the guard reads $6.10"],
+  },
+  severityAndInstallOverLimit: {
+    build: usageWithSeverityAndInstallOverLimit,
+    drew: "the warn and danger fills and the install card over its limit",
+    // Every figure here is a number the fixture set, but what is asserted is
+    // that the page printed it: the two heads are what say which side of 0.7
+    // and 0.9 a meter was drawn on, and "125.0%" is the head past a full bar.
+    expectText: [
+      "78.0%",
+      "93.0% – 97.0%",
+      "125.0% – 134.0%",
+      "$12.50 of $10.00; the guard reads $13.40",
+    ],
   },
 };
 
@@ -1423,7 +1486,7 @@ async function main() {
     const pages = [
       ...routes(patterns, seeds),
       // The visits to `/` after the plain one, named apart so a failure says which
-      // of the five it was. Appended rather than replacing the plain one: that
+      // of the six it was. Appended rather than replacing the plain one: that
       // visit is the only one that draws the idle line where the live card goes,
       // no Codex section, and the hatched meters under the "No percentages
       // available" notice, which is what most installs see.
@@ -1446,6 +1509,11 @@ async function main() {
         pattern: "/ [install limit]",
         url: "/",
         usageFixture: USAGE_FIXTURES.installLimit,
+      },
+      {
+        pattern: "/ [warn + danger meters + install over limit]",
+        url: "/",
+        usageFixture: USAGE_FIXTURES.severityAndInstallOverLimit,
       },
     ];
     console.log(
