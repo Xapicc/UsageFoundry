@@ -257,7 +257,14 @@ export function Meter({
       <div
         className={`flex items-baseline justify-between gap-3 text-xs text-ink-muted ${sz.head}`}
       >
-        <span>{label}</span>
+        {/* `text-balance` because the label is the part that gives (below), and
+            a label that gives by one word is the worst way to: the ascii skin's
+            mono face is wider than the proportional one, so at 390px "Spent by
+            everything this app runs" overran its line by six pixels and left
+            "runs" alone on the second. Balanced, the same wrap is two even
+            lines. It does nothing to a label that fits, so the default skin
+            draws what it did. */}
+        <span className="text-balance">{label}</span>
         {/* An unknown reading is never scaled up with the size: it is a
             statement that there is no figure, and setting it in the headline
             weight the known reading uses makes absence look like a value. */}

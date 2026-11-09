@@ -209,6 +209,28 @@ best case for an antialiased mono face at this size.
   makes affordable. Caveat: light theme only — the skin and the theme are
   separate attributes and this adds the skin axis, not a theme one.
 
+- **At 390px the ascii install label breaks as "Spent by everything" / "this
+  app runs", and no other meter head wraps in either skin, 2026-11-09.**
+  `Meter`'s label span now carries `text-balance`. A throwaway copy of
+  `scripts/smoke-pages.mjs` (not committed) read, on all 33 visits in both skins
+  at 390 and 1280 against `.next/standalone/server.js` (Next 15.5.24, headless
+  Chromium), every `[role=progressbar].uf-meter`'s head: the label's line count
+  from a `Range` per word, the head's `scrollWidth` less its `clientWidth`, and
+  the reading's width. One head wraps in the whole sweep: the install card with
+  no limit, ascii, 390 (the label span 192px wide, 34.8px tall, two lines, the
+  last of three words; board task 0f049267 measured the same span with "runs"
+  alone on the second line before the change). Every other label is one line,
+  17.4px, in both skins and widths, and no head overflows its box (all 0), so
+  `text-balance` changes nothing on the default skin, where the install label is
+  174.7px and fits. A screenshot of the plain `/` visit, ascii, 390, was read.
+  It breaks rather than fits because the label needs 198px and the hint leaves
+  192, six pixels that belong to the reader's mono face; shortening the label
+  would change the default skin too. **Caveat:** one face (this container's
+  mono fallback) and Chromium's `text-wrap: balance`; a browser without it
+  draws the old greedy break. `InstallSpendCard`'s label is the only one
+  measured wrapping; a longer label, or a longer hint under another caller,
+  would be balanced the same way but was not drawn.
+
 ## Not yet verified by hand
 
 - **The ascii skin (2026-09-11) has been looked at narrowly.** Of 22 routes,
