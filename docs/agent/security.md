@@ -154,6 +154,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - The resolver is left without it, and its `Grep` and `Glob` are granted for its checkout instead.
 - The resolver's sandbox approves none of its `Bash` commands for being sandboxed, through `autoAllowBashIfSandboxed: false` beside its write set.
 - What a granted command can run is accepted, and the stacks' interpreter grants stay on the resolver.
+- A resolver granted no command carries none of the stacks' grants, and keeps their denials.
 - What it does not cover.
 
 ## [What a reviewer or validator may run](security/assist-bash-writes.md)
