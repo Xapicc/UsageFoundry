@@ -59,6 +59,21 @@ The slot a run worked in has its own file, [security-and-sandboxing-server-git-s
   row. Caveat: the press of *Carry on*, which asks the same function through
   `loopPassDirt`, was not driven with a link.
 
+- **A run with isolation off whose repository has become a link sends and
+  records no prior-read pointer, before the guard on its `folder_repo` and
+  after it, 2026-11-09.** Board task `68a1a2ec`, branch off `dce20c55`, git
+  2.39.5, Node 22.23, driven once with a scratch harness, not committed
+  (`repoRootLink.test.ts`'s, the `claude` child answered in-process), against
+  this source and `dce20c55`'s: a run on a repository's root with isolation
+  off, the repository moved aside and a link to a copy left at its path
+  while the run was queued. On both the run failed at its first spawn with
+  "Working directory changed underneath the run", no cycle was spawned, and
+  its events held no `iteration` row and nothing naming `priorReads`; the
+  guard now keeps the list from being computed at all. Caveat: the
+  repository had no earlier runs, so the list was empty either way, and that
+  the prompt is assembled only after the per-spawn check was read from code
+  (`priorReadsNotice` in `startRun`), not seeded and read back.
+
 ## Not yet verified by hand
 
 - **Whether a link swapped in between `repoPathFor` and a reader's git call

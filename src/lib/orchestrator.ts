@@ -11624,14 +11624,22 @@ export async function startRun(id: string): Promise<void> {
     // one — cannot change while this one works. After `ensureWorktree`, because
     // every path it names is proved to exist in the checkout this run will have.
     // A run with isolation off is checked against its repository, which is
-    // what the paths are relative to whatever subfolder its cycles start in.
+    // what the paths are relative to whatever subfolder its cycles start in —
+    // proved again first, because it was proved inside the mount only at
+    // creation, and every path is judged contained against wherever a link
+    // planted there since points. One that fails gets no pointer.
     const repository = run.folder_repo ?? run.repo_root;
     if (repository) recordLiveSiblings(id, repository);
     const priorReads = priorReadsFor({
       runId: id,
       createdAt: run.created_at,
       repository: run.folder_repo ?? run.repo_root,
-      root: run.isolation === "worktree" && run.worktree_path ? workDir : run.folder_repo,
+      root:
+        run.isolation === "worktree" && run.worktree_path
+          ? workDir
+          : run.folder_repo === null
+            ? null
+            : repoPathFor(run.folder_repo),
       provider: run.provider,
       originRef: run.origin_ref,
       continuesRun: run.continues_run,
