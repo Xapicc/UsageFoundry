@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { BAND_HINT } from "../lib/windowCardNotes";
 import { Meter, type MeterSize } from "./Meter";
 
 const SIZES: MeterSize[] = ["compact", "default", "hero"];
@@ -132,15 +133,30 @@ const ANNOUNCEMENTS: Array<{
   value?: string;
   upperValue?: string;
 }> = [
+  // The two window meters on the dashboard take their sentence from
+  // `windowCardNotes`, one per cause: the provider-backed window's band is
+  // never the unpriced-model rate, so a row per window would hide the very
+  // thing the rows exist to show. Read off `BAND_HINT` so a change of wording
+  // is made once; which window gets which is pinned in `windowCardNotes.test.ts`.
   {
-    site: "src/app/page.tsx — Session consumed",
-    hint: "once unpriced models are charged",
+    site: "src/app/page.tsx — Session consumed, typed ceiling",
+    hint: BAND_HINT.unpriced,
     says: "40.0%, up to 80.0% once unpriced models are charged",
   },
   {
-    site: "src/app/page.tsx — Weekly consumed",
-    hint: "once unpriced models are charged",
+    site: "src/app/page.tsx — Weekly consumed, typed ceiling",
+    hint: BAND_HINT.unpriced,
     says: "40.0%, up to 80.0% once unpriced models are charged",
+  },
+  {
+    site: "src/app/page.tsx — Session or Weekly consumed, provider reading",
+    hint: BAND_HINT.spendSinceReading,
+    says: `40.0%, up to 80.0% ${BAND_HINT.spendSinceReading}`,
+  },
+  {
+    site: "src/app/page.tsx — Weekly consumed, per-model wall",
+    hint: BAND_HINT.modelWall,
+    says: `40.0%, up to 80.0% ${BAND_HINT.modelWall}`,
   },
   {
     site: "src/components/UsagePeriods.tsx — {period} consumed",

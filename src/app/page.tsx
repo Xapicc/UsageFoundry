@@ -468,7 +468,7 @@ export default function Dashboard() {
             label="Session consumed"
             fraction={s.session.fraction}
             upperFraction={s.session.guardFraction}
-            upperHint="once unpriced models are charged"
+            upperHint={cardNotes.sessionBandHint}
             detail={ceilingDetail(
               s.session,
               s.session.fractionMetric === "tokens"
@@ -515,7 +515,7 @@ export default function Dashboard() {
               label="Weekly consumed"
               fraction={s.weekly.fraction}
               upperFraction={s.weekly.guardFraction}
-              upperHint="once unpriced models are charged"
+              upperHint={cardNotes.weeklyBandHint}
               detail={ceilingDetail(
                 s.weekly,
                 s.weekly.fractionMetric === "tokens"

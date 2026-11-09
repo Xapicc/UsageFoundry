@@ -1,4 +1,4 @@
-import type { SnapshotDTO } from "./apiTypes";
+import type { SnapshotDTO, WindowStateDTO } from "./apiTypes";
 import { fmtPct } from "./format";
 
 /**
@@ -10,10 +10,31 @@ import { fmtPct } from "./format";
  */
 export type SessionResetSource = "provider" | "pinned" | "derived";
 
+/**
+ * What a screen reader is told the hatched band past a window meter's solid
+ * fill *is*, read after "up to 71.0%". The sighted bar carries no words for it,
+ * so this is the only explanation anyone gets.
+ *
+ * Three causes widen it, one per kind of window (see `makeWindow`). A typed
+ * ceiling's guard prices an unpriced model at a fallback rate; a provider's
+ * reading is carried forward by spend it has not yet seen; and the weekly
+ * window's guard also stops on a per-model wall, which can be the larger term.
+ * `Meter` takes the sentence from its caller because a single guess made at
+ * the component was false at three call sites, and these two meters then made
+ * the same guess one level up.
+ */
+export const BAND_HINT = {
+  unpriced: "once unpriced models are charged",
+  spendSinceReading: "counting spend since Anthropic’s last reading",
+  modelWall: "set by the highest per-model weekly reading",
+} as const;
+
 export interface WindowCardNotes {
   sessionResetSource: SessionResetSource;
   /** The per-model weekly line under the weekly meter, or null for none. */
   modelWallLine: string | null;
+  sessionBandHint: string;
+  weeklyBandHint: string;
 }
 
 /**
@@ -29,13 +50,49 @@ export interface WindowCardNotes {
  * `sessionResetOverrideAt` is the setting `buildSnapshot` was given.
  */
 export function windowCardNotes(
-  snapshot: Pick<SnapshotDTO, "now" | "weekly" | "plan" | "currentPlan">,
+  snapshot: Pick<SnapshotDTO, "now" | "session" | "weekly" | "plan" | "currentPlan">,
   sessionResetOverrideAt: number | null,
 ): WindowCardNotes {
   return {
     sessionResetSource: sessionResetSource(snapshot, sessionResetOverrideAt),
     modelWallLine: modelWallLine(snapshot),
+    // Only the weekly window has per-model walls; `makeWindow` is handed none
+    // for the session.
+    sessionBandHint: bandHint(snapshot.session, null),
+    weeklyBandHint: bandHint(snapshot.weekly, highestModelWall(snapshot)),
   };
+}
+
+function highestModelWall(snapshot: Pick<SnapshotDTO, "currentPlan">): number | null {
+  const walls = snapshot.currentPlan?.scopedWeekly ?? [];
+  if (walls.length === 0) return null;
+  return Math.max(...walls.map((wall) => wall.window.utilization));
+}
+
+/**
+ * Why `guardFraction` sits above `fraction` on this window.
+ *
+ * A provider-backed window's guard is `Math.max(<reading carried forward>,
+ * <highest model wall>)`, and the unpriced-model fallback rate is not a term of
+ * it, so the sentence for a typed ceiling is false there. The two plan causes
+ * are told apart exactly rather than by a tolerance: `guardFraction` is one of
+ * the two terms returned by `Math.max`, so a wall that is not below it is the
+ * term that set it. When the carried-forward reading lands on the same number,
+ * the wall sentence is still true, only not the whole of it.
+ */
+function bandHint(
+  window: Pick<WindowStateDTO, "fractionMetric" | "guardFraction">,
+  highestWall: number | null,
+): string {
+  if (window.fractionMetric !== "plan") return BAND_HINT.unpriced;
+  if (
+    highestWall !== null &&
+    window.guardFraction !== null &&
+    highestWall >= window.guardFraction
+  ) {
+    return BAND_HINT.modelWall;
+  }
+  return BAND_HINT.spendSinceReading;
 }
 
 function sessionResetSource(

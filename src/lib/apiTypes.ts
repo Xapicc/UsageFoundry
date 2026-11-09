@@ -48,10 +48,13 @@ export interface WindowStateDTO {
   costFraction: number | null;
   tokenFraction: number | null;
   /**
-   * What the budget guard compares. Equals `fraction` unless the window holds
-   * a model with no known price, in which case it is higher — the dashboard
-   * draws the gap so the guard's stricter view is visible rather than
-   * surprising.
+   * What the budget guard compares. Equals `fraction` unless the guard reads
+   * higher, and what raises it depends on `fractionMetric`: on a typed ceiling
+   * the guard's dearer pricing (`guardCostOf`); on `"plan"` the provider's
+   * reading carried forward by spend it has not seen, or a per-model weekly
+   * wall, and never that pricing. The dashboard draws the gap so the guard's
+   * stricter view is visible rather than surprising, and says why
+   * (`BAND_HINT`).
    */
   guardFraction: number | null;
   limit: number | null;
