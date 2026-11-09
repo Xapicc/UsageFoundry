@@ -148,7 +148,6 @@ const {
   agentCanCreateIn,
   codexWritableRoots,
   startsFresh,
-  SEARCH_TOOLS,
   selectPromotable,
   stopRun,
   sweepPaused,
@@ -2819,6 +2818,8 @@ describe("buildArgs", () => {
    */
   /** Spelled out rather than imported: the grant is the thing under test. */
   const ISOLATED_GIT_TOOLS_EXPECTED = ["Bash(git add:*)", "Bash(git commit:*)"];
+  /** The same, for the search tools every cycle is offered. */
+  const CYCLE_SEARCH_TOOLS_EXPECTED = ["Grep(./**)", "Glob(./**)"];
 
   const allowedToolValues = (args: string[]): string[] => {
     const at = args.indexOf("--allowedTools");
@@ -2841,7 +2842,7 @@ describe("buildArgs", () => {
     // and the search tools have to travel together or one of them is lost.
     assert.deepEqual(allowedToolValues(args), [
       ...ISOLATED_GIT_TOOLS_EXPECTED,
-      ...SEARCH_TOOLS,
+      ...CYCLE_SEARCH_TOOLS_EXPECTED,
     ]);
     assert.equal(args.filter((a) => a === "--allowedTools").length, 1);
   });
@@ -2849,15 +2850,38 @@ describe("buildArgs", () => {
   it("grants no command to a run working in the operator's own checkout", () => {
     // It is never told to commit, and auto-approving commits into the tree
     // somebody is working in is a decision nobody asked for. The flag itself is
-    // now always there — `SEARCH_TOOLS` is what makes the CLI offer `Grep` and
+    // now always there — the search tools are what make the CLI offer `Grep` and
     // `Glob` at all — so what this pins is that it names nothing that can run.
     const granted = allowedToolValues(buildArgs({ ...base, isolated: false }));
-    assert.deepEqual(granted, [...SEARCH_TOOLS]);
+    assert.deepEqual(granted, [...CYCLE_SEARCH_TOOLS_EXPECTED]);
     assert.equal(
       granted.some((tool) => tool.startsWith("Bash(")),
       false,
       "a run in the operator's own checkout must be granted no command",
     );
+  });
+
+  it("names Grep and Glob for the checkout on every cycle, never bare", () => {
+    // An allow rule with no path covers every path, and nothing about a cycle
+    // that used one looks different. Measured on 2.1.319 through the run loop:
+    // under `acceptEdits` a cycle was refused a `Read` beside the mount, and
+    // its bare-granted `Grep` and `Glob` of that directory, of another
+    // repository and of a sibling worktree returned their contents. Every
+    // shape of cycle, because `--resume` restores no `--allowedTools` and the
+    // stack grants share the flag.
+    for (const opts of [
+      { isolated: true },
+      { isolated: false },
+      { isolated: true, resumeSessionId: "sess-1" },
+      { isolated: false, stackGrants: { allow: ["Bash(shellcheck:*)"], deny: [] } },
+    ]) {
+      const granted = allowedToolValues(buildArgs({ ...base, ...opts }));
+      assert.deepEqual(
+        granted.filter((tool) => /^(Grep|Glob)\b/.test(tool)),
+        ["Grep(./**)", "Glob(./**)"],
+        `${JSON.stringify(opts)}: a bare Grep or Glob grants a search of every path`,
+      );
+    }
   });
 
   /**
@@ -2900,7 +2924,7 @@ describe("buildArgs", () => {
       ...ISOLATED_GIT_TOOLS_EXPECTED,
       "Bash(terraform:*)",
       "Bash(shellcheck:*)",
-      ...SEARCH_TOOLS,
+      ...CYCLE_SEARCH_TOOLS_EXPECTED,
     ]);
     assert.equal(args.filter((a) => a === "--allowedTools").length, 1);
 
@@ -2926,7 +2950,7 @@ describe("buildArgs", () => {
       resumeSessionId: "sess-1",
       stackGrants: { allow: ["Bash(shellcheck:*)"], deny: [] },
     });
-    assert.deepEqual(allowedToolValues(args), ["Bash(shellcheck:*)", ...SEARCH_TOOLS]);
+    assert.deepEqual(allowedToolValues(args), ["Bash(shellcheck:*)", ...CYCLE_SEARCH_TOOLS_EXPECTED]);
   });
 
   it("grants a resumed cycle the stack a restart installed while the run waited", () => {
@@ -2965,7 +2989,7 @@ describe("buildArgs", () => {
         ...ISOLATED_GIT_TOOLS_EXPECTED,
         "Bash(cargo:*)",
         "Bash(rustc:*)",
-        ...SEARCH_TOOLS,
+        ...CYCLE_SEARCH_TOOLS_EXPECTED,
       ]);
       assert.ok(disallowedToolValues(args).includes("Bash(cargo publish:*)"));
     } finally {

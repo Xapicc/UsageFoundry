@@ -952,12 +952,14 @@ const ISOLATED_GIT_TOOLS = ["Bash(git add:*)", "Bash(git commit:*)"];
 /**
  * The two search tools, named so that the CLI offers them at all.
  *
- * Not a permission. `Grep` and `Glob` read; nothing about naming them widens
- * what a child may do, and the mode over them is untouched. What the name buys
- * is the tools' *existence*: the pinned CLI drops both from the tool list
- * whenever `Bash` is present — telling the model to use `grep` and `find`
- * through the shell instead — unless something on the argv opts in by naming
- * one of them.
+ * Bare, and so a read grant of every path wherever a rule is consulted: an
+ * allow rule with no path covers every path. That is why only the chat names
+ * this pair, under `bypassPermissions`, where no rule is consulted and naming
+ * them moves no boundary. A work cycle names `CYCLE_SEARCH_TOOLS` instead,
+ * which says why. What the name buys is the tools' *existence*: the pinned CLI
+ * drops both from the tool list whenever `Bash` is present — telling the model
+ * to use `grep` and `find` through the shell instead — unless something on the
+ * argv opts in by naming one of them.
  *
  * Measured on this install rather than reasoned about, and in both directions.
  * Zero of 469 recorded `system:init` events have ever carried `Grep`, going
@@ -972,11 +974,34 @@ const ISOLATED_GIT_TOOLS = ["Bash(git add:*)", "Bash(git commit:*)"];
  * them recovered a file list by parsing `.git/index` by hand. Two independent
  * defects, and this is the half that does not need a container restart to fix.
  *
- * On every spawn, unlike `ISOLATED_GIT_TOOLS`: a read is not a decision about
- * the tree the child is standing in, so there is nothing here for isolation or
- * a permission mode to gate.
+ * On every spawn in one spelling or the other, unlike `ISOLATED_GIT_TOOLS`:
+ * a search of the child's own tree is not a decision about it, so there is
+ * nothing here for isolation or a permission mode to gate.
  */
 export const SEARCH_TOOLS = ["Grep", "Glob"];
+
+/**
+ * A work cycle's search tools: `SEARCH_TOOLS`, named for its checkout.
+ *
+ * The bare pair was a read grant, not only a way to have the tools offered.
+ * Measured on 2.1.319 through the run loop against a stub API, under
+ * `acceptEdits`, in a worktree and in the folder, under the managed sandbox and
+ * stock: the cycle was refused a `Read` of a directory beside the mount, and its
+ * `Grep` and `Glob` of that directory, of another repository on the mount, of a
+ * sibling worktree and, from a worktree, of the main checkout's untracked files
+ * and `.git` returned their contents. With these entries each of those was
+ * refused as the `Read` was. Both tools were still offered, and searches of the
+ * checkout and of the scratch directory, a `permissions.additionalDirectories`
+ * entry, still answered. `default` behaved as `acceptEdits`; `plan` and
+ * `bypassPermissions` read everywhere with either spelling, so these decide
+ * nothing there.
+ *
+ * `./**` because it is relative to the child's cwd, which is the run's
+ * checkout, the worktree for an isolated one, and carries no path a folder's
+ * own name could turn into a pattern. The assists name the same two
+ * (`assistAllowedTools`).
+ */
+const CYCLE_SEARCH_TOOLS = ["Grep(./**)", "Glob(./**)"];
 
 /**
  * Name-matched process killers, withheld from every agent.
@@ -1879,17 +1904,17 @@ export function buildArgs(opts: {
   // One flag rather than two, and the git grant stays in front of the search
   // one: a second `--allowedTools` is a variadic option the CLI would read as a
   // replacement rather than an addition, and the order is what the assertions
-  // beside this read. `SEARCH_TOOLS` is last because it is the entry that is
-  // always there.
+  // beside this read. `CYCLE_SEARCH_TOOLS` is last because it is the entry
+  // that is always there.
   //
-  // The stack grants sit between the two, which keeps `SEARCH_TOOLS` last and
-  // keeps the argv of an install with no stack byte-identical to what it was:
-  // both lists are empty there, and an empty spread adds nothing.
+  // The stack grants sit between the two, which keeps `CYCLE_SEARCH_TOOLS` last
+  // and keeps the argv of an install with no stack byte-identical to what it
+  // was: both lists are empty there, and an empty spread adds nothing.
   args.push(
     "--allowedTools",
     ...(opts.isolated ? ISOLATED_GIT_TOOLS : []),
     ...(opts.stackGrants?.allow ?? []),
-    ...SEARCH_TOOLS,
+    ...CYCLE_SEARCH_TOOLS,
   );
   // Unconditional, and deliberately not paired with the isolation flag above:
   // a run in the operator's own checkout is inside the same process as one in a

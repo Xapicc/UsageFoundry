@@ -116,6 +116,15 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - What it does not cover.
 - What is still open.
 
+## [What a work cycle's Grep and Glob may read](security/cycle-search-tools.md)
+
+- A work cycle names `Grep(./**)` and `Glob(./**)`, never the bare names, because an allow rule with no path covers every path.
+- `./**` is the checkout because it is relative to the child's cwd.
+- The scoped entries take away no read a cycle's `Read` had.
+- The entries decide nothing under `plan` or `bypassPermissions`.
+- This stops the search tools granting more than `Read`; it does not confine a cycle's reads.
+- The chat keeps the bare `SEARCH_TOOLS`.
+
 ## [What a work cycle loads from directories that are not its own](security/project-config-discovery.md)
 
 - An isolated run reads its project config from its own worktree, through `--project-config-root <workDir>`, because without the flag the CLI reads part of it from the main checkout.

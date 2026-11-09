@@ -261,10 +261,13 @@
 - **The in-flight cycle line on a real run.** `fmtCycleInFlight` is unit
   tested; no run started through a server has been watched.
 
-- **`SEARCH_TOOLS` on a real spawn from this app is unwatched.** Unknown:
-  whether the mixed list still grants its two git commands, whether the tools
-  appear in a `bypassPermissions` chat turn, and whether `--resume` keeps them
-  at cycle 2. Check: `Grep` in the latest `system:init` payload in `run_events`.
+- **The search tools on a real spawn from this app are partly unwatched.** A
+  work cycle the run loop spawned against a stub API, and its resumed second
+  cycle, were offered `Grep` and `Glob`
+  (`security-and-sandboxing-cycle-search-reads.md`). Unknown: whether the mixed
+  list still grants its two git commands, and whether the tools appear in a
+  `bypassPermissions` chat turn. Check: `Grep` in the latest `system:init`
+  payload in `run_events`.
 
 - **Whether a real agent says `NEEDS_REVIEW` when it should, and only then.**
   Reasoned from `COMPLETION_NOTICE`'s precedent (251 runs), not measured.
