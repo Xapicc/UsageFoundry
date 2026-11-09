@@ -247,12 +247,12 @@ tells it to read that before doing anything. There is no conversation left to
 carry any of it, and an agent handed a bare task does the first thing the task
 says, which is the work it is standing on.
 
-If the session exists but Claude Code will not resume it — a transcript truncated
-by a mid-turn kill is the known way that happens — the run tries once more and
-then stops, saying so and naming the `claude --resume <id>` command to pick it up
-by hand. It does not quietly start a fresh session: that would lose the
-conversation the resume existed to keep, and it is what "picking a run back up"
-means here.
+A resume Claude Code refuses is retried once, then stops the run. On 2.1.319 it
+refuses an empty, non-JSON or unreadable transcript (“No conversation found with
+session ID”) and one ending in the line it writes when the model ends the
+conversation (“Claude ended this conversation.”). Both stop reasons point at
+*Start another like this*, not `claude --resume <id>`, which is no way back;
+any other refusal names the command.
 
 The form takes a message as well as the limits. Whatever you write is sent
 verbatim as the next turn of the same conversation — that is how you keep
@@ -529,10 +529,10 @@ pointing at one directory count as one, and on macOS a name differing only in ca
 is the same folder. Queueing is strictly first-come — a run waiting on the whole
 workspace is not overtaken by smaller runs submitted after it.
 
-If the server restarts mid-run, the run is closed out as failed rather than left
-holding its folder forever, and the stop reason carries the `claude --resume`
-command to pick the session up by hand. Queued runs are cancelled rather than
-started later, so nothing spawns unattended from a prompt you have forgotten about.
+A server restart closes a run out so it cannot hold its folder forever:
+`stopped` after a clean shutdown, `failed` after a crash, and only the crash's
+stop reason can name `claude --resume <id>`. Queued runs are cancelled, not
+started later, so nothing spawns unattended from a forgotten prompt.
 
 ### Budget policy
 
