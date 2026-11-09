@@ -12151,20 +12151,22 @@ export async function startRun(id: string): Promise<void> {
       // the way its own stop reason says to, and a pick-up's note was cleared
       // although nothing ever received it.
       //
-      // Two are taken again below them, immediately before `runIteration`,
-      // and refund instead: a stop, and the slot. Between here and there are
+      // Four are taken again below them, immediately before `runIteration`,
+      // and refund instead: a stop, the slot, and both containment checks
+      // here, for every run, isolated or not. Between here and there are
       // awaits — a Codex cycle's home, the TokenEconomizer catalog and the
       // seed's install-wide queue — and a Stop pressed in any of them was told
-      // no further cycle would start, while a link planted at the slot in any
-      // of them is followed by the spawn. Moving those awaits up here would not
-      // let the checks stay here: the seed's `sessionId === null` gate reads
-      // the fresh-start decision below the increment, and the synchronous
-      // stretch after the last await (the argv, the read boundary's listing,
-      // the board's config file) is still time another process can plant one
-      // in. So each gives back what the increment and the clears took, with
-      // the `iterations -= 1` and `handBack(handed)` a refused resume takes,
-      // before it stops or throws; what none can give back is the cycle's
-      // `iteration` event.
+      // no further cycle would start, while a link planted at the slot, the
+      // folder or the repository root in any of them is followed by the spawn.
+      // Moving those awaits up here would not let the checks stay here: the
+      // seed's `sessionId === null` gate reads the fresh-start decision below
+      // the increment, and the synchronous stretch after the last await (the
+      // argv, the read boundary's listing, the board's config file) is still
+      // time another process can plant one in. So each gives back what the
+      // increment and the clears took, with the `iterations -= 1` and
+      // `handBack(handed)` a refused resume takes, before it stops or throws;
+      // what none can give back is the cycle's `iteration` event. The checks
+      // here stay as well, ahead of everything a cycle sets up.
       //
       // A run can last hours, and the working directory was validated once when
       // it was created. Re-checking before every spawn means a folder that has
@@ -12855,14 +12857,14 @@ export async function startRun(id: string): Promise<void> {
         // a link planted in any of them the child would work with `acceptEdits`
         // in the link's target under a write set made from the slot's path.
         // Inside the `try` so the `finally` below takes down what was set up for
-        // a child that never existed, and refunded first, because this is the
-        // one refusal below the increment and the clears (the comment above
-        // `stillContained` says why it cannot sit above them).
+        // a child that never existed, and refunded first, because this and the
+        // containment checks after it are below the increment and the clears
+        // (the comment above `stillContained` says why they cannot sit above).
         //
         // A stop first, `preSpawn`'s promise kept across the same awaits: the
         // seed's queue alone can hold a cycle here for minutes, and a Stop in
         // them was told "cancelled" and then billed the whole cycle, applied
-        // only at its end. Ahead of the refusal, so a run the operator stopped
+        // only at its end. Ahead of the refusals, so a run the operator stopped
         // ends `stopped` rather than as a containment failure.
         const stoppedBeforeSpawn = interrupts.get(id);
         if (stoppedBeforeSpawn) {
@@ -12876,6 +12878,32 @@ export async function startRun(id: string): Promise<void> {
           handBack(handed);
           throw new Error(
             `Refusing to spawn this work cycle: ${slotGoneReason(workDir)}. It was not spawned, so it was not counted against the run's limit.`,
+          );
+        }
+        // `stillContained`'s two checks again, for every run: an isolation-off
+        // run's `workDir` is its folder, which nothing above re-proves after
+        // the awaits, and `ensureSandboxMountPoints` makes and re-owns a
+        // `.claude/` as root in whatever a link there points at. Caught rather
+        // than thrown through, so the refund is taken before the refusal.
+        let workDirMoved: string | null = null;
+        try {
+          const resolved = resolveWorkspaceFolder(workDir, describeFolder(workDir).mountId);
+          if (resolved !== workDir) workDirMoved = `it now resolves to ${resolved}`;
+        } catch (err) {
+          workDirMoved = err instanceof Error ? err.message : String(err);
+        }
+        if (workDirMoved !== null) {
+          iterations -= 1;
+          handBack(handed);
+          throw new Error(
+            `Refusing to spawn this work cycle: its working directory ${workDir} changed underneath the run (${workDirMoved}). It was not spawned, so it was not counted against the run's limit.`,
+          );
+        }
+        if (repoRoot !== null && repoPathFor(repoRoot) !== repoRoot) {
+          iterations -= 1;
+          handBack(handed);
+          throw new Error(
+            `Refusing to spawn this work cycle: its repository root ${repoRoot} changed underneath the run. It was not spawned, so it was not counted against the run's limit.`,
           );
         }
         res = await runIteration(
