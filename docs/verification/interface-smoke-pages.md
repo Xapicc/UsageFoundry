@@ -239,11 +239,11 @@ other page, the panels and the API payloads are in
 
 ## Not yet verified by hand
 
-- **The install card in the warn fill, a window meter past 100% and the `ok`
-  fill's contrast are undrawn or unmeasured.** The sixth visit draws warn on a
-  window and danger on the week and the install card. A meter past 100% prints
-  the raw figure, which no window fixture sets. Contrast for the green fill:
-  `getComputedStyle` on `[data-sev="ok"]` against `.uf-meter`, in both themes.
+- **The install card in the warn fill and the `ok` fill's contrast are undrawn
+  or unmeasured.** The sixth visit draws warn on a window and danger on the week
+  and the install card; the install card's other fixture is at 42%, the `ok`
+  fill. Contrast for the green fill: `getComputedStyle` on `[data-sev="ok"]`
+  against `.uf-meter`, in both themes.
 
 - **The other ceiling pairings are undrawn.** A weekly cost ceiling with a
   reserve and a session token ceiling with one print the same two shapes as the
