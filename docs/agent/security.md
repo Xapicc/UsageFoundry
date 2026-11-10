@@ -25,6 +25,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 
 - The slot and the repository root are proved again after the checkout and before the seed, with no `await` between those proofs and the copy.
 - Inside `addWorktree`, and in `finishCutOffCheckout` on the next start, the same two are asked before `reset --hard` and before `worktree unlock`.
+- A reused slot is asked the same two immediately before its `checkout` or `checkout -b`.
 - The seed never writes through a symbolic link in the checkout, at the file or at any directory above it.
 - The seed never reads through a symbolic link in the repository, at any directory above the file.
 - A seed file is created exclusively and re-owned through the descriptor that created it.
@@ -46,19 +47,22 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - A submodule is probed where its own child git reads it, and none the probe has not read is recursed into.
 - The probe and the call still read configuration separately; a fingerprint narrows the window between them and does not close it.
 - A hook defined in config is switched off by name on every call that can fire one, because `core.hooksPath=/dev/null` does not reach it and git has no switch that does.
+- Land's merge preview reads the blanked-driver sentence, not the exit status.
+- In a reftable repository the fingerprint watches the stacks, and a ref update refuses the call it overlaps.
 
 ## [What Land, Deliver and a conflict resolution prove again before they write](security/land-and-resolver-rechecks.md)
 
 - Land and Deliver prove the operator's checkout again after the verify command, and again where nothing awaits before the merge or the push.
+- Land and Deliver ask again before every write that follows an awaited one in the operator's checkout.
 - The verify command's switch of a slot a later run took over proves the slot again immediately before its `checkout`.
 - The seeded-file read proves its repository again before each of its git children.
 - The Land card's merge preview proves the repository root again with nothing awaited before each `merge-tree`.
 - Land and a conflict resolution past a squash prove again before `overBase`'s first `commit-tree` and before the `merge-tree`.
-- A conflict resolution proves its repository root and its checkout again immediately before it spawns the resolver, and again at the top of `after`.
-- A refusal rolls nothing back, and says so.
+- A conflict resolution proves its repository root and its checkout again before every git that writes in either, and before it spawns the resolver.
+- A refusal rolls nothing back and removes nothing, and says what was left.
 - Commit proves the run's slot again immediately before `git add -A`, and again before `git commit`.
 - Delete and Purge prove the repository root again immediately before each write in it.
-- These are checks and not guarantees, and they cover the first write in each door only.
+- These are checks and not guarantees.
 
 ## [Agent definitions](security/agent-definitions.md)
 
@@ -73,6 +77,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - …and the notice must contain no literal an agent could match on, because the notice is itself on every sibling's command line. (was line 22)
 - An agent must not sign a commit with the address it was given to recognise the operator by. (was line 23)
 - Nothing on a run's appended system prompt may carry a literal an agent could `pgrep -f` (was line 34)
+- The run's `$TMPDIR` notice is the second per-run text on the flag, and it is a figure in a path rather than a figure beside a command.
 
 ## [Child uid, child environment and credentials](security/child-uid-and-credentials.md)
 
@@ -93,7 +98,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 
 - The code is root-owned and the state is not, and both facts are deliberate.
 - Environment pins stop config overrides and stop nothing else.
-- Tool pruning writes into a checkout.
+- Tool pruning writes into a checkout, and this app copies it across them.
 - Its side calls are invisible to every meter.
 - Codex and local runs get nothing.
 
@@ -115,8 +120,10 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 
 - A work cycle loads its checkout's settings, and their `env` decides where its API requests go.
 - The cycle's own `--settings` outranks every one of those files, so the endpoint variables are pinned there and project settings stay loaded.
+- The pins also outrank the operator's own user-scope `env`, and a variable the server does not set is pinned to `""`, so a gateway, proxy or provider switch kept only in `~/.claude/settings.json` is lost.
 - No credential is pinned, and none may be.
 - An assist runs no hooks, because its checkout's hooks speak to its model.
+- The `claude auth` children lead their argv with a settings flag, because a planted `$CLAUDE_CONFIG_DIR/settings.json` steers the sign-in itself.
 - An assist runs no `apiKeyHelper` either, because hooks off did not stop a checkout's.
 - A work cycle runs no `apiKeyHelper` either, and neither does the chat.
 - A Codex work cycle does not load its checkout's `.codex/config.toml`, and that holds only while its trust write to `$CODEX_HOME/config.toml` succeeds.
@@ -127,7 +134,9 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - A run's end says what changed in its repository's git directory, because nothing else does.
 - The check compares a list of keys that run commands, never the whole file.
 - Reading runs nothing the repository chose, and reads nothing outside a mount.
+- A symlinked hook, `hooks/`, `info/` or `info/attributes` is resolved, and read by its real path only inside a mount.
 - A `core.hooksPath` the repository already had is followed to the directory git runs hooks from.
+- Each submodule's own git directory is read as the repository's is, because the superproject's `git status` runs from it.
 - A change is attributed only as far as this app's record goes.
 - A start or end that was not read is a warning, never "unchanged".
 - No credential is kept or shown.

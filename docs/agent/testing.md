@@ -5,7 +5,7 @@
 > whose violation is silent — nothing throws, nothing fails to typecheck.
 > **Read before editing any src/**/*.test.ts, or when deciding whether a change needs one.**
 
-This page is the index. The bar every test is held to comes first, each of its paragraphs listed by its lead claim and held in `testing/the-bar.md`; then one section per topic file under `testing/`, each with a table of the test files whose grounds that file holds and an "Also in" cell citing the other topic files that hold grounds for the test by name (the rule is in the intro of [testing-edges-and-pages.md](testing-edges-and-pages.md)). Read the bar, then the one topic file your change touches. The sections from the stream parsers to the TokenEconomizer are on a second page, [testing-edges-and-pages.md](testing-edges-and-pages.md), because this one outgrew the size every other doc keeps to.
+This page is the index. The bar every test is held to comes first, each of its paragraphs listed by its lead claim and held in `testing/the-bar.md`; then one section per topic file under `testing/`, each with a table of the test files whose grounds that file holds and an "Also in" cell citing the other topic files that hold grounds for the test by name (the rule is in the intro of [testing-edges-and-pages.md](testing-edges-and-pages.md)). Read the bar, then the one topic file your change touches. The sections from git and landing to conflict resolution are on a second page, [testing-git-and-landing.md](testing-git-and-landing.md), and those from the stream parsers to the TokenEconomizer on a third, [testing-edges-and-pages.md](testing-edges-and-pages.md), because this one outgrew the size every other doc keeps to.
 
 ## [The bar](testing/the-bar.md)
 
@@ -295,92 +295,9 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | `validationSettle.test.ts` |  |
 | `validationStop.test.ts` |  |
 
-## [The git this app runs](testing/git-children.md)
+## [Git, landing, delivery, the merge queue and conflict resolution](testing-git-and-landing.md)
 
-| Test file | Also in |
-|---|---|
-| `git.test.ts` |  |
-| `runTrailers.test.ts` |  |
-| `runTrailersCycle.test.ts` |  |
-
-## [The filter probe in front of this app's git](testing/git-filter-probe.md)
-
-| Test file | Also in |
-|---|---|
-| `gitFilterProbe.test.ts` |  |
-
-## [Landing, delivery and the land gate](testing/landing-and-delivery.md)
-
-| Test file | Also in |
-|---|---|
-| `landAfterVerify.test.ts` | [contention] |
-| `landMovedBranch.test.ts` |  |
-| `landUnwind.test.ts` | [contention] |
-| `landView.test.ts` | [cards] |
-| `repoLock.test.ts` |  |
-
-## [A link planted while a door of land.ts awaited](testing/link-rechecks.md)
-
-| Test file | Also in |
-|---|---|
-| `landResolverRechecks.test.ts` |  |
-| `commitDeletePurgeRechecks.test.ts` | [data-dir] |
-| `slotLinkAfterCycle.test.ts` | [slots], [slot-links], [land-verify] |
-
-## [Deleting a landed branch, a squashed chain's second land and a reused slot](testing/branch-deletion-and-slot-reuse.md)
-
-| Test file | Also in |
-|---|---|
-| `deleteBranch.test.ts` |  |
-| `diffSlotReuse.test.ts` |  |
-| `landAfterSquash.test.ts` | [resolution] |
-
-## [The verify gate in front of Land](testing/land-verify-gate.md)
-
-| Test file | Also in |
-|---|---|
-| `landGate.test.ts` |  |
-| `slotLinkAfterCycle.test.ts` | [slots], [slot-links], [link-rechecks] |
-
-## [Deliver, and Push of the operator's branch](testing/delivery.md)
-
-| Test file | Also in |
-|---|---|
-| `deliverBlockRun.test.ts` | [pick-ups] |
-| `deliverMovedBranch.test.ts` |  |
-| `deliverRun.test.ts` |  |
-| `delivery.test.ts` |  |
-
-## [Projects: Push, fetch and the inventory](testing/projects-push-and-fetch.md)
-
-| Test file | Also in |
-|---|---|
-| `projectPush.test.ts` |  |
-| `projects.test.ts` |  |
-
-## [Another git process in the operator's checkout](testing/landing-contention.md)
-
-Cases in `landAfterVerify.test.ts`, `landUnwind.test.ts`, `land.test.ts` and `mergeQueue.test.ts`, each listed under its own section, that pin what a land does when another git process holds a lock in the checkout.
-
-## [The merge queue](testing/merge-queue.md)
-
-| Test file | Also in |
-|---|---|
-| `mergeQueue.test.ts` | [resolution], [contention] |
-| `mergeQueueDrain.test.ts` | [fleet] |
-| `mergeQueueOrder.test.ts` |  |
-| `mergeQueueView.test.ts` |  |
-
-## [Conflict resolution: its checkout, limits and refusals](testing/conflict-resolution.md)
-
-| Test file | Also in |
-|---|---|
-| `conflictedPaths.test.ts` |  |
-| `midOperationSlot.test.ts` | [landing] |
-| `resolutionBudget.test.ts` |  |
-| `resolutionMarkerless.test.ts` |  |
-| `resolutionSilence.test.ts` | [merge-queue] |
-| `resolveCheckout.test.ts` |  |
+The git this app runs and the filter probe in front of it, landing, delivery and the land gate, a link planted while a door of land.ts awaited, deleting a landed branch and a reused slot, the verify gate, Deliver and Push, the projects' push and fetch, another git process in the operator's checkout, the merge queue, and conflict resolution: their sections, with their tables, are in [testing-git-and-landing.md](testing-git-and-landing.md), which is the third part of this index.
 
 ## [Run page panels: background tasks, touched files and conflict maps](testing/run-page-panels-and-file-maps.md)
 
@@ -435,7 +352,7 @@ Its cases are in `orchestrator.test.ts`; see that file's row above.
 
 ## [The install's edges and its pages](testing-edges-and-pages.md)
 
-Stream parsers and the outbound webhook, the live page, the model decider, the local provider, auth, credentials, config and settings, provider sign-in, the status routes, sign-in limits, the container, the knowledge vault, Dreaming, the toolbar readout, the dashboard's "waiting on you" line, the git-directory watch, the components, stacks and the TokenEconomizer: their sections, with their tables, are in [testing-edges-and-pages.md](testing-edges-and-pages.md), which is this page's second half.
+Stream parsers and the outbound webhook, the live page, the model decider, the local provider, auth, credentials, config and settings, provider sign-in, the status routes, sign-in limits, the container, the knowledge vault, Dreaming, the toolbar readout, the dashboard's "waiting on you" line, the git-directory watch, the components, stacks and the TokenEconomizer: their sections, with their tables, are in [testing-edges-and-pages.md](testing-edges-and-pages.md), which is this page's last part.
 
 ## [Test harnesses: which tests open a database, and how this page is checked](testing/test-harnesses.md)
 
@@ -449,7 +366,7 @@ Units that are about no test file in the tree:
 
 ## Checking this page is complete
 
-Every test file is named in the paragraph that holds its grounds, in the topic file for its area — by basename, or by path for the `route.test.ts` files, which all share one — and that name is the whole of what the check below looks for. It reads the topic files and never this page. The tables above, and those in [testing-edges-and-pages.md](testing-edges-and-pages.md), name every test file by design, so a check that read them would pass a test whose row was added and whose paragraph never was, which is how it once printed nothing while four files had no grounds anywhere. For the same reason a paragraph that names only its subject, a function or a module, is invisible to it: when you write one, put the file's name in it too.
+Every test file is named in the paragraph that holds its grounds, in the topic file for its area — by basename, or by path for the `route.test.ts` files, which all share one — and that name is the whole of what the check below looks for. It reads the topic files and never this page. The tables above, and those in [testing-git-and-landing.md](testing-git-and-landing.md) and [testing-edges-and-pages.md](testing-edges-and-pages.md), name every test file by design, so a check that read them would pass a test whose row was added and whose paragraph never was, which is how it once printed nothing while four files had no grounds anywhere. For the same reason a paragraph that names only its subject, a function or a module, is invisible to it: when you write one, put the file's name in it too.
 
 ```
 find src -name '*.test.ts' -o -name '*.test.tsx' | wc -l          # 185 as this is written, 2026-10-01
