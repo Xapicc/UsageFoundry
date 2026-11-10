@@ -5472,6 +5472,20 @@ async function commitClaimedSlot(
   const runId = run.id;
   const branch = run.worktree_branch!;
 
+  // `slotState` proved the slot before its awaited reads, and the claim this
+  // runs under keeps only this app's other doors out: a chat turn or a run
+  // with isolation off on the mount root can still put a link here. Through
+  // one, `add -A` stages the far checkout's whole tree and `commit` puts it on
+  // whatever branch that checkout has out. So the slot is asked again with
+  // nothing awaited before each of the two writes (board task bb9fb6e1).
+  if (!isSlotDirectory(dir)) {
+    return {
+      ok: false,
+      reason:
+        `The checkout at ${dir} is no longer a directory in the checkout store, ` +
+        "so nothing was staged or committed and no git was run through it.",
+    };
+  }
   const staged = await git(dir, ["add", "-A"], NO_CLOCK);
   if (!staged.ok) {
     return {
@@ -5480,6 +5494,15 @@ async function commitClaimedSlot(
     };
   }
 
+  if (!isSlotDirectory(dir)) {
+    return {
+      ok: false,
+      reason:
+        `The checkout at ${dir} stopped being a directory in the checkout store once its ` +
+        "changes were staged, so nothing was committed and no git was run through it. " +
+        "What `git add -A` staged is left staged in the checkout that stood there.",
+    };
+  }
   const commit = await git(
     dir,
     [
@@ -5695,8 +5718,11 @@ export async function deleteBranch(runId: string): Promise<LandOutcome> {
         // Asked again immediately before the path is handed to git, for
         // `sweepCheckouts`' reason: the status read is an await in which the
         // directory read clean can be swapped for a link. `git()`'s probe still
-        // runs between the two, so the window is narrowed, not closed.
-        const swapped = heldCheckoutRefusal(held, repoRoot);
+        // runs between the two, so the window is narrowed, not closed. The root
+        // as well, for `repoRootMovedRefusal`'s reason.
+        const swapped =
+          heldCheckoutRefusal(held, repoRoot) ??
+          repoRootMovedRefusal(repoRoot, "Nothing was deleted.");
         if (swapped) return { ok: false, reason: swapped };
         // Load-bearing, not tidiness: `update-ref` below deletes a ref a
         // checkout is standing on without a word, where `git branch` refused.
@@ -5711,6 +5737,15 @@ export async function deleteBranch(runId: string): Promise<LandOutcome> {
         }
       }
 
+      // After the removal's await, or the registry reads' when no checkout held
+      // the branch.
+      const movedBeforeDelete = repoRootMovedRefusal(
+        repoRoot,
+        held
+          ? `Its checkout at ${held} had already been removed, and ${state.branch} was not deleted.`
+          : "Nothing was deleted.",
+      );
+      if (movedBeforeDelete) return { ok: false, reason: movedBeforeDelete };
       // Compare-and-delete: refused unless the ref still points at the tip just
       // proved, so a commit made since the proof keeps the branch.
       const del = await git(repoRoot, ["update-ref", "-d", "--no-deref", ref, tip]);
@@ -5765,6 +5800,12 @@ async function dropBranchConfig(repoRoot: string, branch: string): Promise<strin
     .split("\n")
     .some((key) => key.startsWith(prefix) && !key.slice(prefix.length).includes("."));
   if (!tracked) return null;
+  // After the deletion's await and the read above, for `repoRootMovedRefusal`'s
+  // reason: through a link, this strips the section from the far repository's
+  // `.git/config`. The branch is already gone by now, so this is a leftover to
+  // report rather than a refusal.
+  const moved = repositoryMoved(repoRoot);
+  if (moved) return `${moved}, so the section was not removed and no git was run through it.`;
   const removed = await git(repoRoot, [
     "config",
     "--local",
@@ -5850,6 +5891,23 @@ function heldCheckoutRefusal(held: string, repoRoot: string): string | null {
     "mount (a symbolic link there or above it is not), so this app will not read or remove it. " +
     "Nothing was deleted."
   );
+}
+
+/**
+ * Why Delete or Purge may not write in the repository root now, or null when
+ * it may, with `left` saying what had already been removed.
+ *
+ * Each proves the root once with `repoPathFor` and then awaits the registry,
+ * the holding checkout's status and its removal before the next write, all
+ * with the root as cwd. A link planted at the root in any of those awaits had
+ * `worktree remove`, `update-ref -d` and `branch -D` run in the far repository,
+ * deleting its same-named branch (board task c2688346). So this is asked with
+ * nothing awaited before each of those writes; the registry string checks in
+ * `heldCheckoutRefusal` say nothing about the root itself.
+ */
+function repoRootMovedRefusal(repoRoot: string, left: string): string | null {
+  const moved = repositoryMoved(repoRoot);
+  return moved ? `${moved}, so no git was run through it. ${left}` : null;
 }
 
 /**
@@ -6190,7 +6248,9 @@ async function purgeClaimedBranch(
         if (underCheck) return { ok: false, reason: underCheck };
         // Again immediately before the removal, for `deleteBranch`'s reason;
         // here a link swapped in costs the far directory's whole contents.
-        const swapped = heldCheckoutRefusal(held, repoRoot);
+        const swapped =
+          heldCheckoutRefusal(held, repoRoot) ??
+          repoRootMovedRefusal(repoRoot, "Nothing was deleted.");
         if (swapped) return { ok: false, reason: swapped };
 
         // `--force` is the whole difference from `deleteBranch`, which leaves a
@@ -6207,6 +6267,16 @@ async function purgeClaimedBranch(
         forgetSlotVerdict(held);
       }
 
+      // After the removal's await, or the registry reads' when no checkout held
+      // the branch.
+      const movedBeforeDelete = repoRootMovedRefusal(
+        repoRoot,
+        held
+          ? `Its checkout at ${held} had already been removed, with anything uncommitted ` +
+            `in it, and ${branch} was not deleted.`
+          : "Nothing was deleted.",
+      );
+      if (movedBeforeDelete) return { ok: false, reason: movedBeforeDelete };
       const del = await git(repoRoot, ["branch", "-D", branch]);
       if (!del.ok) {
         return {
