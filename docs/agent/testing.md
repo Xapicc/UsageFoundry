@@ -44,7 +44,7 @@ Nineteen are renderings rather than functions — every `*.test.tsx` in the tree
 | `mountRootIsolation.test.ts` |  |
 | `repoRootLink.test.ts` |  |
 | `slotLeafLink.test.ts` |  |
-| `slotLinkAfterCycle.test.ts` | [land-verify], [landing] |
+| `slotLinkAfterCycle.test.ts` | [land-verify], [link-rechecks] |
 | `slotLinkBeforeSpawn.test.ts` |  |
 | `slotLinkStampChain.test.ts` |  |
 | `slotProbes.test.ts` |  |
@@ -309,11 +309,16 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 |---|---|
 | `landAfterVerify.test.ts` | [contention] |
 | `landMovedBranch.test.ts` |  |
-| `landResolverRechecks.test.ts` |  |
-| `commitDeletePurgeRechecks.test.ts` |  |
 | `landUnwind.test.ts` | [contention] |
 | `landView.test.ts` | [cards] |
 | `repoLock.test.ts` |  |
+
+## [A link planted while a door of land.ts awaited](testing/link-rechecks.md)
+
+| Test file | Also in |
+|---|---|
+| `landResolverRechecks.test.ts` |  |
+| `commitDeletePurgeRechecks.test.ts` |  |
 | `slotLinkAfterCycle.test.ts` | [slots], [land-verify] |
 
 ## [Deleting a landed branch, a squashed chain's second land and a reused slot](testing/branch-deletion-and-slot-reuse.md)
@@ -329,7 +334,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | Test file | Also in |
 |---|---|
 | `landGate.test.ts` |  |
-| `slotLinkAfterCycle.test.ts` | [slots], [landing] |
+| `slotLinkAfterCycle.test.ts` | [slots], [link-rechecks] |
 
 ## [Deliver, and Push of the operator's branch](testing/delivery.md)
 
@@ -474,6 +479,7 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [tasks]: testing/taskboard-authority-and-moves.md
 [task-deps]: testing/taskboard-comments-deps-and-mcp.md
 [landing]: testing/landing-and-delivery.md
+[link-rechecks]: testing/link-rechecks.md
 [merge-queue]: testing/merge-queue.md
 [contention]: testing/landing-contention.md
 [resolution]: testing/conflict-resolution.md

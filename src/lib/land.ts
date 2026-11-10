@@ -774,6 +774,10 @@ export async function landState(
     };
   }
 
+  // The one proof above, asked again by the seeded-file read and the preview:
+  // everything from here awaits the git before it, and the poll runs without
+  // anybody pressing anything.
+  const rootStands = () => repoPathFor(repoRoot) === repoRoot;
   const seeded = await seededOnBranch(
     repoRoot,
     tip || `refs/heads/${branch}`,
@@ -781,7 +785,7 @@ export async function landState(
     run.worktree_base,
     seedGlobsOf(run),
     "land",
-    () => repoPathFor(repoRoot) === repoRoot,
+    rootStands,
   );
 
   const counts = await git(
@@ -821,8 +825,8 @@ export async function landState(
           ).ok
         ? ({ outcome: "fast-forward" } as const)
         : squashedAt
-          ? await previewPastSquash(repoRoot, squashedAt, target.branch, branch)
-          : await previewMerge(repoRoot, target.branch, branch);
+          ? await previewPastSquash(repoRoot, squashedAt, target.branch, branch, rootStands)
+          : await previewMerge(repoRoot, target.branch, branch, rootStands);
 
   const state: LandState = {
     ...base,
@@ -1334,12 +1338,20 @@ export function chainRuns(run: RunRow): RunRow[] {
  * anyone commits to anything: the tree merge-tree writes holds each conflicted
  * file exactly as a real merge would leave it, markers and all, so the operator
  * sees what they would be reconciling without a merge having happened.
+ *
+ * `stands` is the caller's proof of `repoRoot`, asked with nothing awaited
+ * between it and the `merge-tree`: the Land card's poll proves the root once
+ * and then awaits a dozen reads before it gets here, and a link planted at the
+ * root meanwhile had this write its objects, as root, into the store of the
+ * repository the link points at. Required, so that no caller can leave it out.
  */
 async function previewMerge(
   repoRoot: string,
   target: string,
   branch: string,
+  stands: () => boolean,
 ): Promise<MergePreview> {
+  if (!stands()) return previewRootMoved(repoRoot);
   const { preview, tree } = await writeMergeTree(repoRoot, target, branch);
   if (preview.outcome !== "conflict") return preview;
   return { outcome: "conflict", files: await withRegions(repoRoot, tree, preview.files) };
@@ -1366,16 +1378,34 @@ async function writeMergeTree(
   };
 }
 
+/** The preview of a repository root its `stands` no longer proves. */
+function previewRootMoved(repoRoot: string): MergePreview {
+  return {
+    outcome: "unknown",
+    reason:
+      `This run's repository at ${repoRoot} is no longer the folder it recorded inside its ` +
+      "workspace mount — something moved or replaced it — so no merge was worked out in it.",
+  };
+}
+
 /**
  * What `branch` would merge into `target` as, measured from `squashedAt`
  * rather than from git's merge-base. See `squashBase` for why.
+ *
+ * `stands` is `previewMerge`'s, asked before `overBase` writes its first
+ * commit and again by `previewMerge`. Not between `overBase`'s own children:
+ * each after the first names a commit the one before wrote in the proved
+ * repository, and git 2.39's `commit-tree` refuses a parent the store does not
+ * hold without writing anything.
  */
 async function previewPastSquash(
   repoRoot: string,
   squashedAt: string,
   target: string,
   branch: string,
+  stands: () => boolean,
 ): Promise<MergePreview> {
+  if (!stands()) return previewRootMoved(repoRoot);
   const pair = await overBase(repoRoot, squashedAt, `refs/heads/${target}`, branch);
   if (!pair) {
     return {
@@ -1383,7 +1413,7 @@ async function previewPastSquash(
       reason: `git could not set up a merge from where ${branch} was last squashed into ${target}.`,
     };
   }
-  return previewMerge(repoRoot, pair.ours, pair.theirs);
+  return previewMerge(repoRoot, pair.ours, pair.theirs, stands);
 }
 
 /**

@@ -236,6 +236,36 @@
   in code and not driven; the source was not run without the change, only
   the compiled build with the asks removed.
 
+- **The Land card's merge preview wrote objects into another repository
+  through a link planted at the repository root after its last read without
+  the new asks, and does not with them, 2026-11-10.** Board task
+  `43a3af38`, git 2.39.5, on `c00e10bd`. Driven through `landState` on a
+  finished worktree run whose target had moved on, with the link planted
+  from inside `spawn` just after the fast-forward check (`merge-base
+  --is-ancestor main <branch>`) started, to another repository holding both
+  names, diverged. With `previewMerge`'s ask turned into `if (false)` in the
+  compiled build, `git()`'s `rev-parse` and `config` probe and then
+  `merge-tree --write-tree` were spawned in that repository, its loose
+  object count went from 9 to 10, and the card read `{ outcome: "clean" }`
+  of its branches. With the ask, no git child went through the link, the
+  count stayed at 9, and the preview read `unknown` naming the moved root.
+  A second case measures a chain's second link past its first's squash,
+  the link pointing at a `--no-local` clone: with `previewPastSquash`'s ask
+  removed, `overBase`'s three `commit-tree`s ran in the clone and its loose
+  count went from 0 to 3; with it, none ran and the count stayed at 0. Each
+  ask removed alone failed only its own case, and with both removed both
+  failed. `slotLinkAfterCycle.test.ts`' describe "a link planted at a
+  repository root once the Land card has read it". Caveat: in-process, not
+  as root and not through a poll of the built app. Past a squash,
+  `countPastSquash`'s `rev-list` still read through the link after the
+  preview, so the card's ahead count there described the clone. No ask
+  stands between `overBase`'s own children: planted instead from the spawn
+  of its parentless `commit-tree` (one run, by editing the compiled test's
+  matcher), the two that follow were spawned in the clone and refused there,
+  their parent being in the proved repository only; the clone's loose count
+  stayed at 0, and the preview read "git could not set up a merge…" rather
+  than naming the moved root.
+
 ## Not yet verified by hand
 
 - **Through the built app and a real press, as root, with the verify command

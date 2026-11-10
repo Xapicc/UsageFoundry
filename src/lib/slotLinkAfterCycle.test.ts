@@ -1099,3 +1099,160 @@ describe("a link planted at a repository once seededOnBranch has read its log", 
     assert.match(after.ok ? "" : after.error, /is no longer the folder this run recorded inside its workspace mount/);
   });
 });
+
+describe("a link planted at a repository root once the Land card has read it", () => {
+  const land = require("./land") as typeof import("./land");
+
+  /** A finished worktree run on `branch` in `slot`, as the Land card reads one. */
+  function insertRun(id: string, repo: string, slot: string, branch: string, base: string): void {
+    dbMod
+      .db()
+      .prepare(
+        `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations,
+                           created_at, finished_at, isolation, repo_root, worktree_path,
+                           worktree_branch, worktree_base, worktree_base_branch)
+         VALUES (?, ?, 'work', 'completed', '{"maxIterations":1}', 1, 1, ?, ?,
+                 'worktree', ?, ?, ?, ?, 'main')`,
+      )
+      .run(id, repo, Date.now(), Date.now(), repo, slot, branch, base);
+  }
+
+  function commitFile(cwd: string, file: string, message: string): string {
+    fs.writeFileSync(path.join(cwd, file), `${message}\n`);
+    sh(cwd, "add", "-A");
+    sh(cwd, "commit", "-q", "-m", message);
+    return sh(cwd, "rev-parse", "HEAD");
+  }
+
+  /**
+   * The card's poll of `id`, with `repo` replaced by a link to `far` from the
+   * spawn of the fast-forward check, the last read before the preview.
+   */
+  async function pollPlanted(id: string, repo: string, far: string, branch: string) {
+    let through: string[] = [];
+    const states: Array<Awaited<ReturnType<typeof land.landState>>> = [];
+    const planted = await plantedAtGitSpawn(
+      (cwd, args) =>
+        cwd === repo && args.includes("merge-base") && args.at(-2) === "main" && args.at(-1) === branch,
+      () => {
+        fs.renameSync(repo, `${repo}-aside`);
+        fs.symlinkSync(far, repo);
+      },
+      async () => {
+        through = await gitSpawnedThrough(repo, far, async () => {
+          states.push(await land.landState(id));
+        });
+      },
+    );
+    assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+    const [state] = states;
+    assert.ok(state, "the card read nothing");
+    return { through, preview: state.preview };
+  }
+
+  function assertMovedPreview(preview: import("./land").LandState["preview"], repo: string): void {
+    assert.equal(preview.outcome, "unknown", `the card previewed through the link: ${JSON.stringify(preview)}`);
+    assert.match(
+      preview.outcome === "unknown" ? preview.reason : "",
+      new RegExp(`repository at ${repo} is no longer the folder it recorded inside its workspace mount`),
+    );
+  }
+
+  it("is not where the card's merge preview writes", async () => {
+    const tag = "card-preview";
+    const repo = makeRepo(path.join(tmp, "workspace", tag));
+    const base = sh(repo, "rev-parse", "main");
+    const slot = path.join(orchestrator.worktreeStore(repo)!, `${orchestrator.repoSlug(repo)}-1`);
+    const branch = `uf/${tag}`;
+    sh(repo, "worktree", "add", "-q", "-b", branch, slot);
+    commitFile(slot, "work.txt", "work");
+    // A target that moved on, so the branch is neither merged nor a
+    // fast-forward and the card works out the merge.
+    commitFile(repo, "later.txt", "later");
+    const id = `card-preview-${tag}`;
+    insertRun(id, repo, slot, branch, base);
+    assert.equal(
+      (await land.landState(id))?.preview.outcome,
+      "clean",
+      "the card did not work out the merge before any link, so this proves nothing",
+    );
+    // Another repository holding both names, diverged, so that a `merge-tree`
+    // sent through the link succeeds there and writes a tree no ref names.
+    const far = makeRepo(path.join(tmp, `elsewhere-${tag}`));
+    sh(far, "switch", "-q", "-c", branch);
+    commitFile(far, "theirs.txt", "their branch");
+    sh(far, "switch", "-q", "main");
+    commitFile(far, "their-main.txt", "their main");
+    const objectsBefore = sh(far, "count-objects", "-v");
+
+    const { through, preview } = await pollPlanted(id, repo, far, branch);
+
+    assert.deepEqual(
+      through.filter((call) => call.includes(" merge-tree ")),
+      [],
+      "the merge preview was spawned through the link",
+    );
+    assert.equal(
+      sh(far, "count-objects", "-v"),
+      objectsBefore,
+      "objects were written into the repository the link points at",
+    );
+    assert.deepEqual(through, [], "git was run through the link after it was planted");
+    assertMovedPreview(preview, repo);
+  });
+
+  it("is not where the card's preview past a squash writes its commits", async () => {
+    const tag = "card-preview-squash";
+    const repo = makeRepo(path.join(tmp, "workspace", tag));
+    const base = sh(repo, "rev-parse", "main");
+    const slot = path.join(orchestrator.worktreeStore(repo)!, `${orchestrator.repoSlug(repo)}-1`);
+    const branch = `uf/${tag}`;
+    sh(repo, "worktree", "add", "-q", "-b", branch, slot);
+    const squashedTip = commitFile(slot, "work.txt", "work");
+    sh(repo, "merge", "-q", "--squash", branch);
+    sh(repo, "commit", "-q", "-m", "squash");
+    const squashCommit = sh(repo, "rev-parse", "main");
+    commitFile(slot, "more.txt", "more");
+    // The chain's first link squash-landed, the second still on the branch, so
+    // the card measures the second from the squashed tip (`squashBase`).
+    const first = `card-preview-${tag}-first`;
+    const second = `card-preview-${tag}-second`;
+    insertRun(first, repo, slot, branch, base);
+    insertRun(second, repo, slot, branch, base);
+    dbMod
+      .db()
+      .prepare(
+        `UPDATE runs SET landed_at = ?, landed_into = 'main', landed_strategy = 'squash',
+                         landed_tip = ?, landed_commit = ? WHERE id = ?`,
+      )
+      .run(Date.now(), squashedTip, squashCommit, first);
+    dbMod.db().prepare("UPDATE runs SET continues_run = ? WHERE id = ?").run(first, second);
+    assert.equal(
+      (await land.landState(second))?.preview.outcome,
+      "clean",
+      "the card did not work out the merge past the squash before any link, so this proves nothing",
+    );
+    // A copy of the repository, so that it holds the squashed tip `overBase`'s
+    // first commit is made over, and the commits are written there.
+    const far = path.join(tmp, `elsewhere-${tag}`);
+    sh(tmp, "clone", "-q", "--no-local", repo, far);
+    sh(far, "branch", branch, `origin/${branch}`);
+    const objectsBefore = sh(far, "count-objects", "-v");
+
+    const { through, preview } = await pollPlanted(second, repo, far, branch);
+
+    assert.deepEqual(
+      through.filter((call) => call.includes(" commit-tree ") || call.includes(" merge-tree ")),
+      [],
+      "the preview's commits or merge were spawned through the link",
+    );
+    assert.equal(
+      sh(far, "count-objects", "-v"),
+      objectsBefore,
+      "objects were written into the repository the link points at",
+    );
+    // Not `through` whole: `countPastSquash`'s `rev-list` follows the preview
+    // and still reads through the link, which this ask was never for.
+    assertMovedPreview(preview, repo);
+  });
+});
