@@ -161,6 +161,63 @@
     separation git children run as the agent uid, so the reset could only
     have overwritten what that uid can write.
 
+- **Land past a squash re-proves the operator's checkout before each of
+  `applyMergedTree`'s writes, 2026-11-10.** Board task `fe005b2d`, git
+  2.39.5, Node 22.23.4. `landResolverRechecks.test.ts`, its describe "Land
+  and a conflict resolution past a squash re-prove before each write": a run
+  squash-landed into `main`, a second link of its chain committing again on
+  the same branch, and `landRun` of that link with `merge`, so the land is
+  measured from the squash. The link at `run.folder`, to a copy of the
+  repository, is planted as `update-ref --no-deref ORIG_HEAD`, `merge -s
+  ours` or `update-index -q --refresh` exits.
+  - With the asks: no git ran through the link, `main` did not move in the
+    copy or the moved-aside checkout, the copy's `.git/config` matched, and
+    the land was refused as "neither committed nor rolled back".
+  - Each of the three `hasMoved()` asks made `false` alone in the compiled
+    `land.js` failed only its own case. The probe's three reads and then
+    `merge -s ours`, `update-index -q --refresh` or `read-tree -m -u` were
+    spawned in the copy.
+  - Caveat: in-process harness, not run as root.
+
+- **A resolution past a squash re-proves its slot before each of
+  `openMergePastSquash`'s writes, 2026-11-10.** Same task, describe and
+  scene, with `main` changing the line the second link changes, so
+  `resolveConflicts` opens the merge past the squash in the run's slot. The
+  link at the slot, to a copy of it, is planted as the git before each ask
+  exits: `merge-tree --write-tree` in the repository after the slot's
+  `merge -s ours`, then `update-index -q --refresh`, then `read-tree -m -u`.
+  - The brief named the plant at `merge -s ours`, but the merge's own
+    `rev-parse HEAD MERGE_HEAD` read follows it, and the case asserts that no
+    git at all reaches the link, so each case plants just before its ask.
+  - With the asks: no resolver and no `run_reviews` row, no git through the
+    link, the branch unmoved in the copy, and the refusal says the merge was
+    not rolled back and no git was run through it.
+  - Each of the three made to answer null alone in the compiled `land.js`
+    failed only its own case. The probe and then `update-index -q
+    --refresh`, `read-tree -m -u` or `update-index -z --index-info` were
+    spawned in the copy.
+  - Caveat: in-process harness, not run as root.
+
+- **A resolution re-proves an earlier attempt's checkout after waiting its
+  turn on the repository, 2026-11-10.** Same task. A scene whose slot is
+  gone, with a leftover `<slug>-resolve-<id8>` directory holding a file.
+  The test holds `repoLock.withRepoAdmin` on the repository, starts
+  `resolveConflicts`, and waits until `__ufRepoAdminQueue` shows the
+  resolution queued behind it. Then it plants the link from inside the
+  holder, at the checkout store or the repository root, and releases it.
+  - With the ask: the resolution was refused with "…, so what an earlier
+    resolution left there was not removed and nothing was started". No git
+    child had a cwd or argument at or under the link or its copy, and the
+    leftover file was still there.
+  - Without it, in the compiled `land.js`, at the store: `worktree remove
+    --force <store>/<leftover>` was run naming a path through the link, and
+    `rmSync` deleted the leftover in the store's copy. At the root, the probe
+    and the same `worktree remove --force` were spawned in the copy.
+  - The harness's own record compares an argument with the link whole, so
+    the store case records with a prefix of its own. It also puts the store
+    back afterwards, because every scene in the file shares it.
+  - Caveat: in-process harness, not run as root.
+
 ## Not yet verified by hand
 
 - **Through the built app and a real press, as root, with the verify command
@@ -175,16 +232,3 @@
   write's own spawn. The docs say a link planted there still gets through, and
   that has not been driven. `deliverMovedBranch.test.ts`' `GIT_BIN` stub, holding
   the probe's `ls-files` step in the folder, is the shape that would settle it.
-- **The ask before removing an earlier resolution's leftover checkout.**
-  It follows the `withRepoAdmin` queue wait, and no git exits inside that
-  wait, so the harness cannot plant there; removed alone, no case failed.
-  To settle it: hold the queue with `repoLock.withRepoAdmin` from the test,
-  plant the link at the store from inside that holder, then release it.
-- **`openMergePastSquash`'s asks.** The harness has no chain squashed into
-  its target, so none of its writes ran. A scene that lands a chain with the
-  `squash` strategy and then conflicts it, with the link planted as `merge -s
-  ours` exits, would settle it.
-- **`applyMergedTree`'s asks.** Making each answer "not moved" alone failed
-  no case, because no scene lands past a squash. The scene that would settle
-  it lands a chain with the `squash` strategy, commits on the branch again,
-  and plants the link as `update-ref ORIG_HEAD` exits.

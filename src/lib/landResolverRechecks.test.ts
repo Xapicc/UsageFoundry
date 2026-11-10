@@ -849,3 +849,203 @@ describe("a conflict resolution re-proves its checkout and repository before eve
     assert.ok(fs.existsSync(p.aside), "the checkout moved aside was removed");
   });
 });
+
+describe("Land and a conflict resolution past a squash re-prove before each write", () => {
+  /**
+   * `scene`'s run, squash-landed into `main`, and a second link of its chain
+   * that commits on the same branch in the same slot, so that landing or
+   * resolving it is measured from the squash: `applyMergedTree` and
+   * `openMergePastSquash`, which no other scene in this file reaches. With
+   * `conflicting`, `main` has changed the line the second link changes.
+   */
+  async function pastSquash(name: string, opts: { conflicting?: boolean } = {}): Promise<Scene> {
+    const s = scene(name);
+    const squashed = await land.landRun(s.runId, "squash");
+    assert.equal(squashed.ok, true, squashed.ok ? "" : squashed.reason);
+    if (opts.conflicting) {
+      fs.writeFileSync(path.join(s.repo, "shared.txt"), "main again\n");
+      git(s.repo, "commit", "-qam", "main moved on past the squash");
+      fs.writeFileSync(path.join(s.slot, "shared.txt"), "the second link's\n");
+    } else {
+      fs.writeFileSync(path.join(s.slot, "second.txt"), "the second link's\n");
+      git(s.slot, "add", "second.txt");
+    }
+    git(s.slot, "commit", "-qam", "the second link's work");
+    const runId = `${s.runId}-b`;
+    dbMod
+      .db()
+      .prepare(
+        `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations,
+                           created_at, finished_at, isolation, repo_root, work_dir,
+                           worktree_path, worktree_branch, worktree_base, worktree_base_branch, continues_run)
+         SELECT ?, folder, prompt, status, budget, max_iterations, iterations,
+                ?, ?, isolation, repo_root, work_dir,
+                worktree_path, worktree_branch, worktree_base, worktree_base_branch, id
+           FROM runs WHERE id = ?`,
+      )
+      .run(runId, Date.now() + 1, Date.now() + 1, s.runId);
+    return { ...s, runId };
+  }
+
+  for (const [step, atExitOf] of [
+    ["`update-ref --no-deref ORIG_HEAD` exits", (args: string[]) => args.includes("update-ref") && args.includes("ORIG_HEAD")],
+    ["`merge -s ours` exits", (args: string[]) => args.includes("merge") && args.includes("ours")],
+    ["`update-index --refresh` exits", (args: string[]) => args.includes("update-index") && args.includes("--refresh")],
+  ] as const) {
+    it(`lands nothing past a squash through a link at the operator's checkout planted as ${step}`, async () => {
+      const s = await pastSquash(`land-past-squash-${step.split(" ")[0].replace(/\W/g, "")}`);
+      const p = atRepo(s);
+      const mainBefore = git(s.repo, "rev-parse", "main");
+      watch = { ...p, atExitOf: (args, cwd) => cwd === s.repo && atExitOf(args) };
+
+      const landed = await land.landRun(s.runId, "merge");
+
+      assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(landed)}`);
+      assert.deepEqual(through, [], `git ran through the link after ${step}`);
+      assert.equal(git(p.target, "rev-parse", "main"), mainBefore, "main moved in the link's target");
+      assert.equal(git(p.aside, "rev-parse", "main"), mainBefore);
+      assert.equal(configOf(p.target), configOf(p.aside), "the link's target's config was written");
+      assert.equal(landed.ok, false);
+      assert.match(
+        landed.ok ? "" : landed.reason,
+        /so the merge was neither committed nor rolled back, and no git was run through it\./,
+      );
+      assert.equal(landedAt(s.runId), null);
+    });
+  }
+
+  for (const [step, atExitOf] of [
+    [
+      "the merge tree is written",
+      (s: Scene) => {
+        let opened = false;
+        return (args: string[], cwd: string) => {
+          opened ||= cwd === s.slot && args.includes("merge") && args.includes("ours");
+          return opened && cwd === s.repo && args.includes("merge-tree");
+        };
+      },
+    ],
+    [
+      "`update-index --refresh` exits",
+      (s: Scene) => (args: string[], cwd: string) =>
+        cwd === s.slot && args.includes("update-index") && args.includes("--refresh"),
+    ],
+    [
+      "`read-tree -m -u` exits",
+      (s: Scene) => (args: string[], cwd: string) => cwd === s.slot && args.includes("read-tree"),
+    ],
+  ] as const) {
+    it(`opens no merge past a squash through a link at the slot planted as ${step}`, async () => {
+      const s = await pastSquash(`resolve-past-squash-${step.split(" ")[1].replace(/\W/g, "")}`, {
+        conflicting: true,
+      });
+      const p = atSlot(s);
+      const tip = git(s.repo, "rev-parse", s.branch);
+      watch = { ...p, atExitOf: atExitOf(s) };
+
+      const outcome = await land.resolveConflicts(s.runId);
+
+      assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+      assert.deepEqual(resolvers, [], "a resolver was spawned after the link was planted");
+      assert.deepEqual(through, [], `git ran through the link after ${step}`);
+      assert.ok(fs.existsSync(p.target), "the checkout the link points at was removed");
+      assert.ok(fs.existsSync(p.aside), "the checkout moved aside was removed");
+      assert.equal(git(p.target, "rev-parse", s.branch), tip, "the branch moved in the link's target");
+      assert.equal(outcome.ok, false);
+      assert.match(
+        outcome.ok ? "" : outcome.reason,
+        /the checkout this resolution works in, is no longer a directory in the checkout store, so the merge was not rolled back and no git was run through it/,
+      );
+      assert.equal(await settled(s.runId), null, "a resolution was recorded as started");
+    });
+  }
+});
+
+describe("a conflict resolution re-proves what it removes after waiting its turn on the repository", () => {
+  const repoLock = require("./repoLock") as typeof import("./repoLock");
+  const queue = (globalThis as unknown as { __ufRepoAdminQueue: Map<string, Promise<void>> }).__ufRepoAdminQueue;
+
+  /**
+   * Every git child spawned with a cwd or an argument at or under the link or
+   * its target once the link stands. The harness's own record compares an
+   * argument with the link whole, and `worktree remove --force` is handed the
+   * checkout inside the store, below a link at the store.
+   */
+  function recordUnder(p: Plant): { calls: string[]; restore: () => void } {
+    const harnessSpawn = childProcess.spawn as (...args: unknown[]) => ChildProcess;
+    const calls: string[] = [];
+    const under = (at: string) =>
+      [p.link, p.target].some((root) => at === root || at.startsWith(`${root}${path.sep}`));
+    childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
+      const args = (rest[0] ?? []) as string[];
+      const cwd = String((rest[1] as { cwd?: string } | undefined)?.cwd ?? "");
+      if (command === config.GIT_BIN && isPlanted(p) && (under(cwd) || args.some(under))) {
+        calls.push(`${cwd}: git ${args.filter((arg) => !arg.includes("=")).join(" ")}`);
+      }
+      return harnessSpawn(command, ...rest);
+    };
+    return { calls, restore: () => void (childProcess.spawn = harnessSpawn) };
+  }
+
+  for (const where of ["checkout store", "repository root"] as const) {
+    it(`removes nothing through a link at the ${where} planted while the resolution waited`, async () => {
+      const s = scene(`resolve-queued-${where === "checkout store" ? "store" : "root"}`, {
+        conflicting: true,
+        slotGone: true,
+      });
+      const aux = atAux(s).link;
+      // Left behind by an earlier attempt, so `resolveCheckout` removes it first.
+      fs.mkdirSync(aux);
+      fs.writeFileSync(path.join(aux, "left.txt"), "an earlier attempt's\n");
+      const store = path.dirname(aux);
+      const p: Plant =
+        where === "checkout store"
+          ? { link: store, target: `${store}-copy`, aside: `${store}-aside` }
+          : atRepo(s);
+      watch = p;
+      const recorded = recordUnder(p);
+
+      let queued: () => void = () => {};
+      const resolutionQueued = new Promise<void>((resolve) => {
+        queued = resolve;
+      });
+      // Held from here, and the link planted from inside the holder once the
+      // resolution has queued behind it: the wait itself, not a stand-in.
+      const holder = repoLock.withRepoAdmin(s.repo, async () => {
+        await resolutionQueued;
+        plant(p);
+      });
+      const holderTail = queue.get(s.repo);
+      try {
+        const outcome = land.resolveConflicts(s.runId);
+        for (let i = 0; i < 1_000 && queue.get(s.repo) === holderTail; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        assert.notEqual(queue.get(s.repo), holderTail, "the resolution never queued behind the holder");
+        queued();
+        await holder;
+        const result = await outcome;
+
+        assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+        assert.deepEqual(resolvers, []);
+        assert.deepEqual(through, [], "git ran through the link");
+        assert.deepEqual(recorded.calls, [], "git was handed a path through the link");
+        const leftover = where === "checkout store" ? path.join(p.target, path.basename(aux)) : aux;
+        assert.ok(fs.existsSync(path.join(leftover, "left.txt")), "what the earlier attempt left was removed");
+        assert.equal(result.ok, false);
+        assert.match(
+          result.ok ? "" : result.reason,
+          /, so what an earlier resolution left there was not removed and nothing was started\.$/,
+        );
+      } finally {
+        recorded.restore();
+        queued();
+        // The store is every scene's, so it is put back for the cases after this one.
+        if (where === "checkout store" && isPlanted(p)) {
+          fs.rmSync(p.link);
+          fs.renameSync(p.aside, p.link);
+        }
+      }
+    });
+  }
+});
