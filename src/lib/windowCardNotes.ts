@@ -1,4 +1,4 @@
-import type { SnapshotDTO, WindowStateDTO } from "./apiTypes";
+import type { SnapshotDTO, UsageResponse, WindowStateDTO } from "./apiTypes";
 import { fmtPct } from "./format";
 
 /**
@@ -15,16 +15,25 @@ export type SessionResetSource = "provider" | "pinned" | "derived";
  * fill *is*, read after "up to 71.0%". The sighted bar carries no words for it,
  * so this is the only explanation anyone gets.
  *
- * Three causes widen it, one per kind of window (see `makeWindow`). A typed
- * ceiling's guard prices an unpriced model at a fallback rate; a provider's
- * reading is carried forward by spend it has not yet seen; and the weekly
- * window's guard also stops on a per-model wall, which can be the larger term.
- * `Meter` takes the sentence from its caller because a single guess made at
- * the component was false at three call sites, and these two meters then made
- * the same guess one level up.
+ * What widens it depends on the kind of window (see `makeWindow`). A typed
+ * ceiling's guard prices more dearly than the bar (`guardCostOf`), and for
+ * more than one reason, so it names a reason only when that one is the whole of
+ * it and otherwise says what is true of all of them (`guardPricing`); the
+ * calendar-period and run-cost meters, which cannot tell the reasons apart,
+ * say that too. A provider's reading is carried forward by spend it has not
+ * yet seen, and the weekly window's guard also stops on a per-model wall,
+ * which can be the larger term. `Meter` takes the sentence from its caller
+ * because a single guess made at the component was false at three call sites,
+ * and these two meters then made the same guess one level up.
+ *
+ * The typed-ceiling sentences reuse the words of the `UsageNotices` notices a
+ * sighted reader gets for the same hatched span.
  */
 export const BAND_HINT = {
   unpriced: "once unpriced models are charged",
+  cacheWriteUnattributed:
+    "once cache writes with no declared lifetime are charged the dearer rate",
+  guardPricing: "at the budget guard’s dearer rates",
   spendSinceReading: "counting spend since Anthropic’s last reading",
   modelWall: "set by the highest per-model weekly reading",
 } as const;
@@ -47,19 +56,25 @@ export interface WindowCardNotes {
  * the closed week's Opus 95% and called a derived reset "reported by
  * Anthropic". Both look right, which is why this is decided here and tested.
  *
- * `sessionResetOverrideAt` is the setting `buildSnapshot` was given.
+ * `meta.sessionResetOverrideAt` is the setting `buildSnapshot` was given, and
+ * `meta.unpricedModels` the scan's, which is the list `UsageNotices` names.
  */
 export function windowCardNotes(
   snapshot: Pick<SnapshotDTO, "now" | "session" | "weekly" | "plan" | "currentPlan">,
-  sessionResetOverrideAt: number | null,
+  meta: Pick<UsageResponse["meta"], "sessionResetOverrideAt" | "unpricedModels">,
 ): WindowCardNotes {
+  const scanHasUnpricedModel = meta.unpricedModels.length > 0;
   return {
-    sessionResetSource: sessionResetSource(snapshot, sessionResetOverrideAt),
+    sessionResetSource: sessionResetSource(snapshot, meta.sessionResetOverrideAt),
     modelWallLine: modelWallLine(snapshot),
     // Only the weekly window has per-model walls; `makeWindow` is handed none
     // for the session.
-    sessionBandHint: bandHint(snapshot.session, null),
-    weeklyBandHint: bandHint(snapshot.weekly, highestModelWall(snapshot)),
+    sessionBandHint: bandHint(snapshot.session, null, scanHasUnpricedModel),
+    weeklyBandHint: bandHint(
+      snapshot.weekly,
+      highestModelWall(snapshot),
+      scanHasUnpricedModel,
+    ),
   };
 }
 
@@ -73,18 +88,24 @@ function highestModelWall(snapshot: Pick<SnapshotDTO, "currentPlan">): number | 
  * Why `guardFraction` sits above `fraction` on this window.
  *
  * A provider-backed window's guard is `Math.max(<reading carried forward>,
- * <highest model wall>)`, and the unpriced-model fallback rate is not a term of
- * it, so the sentence for a typed ceiling is false there. The two plan causes
+ * <highest model wall>)`, and `guardCostOf`'s dearer pricing is not a term of
+ * it, so no typed-ceiling sentence is true there. The two plan causes
  * are told apart exactly rather than by a tolerance: `guardFraction` is one of
  * the two terms returned by `Math.max`, so a wall that is not below it is the
  * term that set it. When the carried-forward reading lands on the same number,
  * the wall sentence is still true, only not the whole of it.
  */
 function bandHint(
-  window: Pick<WindowStateDTO, "fractionMetric" | "guardFraction">,
+  window: Pick<WindowStateDTO, "fractionMetric" | "guardFraction" | "agg">,
   highestWall: number | null,
+  scanHasUnpricedModel: boolean,
 ): string {
-  if (window.fractionMetric !== "plan") return BAND_HINT.unpriced;
+  if (window.fractionMetric !== "plan") {
+    return typedCeilingBandHint(
+      window.agg.tokens.cacheWriteUnattributed > 0,
+      scanHasUnpricedModel,
+    );
+  }
   if (
     highestWall !== null &&
     window.guardFraction !== null &&
@@ -93,6 +114,36 @@ function bandHint(
     return BAND_HINT.modelWall;
   }
   return BAND_HINT.spendSinceReading;
+}
+
+/**
+ * Which of `guardCostOf`'s reasons for charging more than `costOf` widened a
+ * typed ceiling's band, named only where the window settles it.
+ *
+ * There are three: an unpriced model at the fallback rate, a cache write with
+ * no declared lifetime at the dearer class, and a prompt of unknown length at
+ * the top tier. Transcript entries are priced per request, so the third never
+ * reaches a window, and a band over a window with no unattributed write is an
+ * unpriced model's.
+ *
+ * That is why the scan's list is enough, though a model on it may have been
+ * used outside this window: the unpriced sentence is chosen only for a window
+ * with no unattributed write, where the band has no other cause, and the
+ * cache-write one only when no model anywhere was unpriced. A window with a
+ * write while some model was unpriced, and a band neither explains, get the
+ * sentence true of every cause.
+ */
+function typedCeilingBandHint(
+  windowHasUnattributedCacheWrite: boolean,
+  scanHasUnpricedModel: boolean,
+): string {
+  if (scanHasUnpricedModel && !windowHasUnattributedCacheWrite) {
+    return BAND_HINT.unpriced;
+  }
+  if (windowHasUnattributedCacheWrite && !scanHasUnpricedModel) {
+    return BAND_HINT.cacheWriteUnattributed;
+  }
+  return BAND_HINT.guardPricing;
 }
 
 function sessionResetSource(

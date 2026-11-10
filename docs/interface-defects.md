@@ -329,3 +329,16 @@ nothing about it.
   reading the row after `208ee53d` left it; fixed by stating the pair on the
   span instead of `break-all`. The two URL-only `break-all` paragraphs are left
   as they were.
+- **2026-11-10, board task `17082235`, class E, arguably A.** The hatched
+  band on a typed-ceiling window meter announced "once unpriced models are
+  charged" whatever widened it, and `guardCostOf` widens it for a cache write
+  with no declared lifetime too, so a window with no unpriced model was told
+  it had one; `UsagePeriods` and `RunAgentCost` passed the same literal. A
+  sighted reader has `UsageNotices`' notice naming the write; a screen reader
+  had only this sentence. Arguably A because the sentence and `guardCostOf` sit in the source; E
+  because only a reader comparing the two sees the claim is narrower than the
+  mechanism. Found by reading `guardCostOf` against `BAND_HINT`; fixed by
+  choosing the dashboard's sentence from the scan's unpriced models and the
+  window's unattributed writes (`windowCardNotes`), with a sentence true of
+  every cause for a mix and for the two cards that cannot tell. Checked by
+  assertion on built snapshots and on `aria-valuetext` only.

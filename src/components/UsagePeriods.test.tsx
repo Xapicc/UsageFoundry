@@ -149,12 +149,13 @@ test("the guard's higher reading is shown wherever it exceeds the known one", ()
   assert.match(html, /40\.0%/);
   assert.match(html, /90\.0%/);
   // And the gap is *this* card's gap: `guardFraction` is the same reading
-  // priced with a fallback rate for models we have no price for. `Meter` no
-  // longer supplies that sentence — a caller that drops the hint falls back to
-  // a generic one and this card stops saying where its second figure came from.
+  // priced as the budget guard prices it, and a bucket does not say which of
+  // that pricing's reasons widened it, so the sentence names none. `Meter` no
+  // longer supplies one — a caller that drops the hint falls back to a generic
+  // one and this card stops saying where its second figure came from.
   assert.match(
     html,
-    /aria-valuetext="40\.0%, up to 90\.0% once unpriced models are charged"/,
+    /aria-valuetext="40\.0%, up to 90\.0% at the budget guard’s dearer rates"/,
   );
 });
 
@@ -182,7 +183,7 @@ test("the band returns the moment the fill is short of the end", () => {
   );
   assert.match(
     html,
-    /aria-valuetext="99\.0%, up to 130\.0% once unpriced models are charged"/,
+    /aria-valuetext="99\.0%, up to 130\.0% at the budget guard’s dearer rates"/,
   );
   assert.match(html, /hatched/);
 });

@@ -16,6 +16,7 @@ import {
   fmtUSD,
   upperBelowFullFill,
 } from "../lib/format";
+import { BAND_HINT } from "../lib/windowCardNotes";
 import { Meter } from "./Meter";
 import { Badge } from "./ui/Badge";
 import { Card, CardTitle, Empty, Stat, StatSub } from "./ui/Card";
@@ -215,7 +216,10 @@ export function UsagePeriods({
         // calendar periods. The table below still prints both readings for the
         // current period, so the guard's figure is on the card.
         upperFraction={upperBelowFullFill(current.fraction, current.guardFraction)}
-        upperHint="once unpriced models are charged"
+        // A bucket carries neither a token breakdown nor the models in it, so
+        // it cannot tell which of `guardCostOf`'s reasons widened it, and
+        // naming one would be a guess.
+        upperHint={BAND_HINT.guardPricing}
         unknownHint="no weekly ceiling set"
         detail={ceilingDetail(
           series,

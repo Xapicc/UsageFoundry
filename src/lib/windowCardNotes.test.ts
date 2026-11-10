@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { ZERO_TOKENS } from "./pricing";
+import {
+  ZERO_TOKENS,
+  costOf,
+  guardCostOf,
+  resolvePrice,
+  type TokenCounts,
+} from "./pricing";
 import type { UsageEntry } from "./transcripts";
 import { buildSnapshot, type PlanUsage } from "./windows";
 import { BAND_HINT, windowCardNotes } from "./windowCardNotes";
@@ -33,6 +39,8 @@ const entry = (ts: number, costUSD = 1): UsageEntry => ({
   unpriced: false,
 });
 
+const NO_META = { sessionResetOverrideAt: null, unpricedModels: [] };
+
 const NO_LIMITS = {
   sessionCostLimit: null,
   weeklyCostLimit: null,
@@ -58,14 +66,18 @@ describe("window card notes", () => {
     const snap = buildSnapshot(spend, NO_LIMITS, now, null, rolledOver);
     assert.equal(snap.weekly.fraction, null);
 
-    const notes = windowCardNotes(snap, null);
+    const notes = windowCardNotes(snap, NO_META);
     assert.equal(notes.modelWallLine, null);
     assert.equal(notes.sessionResetSource, "derived");
 
     // A pinned reset in the future is outranked by the stale provider instant
     // in `buildSnapshot`, so the card must not claim the pin either.
     const pinned = buildSnapshot(spend, NO_LIMITS, now, now + HOUR, rolledOver);
-    assert.equal(windowCardNotes(pinned, now + HOUR).sessionResetSource, "derived");
+    assert.equal(
+      windowCardNotes(pinned, { ...NO_META, sessionResetOverrideAt: now + HOUR })
+        .sessionResetSource,
+      "derived",
+    );
   });
 
   it("makes no all-model claim when the provider named only a model wall", () => {
@@ -82,7 +94,7 @@ describe("window card notes", () => {
     assert.equal(snap.weekly.fraction, 0.95);
     assert.equal(snap.weekly.planFraction, null);
 
-    const notes = windowCardNotes(snap, null);
+    const notes = windowCardNotes(snap, NO_META);
     assert.match(notes.modelWallLine ?? "", /Opus 95\.0%/);
     assert.doesNotMatch(notes.modelWallLine ?? "", /all-model window/);
     assert.equal(notes.sessionResetSource, "provider");
@@ -99,7 +111,7 @@ describe("window card notes", () => {
     };
     const snap = buildSnapshot(spend, NO_LIMITS, now, null, both);
     assert.match(
-      windowCardNotes(snap, null).modelWallLine ?? "",
+      windowCardNotes(snap, NO_META).modelWallLine ?? "",
       /The bar above is the all-model window/,
     );
   });
@@ -125,7 +137,7 @@ describe("window card notes", () => {
       // nothing, so each one first checks there is something to explain.
       assert.ok((snap.session.guardFraction ?? 0) > (snap.session.fraction ?? 0));
       assert.ok((snap.weekly.guardFraction ?? 0) > (snap.weekly.fraction ?? 0));
-      return { snap, notes: windowCardNotes(snap, null) };
+      return { snap, notes: windowCardNotes(snap, NO_META) };
     };
 
     it("names spend since the reading on a provider-backed window with no wall", () => {
@@ -149,25 +161,112 @@ describe("window card notes", () => {
       assert.equal(below.notes.weeklyBandHint, BAND_HINT.spendSinceReading);
     });
 
-    it("keeps the unpriced-model sentence for a typed ceiling, and only there", () => {
-      // No provider reading at all: the band is a model this app could not
-      // price, charged the fallback rate by the guard but $0 on the bar.
-      const unpriced = { ...entry(now - 10 * 60_000, 0), costGuardUSD: 4, unpriced: true };
-      const typed = buildSnapshot(
-        [unpriced],
-        { ...NO_LIMITS, sessionCostLimit: 10, weeklyCostLimit: 100 },
-        now,
-      );
-      assert.equal(typed.session.fractionMetric, "cost");
-      assert.ok((typed.session.guardFraction ?? 0) > (typed.session.fraction ?? 0));
-      const notes = windowCardNotes(typed, null);
-      assert.equal(notes.sessionBandHint, BAND_HINT.unpriced);
-      assert.equal(notes.weeklyBandHint, BAND_HINT.unpriced);
+    describe("on a typed ceiling", () => {
+      // `guardCostOf` charges more than `costOf` for more than one reason, and
+      // only one of them is an unpriced model, so each case prices its turns
+      // the way `scanUsage` does rather than by hand.
+      const TYPED = { ...NO_LIMITS, sessionCostLimit: 100, weeklyCostLimit: 1000 };
+      const UNPRICED_MODEL = "claude-unreleased";
 
-      // And the sentence is a cause only a typed ceiling has.
-      for (const plan of [BAND_HINT.spendSinceReading, BAND_HINT.modelWall]) {
-        assert.doesNotMatch(plan, /unpriced/);
-      }
+      const unpricedTurn = (ts: number): UsageEntry => {
+        const tokens = { ...ZERO_TOKENS, input: 100_000 };
+        return {
+          ...entry(ts),
+          model: UNPRICED_MODEL,
+          tokens,
+          costUSD: costOf(tokens, null, "request"),
+          costGuardUSD: guardCostOf(tokens, null, "request"),
+          unpriced: true,
+        };
+      };
+      // A priced model whose turn wrote a cache with no declared lifetime: the
+      // bar takes the 1.25x class, the guard the 2.00x one.
+      const unattributedWriteTurn = (ts: number): UsageEntry => {
+        const price = resolvePrice("claude-opus-4-1");
+        assert.ok(price, "the case needs a model the table prices");
+        const tokens: TokenCounts = {
+          ...ZERO_TOKENS,
+          input: 1000,
+          cacheWriteUnattributed: 1_000_000,
+        };
+        return {
+          ...entry(ts),
+          model: "claude-opus-4-1",
+          tokens,
+          costUSD: costOf(tokens, price, "request"),
+          costGuardUSD: guardCostOf(tokens, price, "request"),
+        };
+      };
+      const typedSnapshot = (entries: UsageEntry[]) => {
+        const snap = buildSnapshot(entries, TYPED, now);
+        assert.equal(snap.session.fractionMetric, "cost");
+        assert.equal(snap.weekly.fractionMetric, "cost");
+        assert.ok((snap.session.guardFraction ?? 0) > (snap.session.fraction ?? 0));
+        assert.ok((snap.weekly.guardFraction ?? 0) > (snap.weekly.fraction ?? 0));
+        return snap;
+      };
+
+      it("names unpriced models when they are the whole of the band", () => {
+        const snap = typedSnapshot([unpricedTurn(now - 10 * 60_000)]);
+        const notes = windowCardNotes(snap, {
+          ...NO_META,
+          unpricedModels: [UNPRICED_MODEL],
+        });
+        assert.equal(notes.sessionBandHint, BAND_HINT.unpriced);
+        assert.equal(notes.weeklyBandHint, BAND_HINT.unpriced);
+
+        // And the sentence is a cause only a typed ceiling has.
+        for (const plan of [BAND_HINT.spendSinceReading, BAND_HINT.modelWall]) {
+          assert.doesNotMatch(plan, /unpriced/);
+        }
+      });
+
+      it("names cache writes with no declared lifetime when no model is unpriced", () => {
+        // The reported case: every model priced, and the band is wholly the
+        // unattributed write charged at the dearer class.
+        const snap = typedSnapshot([unattributedWriteTurn(now - 10 * 60_000)]);
+        assert.equal(snap.session.agg.costUSD, 18.765);
+        assert.equal(snap.session.agg.costGuardUSD, 30.015);
+        const notes = windowCardNotes(snap, NO_META);
+        assert.equal(notes.sessionBandHint, BAND_HINT.cacheWriteUnattributed);
+        assert.equal(notes.weeklyBandHint, BAND_HINT.cacheWriteUnattributed);
+      });
+
+      it("names no single reason where the window cannot settle which", () => {
+        // A write six hours ago, in the week but in a closed 5-hour block, and
+        // an unpriced turn ten minutes ago. The session holds only the latter;
+        // the week holds both.
+        const both = typedSnapshot([
+          unattributedWriteTurn(now - 6 * HOUR),
+          unpricedTurn(now - 10 * 60_000),
+        ]);
+        assert.equal(both.session.agg.tokens.cacheWriteUnattributed, 0);
+        const notes = windowCardNotes(both, {
+          ...NO_META,
+          unpricedModels: [UNPRICED_MODEL],
+        });
+        assert.equal(notes.sessionBandHint, BAND_HINT.unpriced);
+        assert.equal(notes.weeklyBandHint, BAND_HINT.guardPricing);
+
+        // The list is the scan's, so a model on it may never have been used in
+        // this window: a write beside it is not known to be the whole band.
+        const writeOnly = typedSnapshot([unattributedWriteTurn(now - 10 * 60_000)]);
+        const elsewhere = windowCardNotes(writeOnly, {
+          ...NO_META,
+          unpricedModels: [UNPRICED_MODEL],
+        });
+        assert.equal(elsewhere.sessionBandHint, BAND_HINT.guardPricing);
+        assert.equal(elsewhere.weeklyBandHint, BAND_HINT.guardPricing);
+
+        // A band neither explains — the guard's top tier for a prompt of
+        // unknown length is one, though transcript turns never reach it.
+        const unexplained = typedSnapshot([
+          { ...entry(now - 10 * 60_000, 2), costGuardUSD: 4 },
+        ]);
+        const neither = windowCardNotes(unexplained, NO_META);
+        assert.equal(neither.sessionBandHint, BAND_HINT.guardPricing);
+        assert.equal(neither.weeklyBandHint, BAND_HINT.guardPricing);
+      });
     });
   });
 });

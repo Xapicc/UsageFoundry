@@ -20,9 +20,9 @@ import { AsciiBar } from "./ui/AsciiBar";
  * it the budget guard would refuse a run at a threshold the visible meter has
  * not reached, with nothing on screen to explain why.
  *
- * *What* widens it differs by call site — an unpriced model charged a fallback
- * rate on a window meter, a work cycle that stopped before reporting on a spend
- * one — so the sentence a screen reader hears comes from the caller as
+ * *What* widens it differs by call site — the guard's dearer pricing
+ * (`guardCostOf`) on a window meter, a work cycle that stopped before reporting
+ * on a spend one — so the sentence a screen reader hears comes from the caller as
  * `upperHint`. It used to be one guess made here, and that guess was false at
  * three of this component's call sites.
  */
