@@ -1570,16 +1570,34 @@ export async function git(
  * (measured, 2.39.5), so the caller's next attempt finds the path free. The
  * result is the step that decided it, with that step's `cwd` and `args` for
  * `gitFailureReason`.
+ *
+ * `movedRefusal`, when given, is asked before each git after the add, with
+ * nothing awaited between the ask and the call. Each of those writes in the
+ * tree or the repository, and both were proved before the add awaited: a link
+ * planted at the tree meanwhile had `reset --hard` write into its target (board
+ * task `9a2648f9`). A refusal runs no more git, and is returned as the failed
+ * step with the sentence as its `stderr`; the tree is left registered and
+ * locked `initializing`, because removing it is a write through the same link.
  */
 export async function addWorktree(
   repoRoot: string,
   tree: string,
   commitish: string,
-  opts: { newBranch?: string; timeoutMs?: number } = {},
+  opts: { newBranch?: string; timeoutMs?: number; movedRefusal?: () => string | null } = {},
 ): Promise<
   GitResult & { overflowed: boolean; timedOutAfterMs: number | null; cwd: string; args: string[] }
 > {
-  const { newBranch, timeoutMs } = opts;
+  const { newBranch, timeoutMs, movedRefusal } = opts;
+  const refused = (args: string[], stderr: string) => ({
+    ok: false,
+    stdout: "",
+    stderr,
+    code: null,
+    overflowed: false,
+    timedOutAfterMs: null,
+    cwd: tree,
+    args,
+  });
   const addArgs = [
     "worktree",
     "add",
@@ -1595,7 +1613,11 @@ export async function addWorktree(
   if (!add.ok) return { ...add, cwd: repoRoot, args: addArgs };
 
   const checkoutArgs = ["reset", "--hard", "--no-recurse-submodules"];
+  const movedAfterAdd = movedRefusal?.();
+  if (movedAfterAdd) return refused(checkoutArgs, movedAfterAdd);
   const checkout = await git(tree, checkoutArgs, { timeoutMs });
+  const movedAfterCheckout = movedRefusal?.();
+  if (movedAfterCheckout) return refused(checkoutArgs, movedAfterCheckout);
   if (checkout.ok) {
     const unlockArgs = ["worktree", "unlock", tree];
     const unlock = await git(repoRoot, unlockArgs);

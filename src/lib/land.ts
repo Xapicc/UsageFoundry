@@ -3053,15 +3053,37 @@ export async function resolveCheckout(
       // Left behind by an earlier attempt that could not clean up. Removing it
       // is safe because the path is this run's alone and `resolveConflicts`
       // admits one resolution per run, so nothing live can be standing in it.
+      // Proved again first: the queue wait came after the store was, and a
+      // link at the store sends `worktree remove --force` to what it names.
+      const moved = resolutionPathMoved(repoRoot, slot);
+      if (moved) {
+        throw new Error(`${moved}, so what an earlier resolution left there was not removed and nothing was started.`);
+      }
       await git(repoRoot, ["worktree", "remove", "--force", slot], NO_CLOCK);
       fs.rmSync(slot, { recursive: true, force: true });
     }
+    const movedBeforePrune = repositoryMoved(repoRoot);
+    if (movedBeforePrune) throw new Error(`${movedBeforePrune}, so no checkout was made to resolve in.`);
     await git(repoRoot, ["worktree", "prune"], NO_CLOCK);
   });
 
+  // `prune` awaited, and `worktree add` follows a link at the store, or at the
+  // leaf when it names an empty directory, and checks out there. The checkout
+  // itself is asked about inside `addWorktree`, once it exists.
+  const movedBeforeAdd = repositoryMoved(repoRoot);
+  if (movedBeforeAdd) throw new Error(`${movedBeforeAdd}, so no checkout was made to resolve in.`);
+  if (!isStoreDirectory(path.dirname(slot)) || fs.lstatSync(slot, { throwIfNoEntry: false })) {
+    throw new Error(
+      `Something now stands at ${slot}, or its checkout store is no longer a directory inside the ` +
+        "workspace mount, so no checkout was made there and nothing was started.",
+    );
+  }
   // A full checkout, and one that is being made in order to merge. The half
   // hour it used to be given was the same guess as the merge's two minutes.
-  const add = await addWorktree(repoRoot, slot, branch, NO_CLOCK);
+  const add = await addWorktree(repoRoot, slot, branch, {
+    ...NO_CLOCK,
+    movedRefusal: () => resolutionMovedRefusal(repoRoot, { path: slot, temporary: true }, branch, "checkout"),
+  });
   if (!add.ok) {
     throw new Error(
       `Could not create a checkout to resolve in: ${gitFailureLine(add.stderr) || "unknown error"}`,
@@ -3070,12 +3092,24 @@ export async function resolveCheckout(
   return { path: slot, temporary: true };
 }
 
+/**
+ * Remove a checkout this resolution made, or say why it was left: null once it
+ * is removed, and for the run's own slot, which is never removed here.
+ *
+ * Every caller has awaited git since the checkout was proved, and `worktree
+ * remove --force <link>` deletes the checkout the link points at, uncommitted
+ * work and all (measured, git 2.39.5, board task `d90a042d`), so both paths
+ * are asked again first.
+ */
 async function discardCheckout(
   repoRoot: string,
   checkout: ResolveCheckout,
-): Promise<void> {
-  if (!checkout.temporary) return;
+): Promise<string | null> {
+  if (!checkout.temporary) return null;
+  const moved = resolutionPathMoved(repoRoot, checkout.path);
+  if (moved) return `${moved}, so it was not removed and no git was run through it.`;
   await git(repoRoot, ["worktree", "remove", "--force", checkout.path], NO_CLOCK);
+  return null;
 }
 
 /** What undoing a resolution's merge left true, as the sentence a row carries. */
@@ -3102,8 +3136,12 @@ async function rollBackResolution(
   branch: string,
   tipBefore: string,
 ): Promise<Rollback> {
+  // Every caller has awaited git since the checkout was proved.
+  const moved = resolutionMovedRefusal(repoRoot, checkout, branch, "rollback");
+  if (moved) return { clean: false, sentence: moved };
   const abort = await git(checkout.path, ["merge", "--abort"], NO_CLOCK);
-  await discardCheckout(repoRoot, checkout);
+  const kept = await discardCheckout(repoRoot, checkout);
+  if (kept) return { clean: false, sentence: `${kept} ${mergeMayBeOpen(checkout, branch)}` };
 
   const tip = await git(repoRoot, ["rev-parse", "--verify", `refs/heads/${branch}`], NO_CLOCK);
   if (!tip.ok) {
@@ -3264,36 +3302,78 @@ export async function resolveConflicts(
 }
 
 /**
- * Why a resolution may not hand its checkout to the resolver, or run git in it
- * once the resolver is done, or null when it may. Asked where nothing awaits
- * before either.
+ * Which of a resolution's two proved paths no longer stands where it was
+ * proved, as the clause a refusal opens with, or null when both do.
  *
- * `startResolution` proves the repository root, and `resolveCheckout` the slot,
- * before awaiting the merge and the conflict reads; `after` runs minutes later,
- * once the resolver has exited. Whatever can write the mount root or the store
- * can put a link at either in that time, and the resolver was then spawned with
- * `acceptEdits` in the link's target and its commit made there. Nothing is
- * rolled back on a refusal, because `merge --abort` and `worktree remove
- * --force` through a link act on whatever it points at.
+ * `startResolution` proves the repository root, and `resolveCheckout` the
+ * checkout, and from there every git a resolution runs awaits the one before
+ * it; `after` runs minutes later, once the resolver has exited. Whatever can
+ * write the mount root or the store can put a link at either in that time, and
+ * the resolver was then spawned with `acceptEdits` in the link's target and its
+ * commit made there. So this is asked, synchronously, before each git that
+ * writes in either path. The second ask covers the run's own slot and the
+ * temporary `<slug>-resolve-<id8>` alike, since both are in the store.
+ */
+function resolutionPathMoved(repoRoot: string, checkoutPath: string): string | null {
+  const movedRoot = repositoryMoved(repoRoot);
+  if (movedRoot) return movedRoot;
+  if (!isSlotDirectory(checkoutPath)) {
+    return `${path.basename(checkoutPath)}, the checkout this resolution works in, is no longer a directory in the checkout store`;
+  }
+  return null;
+}
+
+/** The root half of `resolutionPathMoved`, for the writes made before the checkout exists. */
+function repositoryMoved(repoRoot: string): string | null {
+  return repoPathFor(repoRoot) === repoRoot
+    ? null
+    : `This run's repository at ${repoRoot} is no longer the folder it recorded inside its workspace mount`;
+}
+
+/** Where a resolution stopped when `resolutionPathMoved` answered. */
+type ResolutionStop = "checkout" | "merge" | "spawn" | "commit" | "rollback";
+
+const RESOLUTION_STOPPED: Record<ResolutionStop, string> = {
+  checkout: "no git was run through it and nothing was started",
+  merge: "no merge was opened in it and no git was run through it",
+  spawn: "no resolver was started and nothing was rolled back through it",
+  commit: "the resolution was not committed and nothing was rolled back through it",
+  rollback: "the merge was not rolled back and no git was run through it",
+};
+
+/** What a refusal after the merge leaves the operator to look at. */
+function mergeMayBeOpen(checkout: ResolveCheckout, branch: string): string {
+  return (
+    "The merge may still be open where it was made: " +
+    `look at ${path.basename(checkout.path)} and at ${branch} before landing.`
+  );
+}
+
+/**
+ * Why a resolution may not run its next git in its checkout or its repository,
+ * or hand the checkout to the resolver, or null when it may. Asked where
+ * nothing awaits before the call.
+ *
+ * Nothing is rolled back on a refusal, because `merge --abort` and `worktree
+ * remove --force` through a link act on whatever it points at; the sentence
+ * says what may be left instead.
  */
 function resolutionMovedRefusal(
   repoRoot: string,
   checkout: ResolveCheckout,
   branch: string,
-  at: "spawn" | "commit",
+  at: ResolutionStop,
 ): string | null {
-  const moved =
-    repoPathFor(repoRoot) !== repoRoot
-      ? `This run's repository at ${repoRoot} is no longer the folder it recorded inside its workspace mount`
-      : !isSlotDirectory(checkout.path)
-        ? `${path.basename(checkout.path)}, the checkout the merge was opened in, is no longer a directory in the checkout store`
-        : null;
+  const moved = resolutionPathMoved(repoRoot, checkout.path);
   if (!moved) return null;
-  return (
-    `${moved}, so ${at === "spawn" ? "no resolver was started" : "the resolution was not committed"} ` +
-    `and nothing was rolled back through it. The merge may still be open where it was made: ` +
-    `look at ${path.basename(checkout.path)} and at ${branch} before landing.`
-  );
+  const left =
+    at === "merge"
+      ? ""
+      : at === "checkout"
+        ? ` Git still holds ${path.basename(checkout.path)} as a locked checkout of ${branch}: look at what ` +
+          "stands there, then run `git worktree unlock` on it and `git worktree prune` in the repository."
+        : ` ${mergeMayBeOpen(checkout, branch)}`;
+  return `${moved}, so ${RESOLUTION_STOPPED[at]}.${left}`;
 }
 
 /** The body of `resolveConflicts`, bracketed by its claim. */
@@ -3388,10 +3468,12 @@ async function startResolution(
   // guess, and refusing here costs nothing: no merge has been made yet.
   const tipBefore = await git(repoRoot, ["rev-parse", "--verify", `refs/heads/${branch}`], NO_CLOCK);
   if (!tipBefore.ok) {
-    await discardCheckout(repoRoot, checkout);
+    const kept = await discardCheckout(repoRoot, checkout);
     return {
       ok: false,
-      reason: `Could not read where ${branch} stands: ${gitFailureLine(tipBefore.stderr) || "unknown error"}`,
+      reason:
+        `Could not read where ${branch} stands: ${gitFailureLine(tipBefore.stderr) || "unknown error"}` +
+        (kept ? ` ${kept}` : ""),
     };
   }
 
@@ -3403,6 +3485,8 @@ async function startResolution(
   // clean merge was written by no model. `-m` restates the subject git would
   // have written, because a message given to `merge` is the whole of it.
   const resolutionTrailers = runTrailers(run, { withModel: false });
+  const movedBeforeMerge = resolutionMovedRefusal(repoRoot, checkout, branch, "merge");
+  if (movedBeforeMerge) return { ok: false, reason: movedBeforeMerge };
   const merge = squashedAt
     ? await openMergePastSquash(repoRoot, checkout.path, squashedAt, target, branch, resolutionTrailers)
     : await git(
@@ -3421,19 +3505,28 @@ async function startResolution(
   if (merge.ok) {
     // The preview was stale — the branches agree after all. The merge commit is
     // real and useful: landing is now a fast-forward.
-    await discardCheckout(repoRoot, checkout);
+    const kept = await discardCheckout(repoRoot, checkout);
     return {
       ok: true,
-      message: `${target} merged into ${branch} with no conflicts, so nothing needed resolving.`,
+      message:
+        `${target} merged into ${branch} with no conflicts, so nothing needed resolving.` +
+        (kept ? ` ${kept}` : ""),
     };
   }
 
+  // Before the conflict reads as well as the writes after them: the merge
+  // awaited, and a refusal inside `openMergePastSquash` lands here too, so that
+  // no git at all runs through what it refused.
+  const movedAfterMerge = resolutionMovedRefusal(repoRoot, checkout, branch, "rollback");
+  if (movedAfterMerge) return { ok: false, reason: movedAfterMerge };
   const conflicted = await conflictedFiles(checkout.path);
   const unresolvable = unresolvableMerge(target, branch, merge.stderr, conflicted);
   if (unresolvable) {
+    const moved = resolutionMovedRefusal(repoRoot, checkout, branch, "rollback");
+    if (moved) return { ok: false, reason: `${unresolvable} ${moved}` };
     await git(checkout.path, ["merge", "--abort"], NO_CLOCK);
-    await discardCheckout(repoRoot, checkout);
-    return { ok: false, reason: unresolvable };
+    const kept = await discardCheckout(repoRoot, checkout);
+    return { ok: false, reason: kept ? `${unresolvable} ${kept}` : unresolvable };
   }
 
   // Before the spawn, because `after` takes a file with no marker left in it as
@@ -3533,6 +3626,10 @@ async function startResolution(
         ["add", "--", ...conflicted.map((p) => `:(top,literal)${p}`)],
         NO_CLOCK,
       );
+      // The ask at the top covers `add` alone: it awaited, and so does each
+      // git below it.
+      const movedAfterAdd = resolutionMovedRefusal(repoRoot, checkout, branch, "commit");
+      if (movedAfterAdd) return { status: "failed" as const, error: movedAfterAdd };
       const unmerged = await git(checkout.path, ["ls-files", "-u"], NO_CLOCK);
       if (!staged.ok || !unmerged.ok || unmerged.stdout !== "") {
         const rollback = await rollBackResolution(repoRoot, checkout, branch, tipBefore.stdout);
@@ -3546,6 +3643,8 @@ async function startResolution(
       // leaves that with `# Conflicts:` comment lines after the `-m` paragraph
       // that already carries the trailers, so `--trailer` on top of it wrote
       // them twice, the second block not being last in the message.
+      const movedBeforeCommit = resolutionMovedRefusal(repoRoot, checkout, branch, "commit");
+      if (movedBeforeCommit) return { status: "failed" as const, error: movedBeforeCommit };
       const commit = await git(
         checkout.path,
         [
@@ -3570,7 +3669,10 @@ async function startResolution(
       // is what the agent says it did, not what it did.
       const head = await git(checkout.path, ["rev-parse", "HEAD"], NO_CLOCK);
 
-      await discardCheckout(repoRoot, checkout);
+      // The resolution is committed either way, so a checkout left standing is
+      // reported rather than failing the row.
+      const kept = await discardCheckout(repoRoot, checkout);
+      if (kept) console.warn(`[usagefoundry] Run ${short(runId)}'s conflict resolution: ${kept}`);
       emitRunEvent({
         runId,
         ts: Date.now(),
@@ -3648,10 +3750,18 @@ async function openMergePastSquash(
     );
   }
 
+  // Each write from here follows an awaited git, so each asks again first; the
+  // caller asks once more on the failure a refusal returns, and stops there.
+  const movedBeforeRefresh = resolutionPathMoved(repoRoot, checkoutPath);
+  if (movedBeforeRefresh) return failed(movedBeforeRefresh);
   // `read-tree -u` trusts the index's stat data, `applyMergedTree`'s reason.
   await git(checkoutPath, ["update-index", "-q", "--refresh"], NO_CLOCK);
+  const movedBeforeRead = resolutionPathMoved(repoRoot, checkoutPath);
+  if (movedBeforeRead) return failed(movedBeforeRead);
   const written = await git(checkoutPath, ["read-tree", "-m", "-u", ours, merged.tree], NO_CLOCK);
   if (!written.ok) return written;
+  const movedAfterRead = resolutionPathMoved(repoRoot, checkoutPath);
+  if (movedAfterRead) return failed(movedAfterRead);
   if (merged.preview.outcome !== "conflict") {
     // Restated for the reason `resolveConflicts`' commit is: MERGE_MSG is git's.
     return git(
@@ -3783,6 +3893,16 @@ async function closeInterruptedMerge(
   checkout: ResolveCheckout,
 ): Promise<void> {
   const open = await mergeHeadIn(checkout.path);
+  // Both were proved before the reads awaited, and both writes below act on
+  // what a link planted meanwhile points at.
+  const moved = resolutionPathMoved(repoRoot, checkout.path);
+  if (moved) {
+    console.error(
+      `[usagefoundry] ${moved}, so the merge a conflict resolution of run ${short(runId)} may have ` +
+        "left open there was not rolled back, it was not removed, and no git was run through it.",
+    );
+    return;
+  }
   if (open === true) {
     const abort = await git(checkout.path, ["merge", "--abort"], NO_CLOCK);
     if (abort.ok) {
@@ -3805,7 +3925,8 @@ async function closeInterruptedMerge(
         "state can be read.",
     );
   }
-  await discardCheckout(repoRoot, checkout);
+  const kept = await discardCheckout(repoRoot, checkout);
+  if (kept) console.error(`[usagefoundry] Run ${short(runId)}'s interrupted conflict resolution: ${kept}`);
 }
 
 /** What a resolution actually did, as a diff. */

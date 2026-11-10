@@ -68,6 +68,44 @@
   With all of them off, all eight cases failed. With none off, all eight pass,
   and `npm test` passed with 5,618 tests, 0 failing and 17 skipped.
 
+- **A resolution's later writes went through a link planted after the
+  first ask, and now each is asked again, 2026-11-10.** Board task
+  `9a2648f9`, git 2.39.5, Node 22.23.4. Same harness, with the link planted
+  from a wrapped `spawn` as the git before each write exited, at the run's
+  slot, its repository root, or the `<slug>-resolve-<id8>` checkout made when
+  the slot is gone.
+  - Without the fix, as `after`'s `add` exited: through a slot link,
+    `ls-files -u`, `commit` and `rev-parse HEAD` ran in the copy. Through a
+    root link, the copy's branch moved. Through a temporary-checkout link,
+    `worktree remove --force <link>` ran as well.
+  - Without the fix, as `markerlessRefusal`'s `ls-files -u -z` exited, with a
+    modify/delete conflict so a rollback followed: `merge --abort` ran in a
+    slot or temporary copy, `worktree remove --force <link>` ran for the
+    temporary one, and through a root link `rev-parse --verify` ran in the copy.
+  - Without the fix, as `worktree add` exited: `reset --hard` and `worktree
+    unlock` ran through the link, then the merge was spawned in the copy.
+  - With the fix: no git child had the link or the copy as its cwd or
+    argument after the plant, the copy and the moved-aside checkout both still
+    existed, and no branch moved in the copy. The row or the outcome says
+    which path moved and what was left.
+  - Caveat: in-process harness, not run as root.
+
+- **Each of those asks is pinned by its own case, 2026-11-10.** Same task, by
+  replacing one ask at a time with null in the compiled `land.js` or
+  `git.js` and running the file. Removed alone, each failed only its own
+  cases: `resolveCheckout`'s asks before `prune` and before `worktree add`;
+  `addWorktree`'s after the add and after `reset --hard`; `startResolution`'s
+  before the merge, after it, before an unresolvable merge's abort and
+  before the spawn; `after`'s at its top, after `add` and before `commit`;
+  `rollBackResolution`'s; `discardCheckout`'s, which failed its rollback case
+  and its after-the-commit case; and the boot cleanup's.
+  - With every resolution ask off, all 24 resolution cases failed and the
+    four Land and Deliver cases passed. With none off, all 28 pass.
+  - The two pre-existing spawn cases, which planted as the merge exited, are
+    now refused by the ask after the merge, before the conflict reads. New
+    cases plant as the last read before the spawn exits, to keep that ask
+    pinned.
+
 ## Not yet verified by hand
 
 - **Through the built app and a real press, as root, with the verify command
@@ -82,3 +120,12 @@
   write's own spawn. The docs say a link planted there still gets through, and
   that has not been driven. `deliverMovedBranch.test.ts`' `GIT_BIN` stub, holding
   the probe's `ls-files` step in the folder, is the shape that would settle it.
+- **The ask before removing an earlier resolution's leftover checkout.**
+  It follows the `withRepoAdmin` queue wait, and no git exits inside that
+  wait, so the harness cannot plant there; removed alone, no case failed.
+  To settle it: hold the queue with `repoLock.withRepoAdmin` from the test,
+  plant the link at the store from inside that holder, then release it.
+- **`openMergePastSquash`'s asks.** The harness has no chain squashed into
+  its target, so none of its writes ran. A scene that lands a chain with the
+  `squash` strategy and then conflicts it, with the link planted as `merge -s
+  ours` exits, would settle it.
