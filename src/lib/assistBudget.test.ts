@@ -150,6 +150,9 @@ describe("assistBudgetRefusal — the rule", () => {
     const reason = review.assistBudgetRefusal(2, 2) ?? "";
     assert.match(reason, /review/i);
     assert.match(reason, /chat turn/i);
+    // A refused check closes its task with this sentence as the reason, so the
+    // operator reads it there; it must name the process that was refused.
+    assert.match(reason, /task completion check/i);
     assert.match(reason, /Settings/);
   });
 });
