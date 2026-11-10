@@ -3777,12 +3777,14 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
   // so that both this and the proofs before the seed can be synchronous.
   const { repoPathFor } = await import("./diff");
   const refused: { sentence: string | null } = { sentence: null };
-  const movedRefusal = () => {
-    const moved = !isSlotDirectory(slotPath)
+  const whatMoved = () =>
+    !isSlotDirectory(slotPath)
       ? `the checkout at ${slotPath} is no longer a directory in its checkout store (a symbolic link stands there, or it was moved)`
       : repoPathFor(repoRoot) !== repoRoot
         ? `the repository at ${repoRoot} is no longer the folder this run recorded inside its workspace mount`
         : null;
+  const movedRefusal = () => {
+    const moved = whatMoved();
     refused.sentence = moved === null ? null : unfinishedCheckoutRefusal(moved, repoRoot, slotPath, branch);
     return refused.sentence;
   };
@@ -3880,13 +3882,28 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
           `Checkout ${path.basename(slotPath)} still has uncommitted work. Commit or remove it first.`,
         );
       }
+      // The slot and the root asked again immediately before the checkout, with
+      // nothing awaited between the ask and it, as `addWorktree` asks before its
+      // reset: the `lstat` above came before the awaited `rev-parse` and
+      // `status`, and a continuing run's `requireBranch`, and through a link
+      // planted at the slot as the `status` exited, the checkout would move
+      // whatever checkout the link names onto this run's branch, carrying its
+      // uncommitted changes (`slotLinkBeforeSpawn.test.ts`).
+      const movedBeforeCheckout = () => {
+        const moved = whatMoved();
+        return moved === null ? null : reusedCheckoutRefusal(moved, slotPath, branch, continuing);
+      };
       if (continuing) {
         await requireBranch(repoRoot, run, branch);
+        const moved = movedBeforeCheckout();
+        if (moved !== null) throw new Error(moved);
         const co = await checkoutGit(slotPath, ["checkout", branch]);
         if (!co.ok) {
           throw new Error(`Could not check out branch ${branch}: ${co.why}`);
         }
       } else {
+        const moved = movedBeforeCheckout();
+        if (moved !== null) throw new Error(moved);
         const co = await checkoutGit(slotPath, ["checkout", "-b", branch, base]);
         if (!co.ok) throw new Error(`Could not start branch ${branch}: ${co.why}`);
       }
@@ -4165,6 +4182,22 @@ function unfinishedCheckoutRefusal(moved: string, repoRoot: string, slotPath: st
     `\`git worktree unlock ${slotPath}\` and then \`git worktree prune\` in ${repoRoot} clear git's record ` +
     `of it, and the next start checks ${branch} out there again; a branch this run made, only while it still ` +
     "points at the commit the run started from."
+  );
+}
+
+/**
+ * Why `ensureWorktree` stopped before checking a run's branch out in a slot an
+ * earlier run left behind. Not `unfinishedCheckoutRefusal`'s sentence: that one
+ * describes the "initializing" lock a refused `worktree add` leaves, and this
+ * start has taken no lock and made no branch, so there is nothing to describe
+ * but the slot and what to put right before starting again.
+ */
+function reusedCheckoutRefusal(moved: string, slotPath: string, branch: string, continuing: boolean): string {
+  return (
+    `Refusing to reuse the checkout at ${slotPath} for branch ${branch}: ${moved}, so no git was run there and ` +
+    (continuing ? `${branch} was not checked out. ` : `${branch} was neither made nor checked out. `) +
+    "Put the checkout and the repository back where this run recorded them, or remove what stands at " +
+    `${slotPath}, and start this run again.`
   );
 }
 

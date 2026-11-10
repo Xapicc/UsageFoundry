@@ -114,6 +114,39 @@ The rules these entries back are in [docs/agent/security/worktree-seeding.md](..
   which would have read "matched none of", is covered by the pure
   `withoutLeftOut` cases and not driven.
 
+- **A link planted at a reused slot as its `status --porcelain` exited
+  had the reuse arm's `checkout -b` (a fresh run) or `checkout` (a
+  continuing one) run in the link's target without the new asks, and no
+  git through it with them, 2026-11-10.** Board task `c2217b5a`, git
+  2.39.5, on `4a5e7fde`. Driven through the real `createRun` and run loop
+  on `slotLinkBeforeSpawn.test.ts`' `watchGit` harness: a run completes in
+  a slot and its stub agent's note is removed, so the next run on the
+  repository is admitted to it (for the continuing case a fresh run goes
+  through it first, so the slot is on another branch than the chain's),
+  and the link, to a copy of the slot whose `.git` names the same
+  registration, is planted as the reuse arm's `status --porcelain` in the
+  slot exits. With both asks turned into `if (false)` in the compiled
+  build, `git()`'s probe (`rev-parse`, `config`, `ls-files`) and then the
+  `checkout` were spawned with the copy as cwd, the copy's HEAD went from
+  the slot's previous branch to the run's, and the run was failed only
+  afterwards, by the seed's own "Refusing to seed the checkout at …". Each
+  ask removed alone fails exactly its own case; the source before the
+  change was not run, the asks being all it adds besides the sentence.
+  With the asks, no git child reached the link or the copy, the copy's
+  HEAD and files were unchanged, a fresh run's branch was not made, no
+  cycle was spawned, and the run failed "Refusing to reuse the checkout at
+  <slot> for branch <branch>: the checkout at <slot> is no longer a
+  directory in its checkout store …". Drive with `npx tsc -p
+  tsconfig.test.json --outDir .test-build/<tag> && node --test
+  --test-name-pattern="reused checkout"
+  .test-build/<tag>/lib/slotLinkBeforeSpawn.test.js`. Caveat: planted from
+  a wrapped `spawn`, so a plant in the synchronous lines between the ask
+  and the checkout's spawn, `git()`'s own probe children among them, is
+  the window every containment check here keeps; through a link to
+  another repository's checkout, the checkout moving that checkout's HEAD
+  and carrying its uncommitted changes onto the run's branch is inferred
+  from the copy's case, not driven.
+
 ## Not yet verified by hand
 
 - **That a seed file lands owned by the agent uid, re-owned through its
