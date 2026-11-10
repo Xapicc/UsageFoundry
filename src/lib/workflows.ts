@@ -8212,7 +8212,9 @@ function passState(
  * process budget — taken at `advanceInstance`'s claim rather than here, so a
  * shortage defers this turn instead of failing it — `windowRefusal()`, the
  * operator's own configured ceiling already spent, `installBudgetRefusal()`,
- * the install-wide rolling-day limit this is the fifth door of, and
+ * the install-wide rolling-day limit, which this is one of the places to ask
+ * (`docs/agent/budgets-and-guards/concurrency-and-install-ceiling.md` lists
+ * them all), and
  * `isShuttingDown()`, asked at the claim and again before the spawn. The one
  * thing more is the install-wide hold, asked at the same two places, which a
  * chat turn does not ask because a person is typing into it and nobody is
