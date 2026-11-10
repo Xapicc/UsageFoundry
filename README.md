@@ -859,7 +859,7 @@ inside the same container. Two settings bound how many exist at once, and
 | | Default | Covers |
 |---|---|---|
 | **Settings → Runs at the same time** | 4 | Work cycles. Over the limit a run waits in the queue; queued and parked runs cost nothing and do not count |
-| **Settings → Other Claude processes at the same time** | 2 | A review, a merge-conflict resolution, a chat turn, a workflow orchestrator block's deciding turn. The first three are refused while it is full and say so; a workflow block waits for a slot |
+| **Settings → Other Claude processes at the same time** | 2 | A review, a merge-conflict resolution, a task completion check, a chat turn, a workflow orchestrator block's deciding turn. All but the workflow block are refused while it is full and say so — a refused check closes its task unchecked; a workflow block waits for a slot |
 | `UF_MEM_LIMIT` in `.env` | `9g` | The container's memory ceiling. compose pins `memswap_limit` to the same figure, which is how Docker spells *no swap* — unset it defaults to twice, and the stated ceiling would quietly have that much swap behind it |
 | `UF_NODE_HEAP_MB` in `.env` | `1024` | The **server's** own heap. Stated rather than inherited: left to V8 it is derived from the *host's* RAM, so the one term of the arithmetic below that belongs to this process would change with the machine. It does not scale with the fleet, and it is a ceiling a lazy collector fills — raising it raises what the server actually holds, so raise `UF_MEM_LIMIT` with it |
 | `UF_PIDS_LIMIT` in `.env` | `2048` | The container's task ceiling — threads, not just processes |

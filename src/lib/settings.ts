@@ -433,9 +433,12 @@ export interface Settings {
    * children settle.
    *
    * `assistBudgetRefusal`'s sentence, the README row and this setting's
-   * description on the Settings page each list four of the five and leave out
-   * the validation; a validation does hold a slot all the same, since
-   * `liveAssistChildren()` counts every `run_reviews` row that is `running`.
+   * description on the Settings page each name every caller, the validation
+   * among them as a "task completion check", which is what the Settings page
+   * calls it. Leaving it out is easy because nothing counts it under its own
+   * name: it holds a slot only because `liveAssistChildren()` counts every
+   * `run_reviews` row that is `running`, and a refused one is read in a task's
+   * close reason rather than by anybody waiting on it.
    */
   maxConcurrentAssists: number | null;
   /**

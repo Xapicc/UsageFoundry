@@ -4324,7 +4324,7 @@ export default function SettingsPage() {
             htmlFor="concassist"
             edited={isEdited("maxConcurrentAssists")}
             label="Other Claude processes at the same time"
-            description="Reviews, merge-conflict resolutions, orchestrator chat turns and a workflow orchestrator block's deciding turn share this. The first three are refused while it is full; a workflow block waits for a slot"
+            description="Reviews, merge-conflict resolutions, task completion checks, orchestrator chat turns and a workflow orchestrator block's deciding turn share this. All but the workflow block are refused while it is full; a workflow block waits for a slot"
           >
             <div className="w-32">
               <Input

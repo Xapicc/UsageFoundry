@@ -718,9 +718,10 @@ export function assistBudgetRefusal(live: number, cap: number | null): string | 
   return (
     `${live} Claude ${live === 1 ? "process" : "processes"} outside a work cycle ` +
     `${live === 1 ? "is" : "are"} already running, which is the limit this ` +
-    "container is set to carry. A review, a conflict resolution, a chat turn " +
-    "and a workflow's deciding block share that budget — wait for one to " +
-    "finish, or raise “Other Claude processes at the same time” in Settings."
+    "container is set to carry. A review, a conflict resolution, a task " +
+    "completion check, a chat turn and a workflow's deciding block share that " +
+    "budget — wait for one to finish, or raise “Other Claude processes at the " +
+    "same time” in Settings."
   );
 }
 
