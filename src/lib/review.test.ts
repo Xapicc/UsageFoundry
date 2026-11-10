@@ -9,6 +9,7 @@ import { PINNED_CYCLE_ENV } from "./cycleInvocation";
 import {
   assistAllowedTools,
   assistConfigRootArgs,
+  assistCredentialPipes,
   assistModel,
   assistSettingsArgs,
   assistToolUses,
@@ -271,9 +272,11 @@ describe("settleOnExit", () => {
  * agents' `PATH` arrives, in the position it was put at.
  *
  * `reviewEnv()` is the whole of what the spawn site passes — the one `env` it
- * builds, with no extras merged over it — so unlike the chat's and the run
- * loop's there is no composition here to pin separately. That is the property
- * being relied on, so it is asserted rather than left implied.
+ * builds, with nothing merged over it but the credentials
+ * `assistCredentialPipes` moves onto pipes, whose case below pins that it
+ * touches no other variable — so unlike the chat's and the run loop's there is
+ * no composition here to pin separately. That is the property being relied on,
+ * so it is asserted rather than left implied.
  */
 describe("reviewEnv — the PATH the reviewer's tools are resolved on", () => {
   const previous = { PATH: process.env.PATH, UF_AGENT_PATH: process.env.UF_AGENT_PATH };
@@ -300,6 +303,48 @@ describe("reviewEnv — the PATH the reviewer's tools are resolved on", () => {
       TOOLBOX,
       "a directory first on the agents' PATH did not reach the reviewer first",
     );
+  });
+});
+
+/**
+ * An assist's `Bash` reads whatever a link in its checkout points at, and a
+ * branch can commit one to `/proc/self/environ`. Measured on 2.1.319 through
+ * `startAssist` and `startReview`, under the managed sandbox and stock: a
+ * validator's and a reviewer's `grep -R` printed the key they bill against out
+ * of their own environment, their shell's and the sandbox's, and on stock the
+ * CLI's, and the verdict is stored and shown. Nothing about such an assist
+ * looks different: it completes, and the key is in its answer.
+ */
+describe("assistCredentialPipes — the credential an assist's Bash cannot read back", () => {
+  it("moves a key and an OAuth token onto fds 3 and 4, out of the environment", () => {
+    const { env, values } = assistCredentialPipes({
+      NODE_ENV: "test",
+      PATH: "/usr/bin",
+      ANTHROPIC_API_KEY: "sk-ant-secret",
+      CLAUDE_CODE_OAUTH_TOKEN: "oauth-secret",
+    });
+    assert.deepEqual(values, ["sk-ant-secret", "oauth-secret"]);
+    assert.equal(env.CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR, "3");
+    assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR, "4");
+    assert.equal("ANTHROPIC_API_KEY" in env, false);
+    assert.equal("CLAUDE_CODE_OAUTH_TOKEN" in env, false);
+    assert.doesNotMatch(JSON.stringify(env), /secret/);
+  });
+
+  it("numbers a lone OAuth token fd 3, the first pipe after stderr", () => {
+    const { env, values } = assistCredentialPipes({ NODE_ENV: "test", CLAUDE_CODE_OAUTH_TOKEN: "oauth-secret" });
+    assert.deepEqual(values, ["oauth-secret"]);
+    assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR, "3");
+    assert.equal("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" in env, false);
+  });
+
+  it("leaves an empty key and every other variable as they were", () => {
+    // This install bills against a stored login with `ANTHROPIC_API_KEY=""`;
+    // its assists must spawn exactly as before, with no pipe to open.
+    const before: NodeJS.ProcessEnv = { NODE_ENV: "test", PATH: "/usr/bin", ANTHROPIC_API_KEY: "", HOME: "/home/agent" };
+    const { env, values } = assistCredentialPipes(before);
+    assert.deepEqual(env, before);
+    assert.deepEqual(values, []);
   });
 });
 
