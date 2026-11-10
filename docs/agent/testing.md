@@ -42,12 +42,18 @@ Nineteen are renderings rather than functions — every `*.test.tsx` in the tree
 | `checkoutGitClock.test.ts` |  |
 | `cutOffCheckout.test.ts` | [cycle] |
 | `mountRootIsolation.test.ts` |  |
-| `repoRootLink.test.ts` |  |
 | `slotLeafLink.test.ts` |  |
-| `slotLinkAfterCycle.test.ts` | [land-verify], [link-rechecks] |
+| `slotLinkAfterCycle.test.ts` | [slot-links], [land-verify], [link-rechecks] |
+| `slotProbes.test.ts` |  |
+
+## [A link planted at a run's slot or repository root](testing/slot-links.md)
+
+| Test file | Also in |
+|---|---|
+| `repoRootLink.test.ts` |  |
+| `slotLinkAfterCycle.test.ts` | [slots], [land-verify], [link-rechecks] |
 | `slotLinkBeforeSpawn.test.ts` |  |
 | `slotLinkStampChain.test.ts` |  |
-| `slotProbes.test.ts` |  |
 
 ## [Run write order](testing/run-write-order.md)
 
@@ -319,7 +325,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 |---|---|
 | `landResolverRechecks.test.ts` |  |
 | `commitDeletePurgeRechecks.test.ts` | [data-dir] |
-| `slotLinkAfterCycle.test.ts` | [slots], [land-verify] |
+| `slotLinkAfterCycle.test.ts` | [slots], [slot-links], [land-verify] |
 
 ## [Deleting a landed branch, a squashed chain's second land and a reused slot](testing/branch-deletion-and-slot-reuse.md)
 
@@ -334,7 +340,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | Test file | Also in |
 |---|---|
 | `landGate.test.ts` |  |
-| `slotLinkAfterCycle.test.ts` | [slots], [link-rechecks] |
+| `slotLinkAfterCycle.test.ts` | [slots], [slot-links], [link-rechecks] |
 
 ## [Deliver, and Push of the operator's branch](testing/delivery.md)
 
@@ -458,6 +464,7 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 
 [queue]: testing/run-queue-and-admission.md
 [slots]: testing/checkout-slots.md
+[slot-links]: testing/slot-links.md
 [write-order]: testing/run-write-order.md
 [cycle]: testing/work-cycle-prompts-and-endings.md
 [fleet]: testing/fleet-stop-and-hold.md
