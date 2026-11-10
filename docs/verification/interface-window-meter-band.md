@@ -85,6 +85,23 @@
   reading: board task 147a1ec5 (an idle window over its ceiling is projected
   null and reads "Lasts to reset" under the meter).
 
+- **A typed ceiling's band names a cause only when the window settles it,
+  2026-11-10.** `windowCardNotes.test.ts`, each case a real `buildSnapshot`
+  over turns priced by `costOf` and `guardCostOf` at the `"request"` basis, as
+  `scanUsage` prices them, and each first asserting the band is drawn: one
+  `claude-opus-4-1` turn with 1,000 input and 1,000,000 `cacheWriteUnattributed`
+  tokens ($18.765 shown, $30.015 to the guard) and no unpriced model announces
+  `once cache writes with no declared lifetime are charged the dearer rate` on
+  both windows; an unpriced turn alone, `once unpriced models are charged`;
+  and `at the budget guard’s dearer rates` for a week holding both (the session,
+  holding only the unpriced turn, keeps the unpriced sentence), for a write
+  beside a scan-listed unpriced model not in the window, and for a band neither
+  explains. The pre-change module, compiled in its place, failed 2 of the 3 new
+  cases. `UsagePeriods` and `RunAgentCost` now pass the last sentence; the
+  first is asserted through its own render, the second only through `Meter` in
+  `Meter.test.tsx`'s `ANNOUNCEMENTS`. **Caveat:** unit tests over built
+  snapshots and static markup, not a page; no screen reader.
+
 ## Not yet verified by hand
 
 - **No screen reader has announced either new sentence.** `aria-valuetext` is
@@ -99,9 +116,10 @@
   model the price table cannot place, and print the `[role=progressbar]`
   `aria-valuetext` on `/`.
 
-- **The sentence is wrong for a typed ceiling whose band is cache writes with
-  no declared lifetime.** Measured through `buildSnapshot` (a known model,
-  1,000,000 `cacheWriteUnattributed` tokens, a $100 session ceiling: `fraction`
-  0.18765, `guardFraction` 0.30015, hint `once unpriced models are charged`),
-  not read off a page, and `UsagePeriods` and `RunAgentCost` are inferred to
-  share it. Filed as board task 17082235.
+- **`RunAgentCost`'s band sentence has not been read off its own markup.** No
+  test renders the card, whose `@/` imports the node test build does not
+  resolve; that it passes `BAND_HINT.guardPricing` is read from the source and
+  typechecked. The command that would settle it: open `/runs/<id>` for a run
+  whose delegated turns include an unpriced model or an unattributed cache
+  write and print the "Outside the main thread" `[role=progressbar]`'s
+  `aria-valuetext`.

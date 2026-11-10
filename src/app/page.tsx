@@ -361,7 +361,7 @@ export default function Dashboard() {
   // `wkEnd` is `now` itself unless a weekly reset instant is known, so this is
   // a reading of the window rather than a guess about the setting behind it.
   const weeklyResets = s.weekly.endsAt > s.now;
-  const cardNotes = windowCardNotes(s, meta.sessionResetOverrideAt);
+  const cardNotes = windowCardNotes(s, meta);
   const sessionResetEstimated = cardNotes.sessionResetSource === "derived";
   const anyProviderReading =
     s.session.fractionMetric === "plan" || s.weekly.fractionMetric === "plan";

@@ -115,9 +115,10 @@ test("an unknown reading is announced as unknown, not as a bare bar", () => {
  * A sighted reader has the card's own prose, the second percentage and the
  * hatch; a screen reader has this one sentence and nothing else. The component
  * used to compose it from a single guess — that the band is what unpriced
- * models would cost once charged — and that is true of the four window-shaped
- * meters and false of the three money-shaped ones, where the band is spend this
- * app reconciled or estimated for work Claude Code never reported. Fluent,
+ * models would cost once charged — and that is false of the three money-shaped
+ * meters, where the band is spend this app reconciled or estimated for work
+ * Claude Code never reported, and of a window-shaped one whenever anything
+ * else the guard prices more dearly widens it. Fluent,
  * specific and wrong is the worst available failure here, and nothing about it
  * throws, renders differently or fails a typecheck.
  *
@@ -135,18 +136,28 @@ const ANNOUNCEMENTS: Array<{
 }> = [
   // The two window meters on the dashboard take their sentence from
   // `windowCardNotes`, one per cause: the provider-backed window's band is
-  // never the unpriced-model rate, so a row per window would hide the very
-  // thing the rows exist to show. Read off `BAND_HINT` so a change of wording
-  // is made once; which window gets which is pinned in `windowCardNotes.test.ts`.
+  // never the guard's dearer pricing, and a typed ceiling's has more than one
+  // reason for it, so a row per window would hide the very thing the rows
+  // exist to show. Read off `BAND_HINT` so a change of wording is made once;
+  // which window gets which is pinned in `windowCardNotes.test.ts`.
   {
-    site: "src/app/page.tsx — Session consumed, typed ceiling",
+    site: "src/app/page.tsx — Session or Weekly consumed, typed ceiling, unpriced model alone",
     hint: BAND_HINT.unpriced,
     says: "40.0%, up to 80.0% once unpriced models are charged",
   },
   {
-    site: "src/app/page.tsx — Weekly consumed, typed ceiling",
-    hint: BAND_HINT.unpriced,
-    says: "40.0%, up to 80.0% once unpriced models are charged",
+    site:
+      "src/app/page.tsx — Session or Weekly consumed, typed ceiling, cache write" +
+      " with no declared lifetime alone",
+    hint: BAND_HINT.cacheWriteUnattributed,
+    says:
+      "40.0%, up to 80.0% once cache writes with no declared lifetime are" +
+      " charged the dearer rate",
+  },
+  {
+    site: "src/app/page.tsx — Session or Weekly consumed, typed ceiling, both or neither",
+    hint: BAND_HINT.guardPricing,
+    says: "40.0%, up to 80.0% at the budget guard’s dearer rates",
   },
   {
     site: "src/app/page.tsx — Session or Weekly consumed, provider reading",
@@ -158,15 +169,17 @@ const ANNOUNCEMENTS: Array<{
     hint: BAND_HINT.modelWall,
     says: `40.0%, up to 80.0% ${BAND_HINT.modelWall}`,
   },
+  // Neither carries the models or the token breakdown behind its band, so
+  // both say what is true of every reason the guard prices more dearly.
   {
     site: "src/components/UsagePeriods.tsx — {period} consumed",
-    hint: "once unpriced models are charged",
-    says: "40.0%, up to 80.0% once unpriced models are charged",
+    hint: BAND_HINT.guardPricing,
+    says: "40.0%, up to 80.0% at the budget guard’s dearer rates",
   },
   {
     site: "src/components/RunAgentCost.tsx — Outside the main thread",
-    hint: "once unpriced models are charged",
-    says: "40.0%, up to 80.0% once unpriced models are charged",
+    hint: BAND_HINT.guardPricing,
+    says: "40.0%, up to 80.0% at the budget guard’s dearer rates",
   },
   {
     site: "src/app/page.tsx — Spent by everything this app runs",

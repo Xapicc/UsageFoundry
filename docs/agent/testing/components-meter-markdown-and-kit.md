@@ -8,7 +8,7 @@ Four of the renderings are `Meter.test.tsx`, `LiveTelemetry.test.tsx`, `Markdown
 
 The fourth is `Meter`'s argument at a second breakpoint-shaped invariant, and it fails in two directions rather than one.
 
-`Meter`'s announcement cases are that same file's argument reached through the accessible name rather than the fill: the hatched band is a different quantity at each of the seven call sites that draw one, the component used to compose a single sentence claiming it was unpriced models, and that sentence is false at the three money-shaped meters — where the band is spend reconciled for a work cycle that stopped before reporting — so a screen reader was handed a fluent and specific reason that did not hold, with nothing on the page, in the markup or in the types disagreeing.
+`Meter`'s announcement cases are that same file's argument reached through the accessible name rather than the fill: the hatched band is a different quantity at each of the seven call sites that draw one, the component used to compose a single sentence claiming it was unpriced models, and that sentence is false at the three money-shaped meters — where the band is spend reconciled for a work cycle that stopped before reporting — and at a typed-ceiling window whose band is a cache write with no declared lifetime, so a screen reader was handed a fluent and specific reason that did not hold, with nothing on the page, in the markup or in the types disagreeing.
 
 What is pinned is therefore the sentence each caller announces, one row per call site named by file and label, and the mechanism-free default a caller that supplies nothing falls back to, because a default that named a mechanism is the defect again in slower motion.
 
