@@ -657,6 +657,79 @@ describe("a link planted at a run's slot while `addWorktree` makes its checkout"
     });
   }
 
+  /**
+   * A fresh run whose `worktree add` was refused through a link planted as the
+   * add exited, and its checkout then put back where the run recorded it, as
+   * the refusal asks: registered, locked "initializing", with no files, which
+   * the next start hands to `finishCutOffCheckout` to finish.
+   */
+  async function refusedMidAdd(folder: string): Promise<{ id: string; slot: string }> {
+    makeRepo(path.join(tmp, "workspace", folder));
+    saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: false });
+    let slot = "";
+    const watch = watchGit((args) =>
+      slot !== "" && args.includes("worktree") && args.includes("add") && args.includes(slot) ? slot : null,
+    );
+    try {
+      const id = orchestrator.createRun({
+        folder,
+        mountId: null,
+        prompt: "write a note",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        isolate: true,
+      }).id;
+      slot = orchestrator.getRun(id)!.worktree_path!;
+      const run = await settled(id);
+      const plant = assertRefusedThrough(run, watch.state, slot, run.worktree_branch!);
+      fs.unlinkSync(slot);
+      fs.renameSync(plant.aside, slot);
+      fs.rmSync(plant.target, { recursive: true });
+      return { id, slot };
+    } finally {
+      watch.restore();
+    }
+  }
+
+  for (const step of ["its rev-parse", "its reset"] as const) {
+    it(`runs no git through a link planted as the next start's finish of the checkout reaches ${step}`, async () => {
+      const { id, slot } = await refusedMidAdd(step === "its rev-parse" ? "restart-rev-parse" : "restart-reset");
+      const agentsBefore = spawned.filter((child) => child.who === "claude").length;
+      // `ensureWorktree`'s `rev-parse --abbrev-ref HEAD` in the slot is what
+      // decides the slot is on the run's branch and hands it on, so as that
+      // exits is the last moment before `finishCutOffCheckout`'s reset; as the
+      // reset exits is the one before its unlock.
+      const watch = watchGit((args, cwd) =>
+        cwd !== slot
+          ? null
+          : step === "its rev-parse"
+            ? args.includes("rev-parse") && args.includes("--abbrev-ref")
+              ? slot
+              : null
+            : args.includes("reset") && args.includes("--hard")
+              ? slot
+              : null,
+      );
+      try {
+        const reopened = orchestrator.reopenRun(id, { maxIterations: 1 });
+        assert.ok(reopened.ok, reopened.ok ? "" : reopened.reason);
+        const run = await settled(id);
+
+        const plant = assertRefusedThrough(run, watch.state, slot, run.worktree_branch!);
+        if (step === "its rev-parse") {
+          assert.deepEqual(fs.readdirSync(plant.target), [".git"], "files were checked out through the link");
+        }
+        assert.equal(
+          spawned.filter((child) => child.who === "claude").length,
+          agentsBefore,
+          "a work cycle was spawned",
+        );
+      } finally {
+        watch.restore();
+      }
+    });
+  }
+
   it("runs no git through a link planted as a continuing run's worktree add exits", async () => {
     const repo = makeRepo(path.join(tmp, "workspace", "continue-link"));
     saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: false });

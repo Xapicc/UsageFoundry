@@ -3765,7 +3765,8 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
   }
 
   // `addWorktree` asks this before `reset --hard` in the new tree and before
-  // `worktree unlock`, with nothing awaited between the ask and either: the
+  // `worktree unlock`, and `finishCutOffCheckout` before its own pair of them,
+  // with nothing awaited between the ask and either: the
   // `lstat` above came before `worktree add`, and through a link planted at
   // the slot as the add exited, the reset checked the branch out into the
   // link's target, over whatever that checkout had uncommitted
@@ -3808,6 +3809,7 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
         branch,
         registered.get(slotPath) ?? null,
         handover,
+        movedRefusal,
       );
       if (!finishedHere && handover) {
         // Whatever the predecessor left uncommitted is in this tree, on this
@@ -4023,6 +4025,7 @@ async function finishCutOffCheckout(
   branch: string,
   lockReason: string | null,
   handover: boolean,
+  movedRefusal: () => string | null,
 ): Promise<boolean> {
   const name = path.basename(slotPath);
   const untouched =
@@ -4041,6 +4044,15 @@ async function finishCutOffCheckout(
           `\`git -C ${slotPath} reset --hard\` and \`git worktree unlock ${slotPath}\`, and pick this run up again.`,
       );
     }
+    // The slot and the root asked again before each of the two writes, with
+    // nothing awaited between the ask and the call, as `addWorktree` asks them:
+    // `ensureWorktree`'s `lstat` came before the `rev-parse` that brought this
+    // here, and through a link planted at the slot as that exited, the reset
+    // ran in the link's target, over whatever that checkout had uncommitted,
+    // and the unlock named it (`slotLinkBeforeSpawn.test.ts`). A refusal leaves
+    // the lock, so the next pick-up asks all of this again.
+    const movedBeforeReset = movedRefusal();
+    if (movedBeforeReset !== null) throw new Error(movedBeforeReset);
     // Writes the whole tree, so it is on the add's clock.
     const reset = await checkoutGit(slotPath, ["reset", "--hard", "--quiet"]);
     if (!reset.ok) {
@@ -4048,6 +4060,8 @@ async function finishCutOffCheckout(
     }
     // After the reset and never before it, as git orders them: cut off in
     // between, the lock is still there and the next pick-up finishes it again.
+    const movedBeforeUnlock = movedRefusal();
+    if (movedBeforeUnlock !== null) throw new Error(movedBeforeUnlock);
     const unlock = await git(repoRoot, ["worktree", "unlock", slotPath]);
     if (!unlock.ok) {
       throw new Error(

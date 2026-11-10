@@ -24,7 +24,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 ## [What seeding a fresh checkout may write, and through what](security/worktree-seeding.md)
 
 - The slot and the repository root are proved again after the checkout and before the seed, with no `await` between those proofs and the copy.
-- Inside `addWorktree`, the same two are asked before `reset --hard` and before `worktree unlock`.
+- Inside `addWorktree`, and in `finishCutOffCheckout` on the next start, the same two are asked before `reset --hard` and before `worktree unlock`.
 - The seed never writes through a symbolic link in the checkout, at the file or at any directory above it.
 - A seed file is created exclusively and re-owned through the descriptor that created it.
 - What is still open.
