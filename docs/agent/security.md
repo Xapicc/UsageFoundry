@@ -53,6 +53,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - The verify command's switch of a slot a later run took over proves the slot again immediately before its `checkout`.
 - The seeded-file read proves its repository again before each of its git children.
 - The Land card's merge preview proves the repository root again with nothing awaited before each `merge-tree`.
+- Land and a conflict resolution past a squash prove again before `overBase`'s first `commit-tree` and before the `merge-tree`.
 - A conflict resolution proves its repository root and its checkout again immediately before it spawns the resolver, and again at the top of `after`.
 - A refusal rolls nothing back, and says so.
 - Commit proves the run's slot again immediately before `git add -A`, and again before `git commit`.

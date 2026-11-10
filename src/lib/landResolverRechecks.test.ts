@@ -124,9 +124,22 @@ function plant(p: Plant): void {
 
 const isPlanted = (p: Plant) => fs.lstatSync(p.link, { throwIfNoEntry: false })?.isSymbolicLink() === true;
 
-/** What the current case plants, and when. */
-let watch: (Plant & { atExitOf?: (args: string[], cwd: string) => boolean; inResolver?: boolean }) | null =
-  null;
+/**
+ * What the current case plants, and when: at the exit of the `exits`th git
+ * child `atExitOf` matched, the first unless said, so that a window after two
+ * children awaited together opens once both have exited. `planted` runs once
+ * the link is there, before the call the child belongs to returns.
+ */
+let watch:
+  | (Plant & {
+      atExitOf?: (args: string[], cwd: string) => boolean;
+      exits?: number;
+      planted?: () => void;
+      inResolver?: boolean;
+    })
+  | null = null;
+/** How many children `watch.atExitOf` matched have exited. */
+let matchedExits = 0;
 /** Every git child spawned in or naming the link or its target once the link was there. */
 let through: string[] = [];
 /** The cwd of every resolver spawned. */
@@ -192,7 +205,11 @@ childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
   if (command === config.GIT_BIN && w?.atExitOf && !isPlanted(w) && w.atExitOf(args, cwd)) {
     // Registered before `git()` attaches its own, so the link is there by the
     // time the call it belongs to returns.
-    child.once("exit", () => plant(w));
+    child.once("exit", () => {
+      if (++matchedExits !== (w.exits ?? 1)) return;
+      plant(w);
+      w.planted?.();
+    });
   }
   return child;
 };
@@ -220,6 +237,7 @@ after(() => {
 beforeEach(() => {
   settings.saveSettings({ landVerifyCommand: "", maxConcurrentRuns: 0 });
   watch = null;
+  matchedExits = 0;
   through = [];
   resolvers = [];
   opened = [];
@@ -955,6 +973,165 @@ describe("Land and a conflict resolution past a squash re-prove before each writ
       assert.match(
         outcome.ok ? "" : outcome.reason,
         /the checkout this resolution works in, is no longer a directory in the checkout store, so the merge was not rolled back and no git was run through it/,
+      );
+      assert.equal(await settled(s.runId), null, "a resolution was recorded as started");
+    });
+  }
+
+  /** `git count-objects -v` in `repo`, which an object written into its store changes. */
+  const objectsIn = (repo: string) => git(repo, "count-objects", "-v");
+
+  /** The ids of the loose objects in `repo`'s store. */
+  function looseObjects(repo: string): Set<string> {
+    const store = path.join(repo, ".git", "objects");
+    return new Set(
+      fs
+        .readdirSync(store)
+        .filter((fan) => /^[0-9a-f]{2}$/.test(fan))
+        .flatMap((fan) => fs.readdirSync(path.join(store, fan)).map((rest) => `${fan}${rest}`)),
+    );
+  }
+
+  /**
+   * Plant `p` as `planting` says, then take out of the copy's store each loose
+   * object of `kinds` the press wrote, and answer `count-objects` in the copy
+   * as it then stood. The card's preview, earlier in the same press, writes the
+   * very commits and tree the write under test would, within the same second,
+   * and git writes nothing for an object its store already holds: left in, a
+   * write through the link would leave the count where it was. No ref names
+   * them, and a case planted after the merge's commits keeps commits, which
+   * the merge-tree reads.
+   */
+  function plantCounting(
+    p: Plant,
+    planting: { atExitOf: (args: string[], cwd: string) => boolean; exits?: number },
+    kinds: readonly string[],
+  ): () => string {
+    const before = looseObjects(p.link);
+    let atPlant = "";
+    watch = {
+      ...p,
+      ...planting,
+      planted: () => {
+        for (const id of looseObjects(p.target)) {
+          if (before.has(id) || !kinds.includes(git(p.target, "cat-file", "-t", id))) continue;
+          fs.rmSync(path.join(p.target, ".git", "objects", id.slice(0, 2), id.slice(2)));
+        }
+        atPlant = objectsIn(p.target);
+      },
+    };
+    return () => atPlant;
+  }
+
+  /**
+   * The two commits `overBase` writes over its base for the merge, named by the
+   * commits it was handed. The card's preview names the refs instead, so its
+   * own `commit-tree`s, earlier in the same press, never match.
+   */
+  const mergeCommitsOf = (s: Scene, ours: string, theirs: string) => ({
+    atExitOf: (args: string[], cwd: string) =>
+      cwd === s.repo && args.includes("commit-tree") && [ours, theirs].some((c) => args.includes(`${c}^{tree}`)),
+    exits: 2,
+  });
+
+  const everyKind = ["commit", "tree", "blob"];
+
+  for (const { step, slug, kinds, planting } of [
+    {
+      step: "the read of the target before them exits",
+      slug: "target-read",
+      kinds: everyKind,
+      planting: (s: Scene) => {
+        let checked = false;
+        return {
+          atExitOf: (args: string[], cwd: string) => {
+            if (cwd !== s.repo) return false;
+            // `mergePastSquash`'s `isAncestor`, then its read of the target,
+            // which the card's own read of it came before.
+            checked ||= args.includes("merge-base") && args[args.length - 2] === "refs/heads/main";
+            return checked && args.includes("rev-parse") && args.includes("refs/heads/main");
+          },
+        };
+      },
+    },
+    {
+      step: "the commits the merge-tree reads exit",
+      slug: "commits",
+      kinds: ["tree", "blob"],
+      planting: (s: Scene) => mergeCommitsOf(s, git(s.repo, "rev-parse", "main"), git(s.repo, "rev-parse", s.branch)),
+    },
+  ]) {
+    it(`writes no merge objects past a squash through a link at the operator's checkout planted as ${step}`, async () => {
+      const s = await pastSquash(`land-past-squash-objects-${slug}`);
+      // So that the merge comes to a tree no commit holds: with nothing on the
+      // target past the squash it comes to the branch's own, already stored,
+      // and the merge-tree has nothing to write anywhere.
+      fs.writeFileSync(path.join(s.repo, "main.txt"), "the target's own\n");
+      git(s.repo, "add", "main.txt");
+      git(s.repo, "commit", "-qm", "main moved on past the squash");
+      const p = atRepo(s);
+      const mainBefore = git(s.repo, "rev-parse", "main");
+      const atPlant = plantCounting(p, planting(s), kinds);
+
+      const landed = await land.landRun(s.runId, "merge");
+
+      assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(landed)}`);
+      assert.deepEqual(
+        through.filter((spawned) => /\b(commit-tree|merge-tree)\b/.test(spawned)),
+        [],
+        `objects were written through the link after ${step}`,
+      );
+      assert.deepEqual(through, [], `git ran through the link after ${step}`);
+      assert.equal(objectsIn(p.target), atPlant(), "the link's target's object store was written");
+      assert.equal(git(p.target, "rev-parse", "main"), mainBefore, "main moved in the link's target");
+      assert.equal(landed.ok, false);
+      assert.match(
+        landed.ok ? "" : landed.reason,
+        /is no longer the folder this run recorded inside its workspace mount — something moved or replaced it while the land was under way — so nothing was merged\.$/,
+      );
+      assert.equal(landedAt(s.runId), null);
+    });
+  }
+
+  for (const { step, slug, kinds, planting } of [
+    {
+      step: "the read of the merge it opened exits",
+      slug: "heads-read",
+      kinds: everyKind,
+      planting: (s: Scene) => ({
+        atExitOf: (args: string[], cwd: string) =>
+          cwd === s.slot && args.includes("rev-parse") && args.includes("HEAD") && args.includes("MERGE_HEAD"),
+      }),
+    },
+    {
+      step: "the commits the merge-tree reads exit",
+      slug: "commits",
+      kinds: ["tree", "blob"],
+      planting: (s: Scene) => mergeCommitsOf(s, git(s.slot, "rev-parse", "HEAD"), git(s.repo, "rev-parse", "main")),
+    },
+  ]) {
+    it(`writes no merge objects past a squash through a link at the repository root planted as ${step}`, async () => {
+      const s = await pastSquash(`resolve-past-squash-objects-${slug}`, { conflicting: true });
+      const p = atRepo(s);
+      const tip = git(s.repo, "rev-parse", s.branch);
+      const atPlant = plantCounting(p, planting(s), kinds);
+
+      const outcome = await land.resolveConflicts(s.runId);
+
+      assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+      assert.deepEqual(resolvers, [], "a resolver was spawned after the link was planted");
+      assert.deepEqual(
+        through.filter((spawned) => /\b(commit-tree|merge-tree)\b/.test(spawned)),
+        [],
+        `objects were written through the link after ${step}`,
+      );
+      assert.deepEqual(through, [], `git ran through the link after ${step}`);
+      assert.equal(objectsIn(p.target), atPlant(), "the link's target's object store was written");
+      assert.equal(git(p.target, "rev-parse", s.branch), tip, "the branch moved in the link's target");
+      assert.equal(outcome.ok, false);
+      assert.match(
+        outcome.ok ? "" : outcome.reason,
+        /This run's repository at \S+ is no longer the folder it recorded inside its workspace mount, so the merge was not rolled back and no git was run through it/,
       );
       assert.equal(await settled(s.runId), null, "a resolution was recorded as started");
     });
