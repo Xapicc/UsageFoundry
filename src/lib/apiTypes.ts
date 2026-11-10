@@ -23,7 +23,12 @@ export interface TokenCountsDTO {
 export interface AggregateDTO {
   tokens: TokenCountsDTO;
   costUSD: number;
-  /** Guard-only cost: unpriced models charged a fallback rate. Never rendered. */
+  /**
+   * The same turns priced as `guardCostOf` (`src/lib/pricing.ts`) prices them
+   * for a limit, never below `costUSD`. The dollar figure is not shown as a
+   * number; its share of a ceiling is drawn as the hatched band past the
+   * displayed fill (`guardFraction`).
+   */
   costGuardUSD: number;
   entryCount: number;
 }
