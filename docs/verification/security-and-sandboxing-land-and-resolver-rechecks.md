@@ -133,6 +133,34 @@
     `undoFastForward`'s, and Deliver's before the upstream.
   - Caveat: in-process harness, not run as root.
 
+- **A run's own checkout had `reset --hard` and `worktree unlock` run
+  through a link planted at its slot as `worktree add` exited, and now
+  `ensureWorktree` hands `addWorktree` the same asks, 2026-11-10.** Board
+  task `a0010d8d`, git 2.39.5, Node 22.23.4. `slotLinkBeforeSpawn.test.ts`'
+  last describe block: the real `createRun` and run loop, with `spawn` and
+  `spawnSync` wrapped to plant a link to a copy of the slot, whose `.git`
+  names the same registration, as a git child exits, and to record every
+  git child with the link or the copy as cwd or argument after that.
+  - Without the fix, both `movedRefusal`s taken out of the compiled
+    `orchestrator.js`: planted as a fresh run's `worktree add` exited, the
+    probe's `rev-parse`, `config` and `ls-files` and then `reset --hard
+    --no-recurse-submodules` ran in the copy, and `worktree unlock <slot>`
+    ran from the repository naming the link. A continuing run's add went
+    the same way, and planted as `reset --hard` exited, the unlock did.
+  - With the fix: no git child reached the link or the copy, both the copy
+    and the moved-aside slot still existed, the copy held only `.git` when
+    planted at the add, and the run failed uncharged with "Refusing to
+    finish the checkout at <slot>: …". `worktree list --porcelain` showed
+    the slot on the run's branch, `locked initializing`.
+  - Each taken out alone failed only its own cases: the fresh call site's
+    `movedRefusal` (two), the continuing one's (one), `addWorktree`'s ask
+    after the add (the two add cases) and its ask after `reset --hard` (the
+    reset case). Throwing the refusal through `checkoutFailure` failed all
+    three, on `rev-parse --git-common-dir` run in the link.
+  - Caveat: in-process harness, one uid, not run as root. Under privilege
+    separation git children run as the agent uid, so the reset could only
+    have overwritten what that uid can write.
+
 ## Not yet verified by hand
 
 - **Through the built app and a real press, as root, with the verify command

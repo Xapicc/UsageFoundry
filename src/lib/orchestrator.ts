@@ -3764,6 +3764,27 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
     );
   }
 
+  // `addWorktree` asks this before `reset --hard` in the new tree and before
+  // `worktree unlock`, with nothing awaited between the ask and either: the
+  // `lstat` above came before `worktree add`, and through a link planted at
+  // the slot as the add exited, the reset checked the branch out into the
+  // link's target, over whatever that checkout had uncommitted
+  // (`slotLinkBeforeSpawn.test.ts`). What it refused with is thrown as it
+  // stands, since `checkoutFailure` would run `rev-parse` through the link.
+  // `diff.ts` is imported here for the run loop's reason, and before the add,
+  // so that both this and the proofs before the seed can be synchronous.
+  const { repoPathFor } = await import("./diff");
+  const refused: { sentence: string | null } = { sentence: null };
+  const movedRefusal = () => {
+    const moved = !isSlotDirectory(slotPath)
+      ? `the checkout at ${slotPath} is no longer a directory in its checkout store (a symbolic link stands there, or it was moved)`
+      : repoPathFor(repoRoot) !== repoRoot
+        ? `the repository at ${repoRoot} is no longer the folder this run recorded inside its workspace mount`
+        : null;
+    refused.sentence = moved === null ? null : unfinishedCheckoutRefusal(moved, slotPath, branch);
+    return refused.sentence;
+  };
+
   if (registered.has(slotPath)) {
     const head = await git(slotPath, ["rev-parse", "--abbrev-ref", "HEAD"]);
     // The checkout already holds this branch. Adopt it exactly as it stands:
@@ -3858,8 +3879,12 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
     // ref is what is being checked out. The half of the guard that is a real
     // fact is kept: a branch that has been deleted is refused by name.
     await requireBranch(repoRoot, run, branch);
-    const add = await addWorktree(repoRoot, slotPath, branch, { timeoutMs: CHECKOUT_GIT_TIMEOUT_MS });
-    if (!add.ok) throw checkoutFailure(repoRoot, slotPath, gitFailureReason(add, add.cwd, add.args));
+    const add = await addWorktree(repoRoot, slotPath, branch, { timeoutMs: CHECKOUT_GIT_TIMEOUT_MS, movedRefusal });
+    if (!add.ok) {
+      throw refused.sentence !== null
+        ? new Error(refused.sentence)
+        : checkoutFailure(repoRoot, slotPath, gitFailureReason(add, add.cwd, add.args));
+    }
   } else if (run.iterations > 0 || (run.pause_count ?? 0) > 0) {
     // A resuming run whose checkout has been removed from under it. Creating a
     // fresh one would silently orphan every commit it already made, so name the
@@ -3886,8 +3911,13 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
     const add = await addWorktree(repoRoot, slotPath, base, {
       newBranch: branch,
       timeoutMs: CHECKOUT_GIT_TIMEOUT_MS,
+      movedRefusal,
     });
-    if (!add.ok) throw checkoutFailure(repoRoot, slotPath, gitFailureReason(add, add.cwd, add.args));
+    if (!add.ok) {
+      throw refused.sentence !== null
+        ? new Error(refused.sentence)
+        : checkoutFailure(repoRoot, slotPath, gitFailureReason(add, add.cwd, add.args));
+    }
   }
 
   // The slot and the repository root asked again after the checkout and before
@@ -3896,9 +3926,7 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
   // seed runs as root: through a link planted at the slot meanwhile, it copied
   // the operator's ignored files into the link's target and handed each one to
   // the agent uid, and through one at the root it copied another repository's
-  // (`slotLinkAfterCycle.test.ts`). `diff.ts` is imported here for the run
-  // loop's reason, and first, so that its `await` is not inside that window.
-  const { repoPathFor } = await import("./diff");
+  // (`slotLinkAfterCycle.test.ts`).
   if (!isSlotDirectory(slotPath)) {
     throw new Error(
       `Refusing to seed the checkout at ${slotPath}: it is no longer a directory in its checkout store ` +
@@ -4050,6 +4078,26 @@ async function finishCutOffCheckout(
       "checkout git never finished writing. It is not adopted, because committing in it would " +
       `commit those changes as this run's work. Look at \`git -C ${slotPath} status\`; if nothing ` +
       `there is worth keeping, \`git -C ${slotPath} reset --hard\` finishes it, and pick this run up again.`,
+  );
+}
+
+/**
+ * Why `ensureWorktree` stopped a checkout `addWorktree` had registered, and
+ * what the next start of the run does with it.
+ *
+ * A refusal there leaves the tree registered and locked "initializing", the
+ * record `finishCutOffCheckout` reads as a `worktree add` cut off before it
+ * wrote the files; so the sentence states that function's rule rather than
+ * leaving the operator to wonder whether starting again would adopt it.
+ */
+function unfinishedCheckoutRefusal(moved: string, slotPath: string, branch: string): string {
+  return (
+    `Refusing to finish the checkout at ${slotPath}: ${moved}, so no more git was run there and nothing ` +
+    `was copied into it. Git still holds ${path.basename(slotPath)} as a checkout of ${branch}, locked ` +
+    `"initializing". The next start of this run reads that lock as a checkout git never finished: with the ` +
+    "checkout and the repository back where this run recorded them, it finishes the checkout if this run has " +
+    "never had a work cycle and carries on no other run's branch, and otherwise refuses it with the commands " +
+    "to finish it by hand."
   );
 }
 

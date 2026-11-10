@@ -490,3 +490,213 @@ describe("a link planted at a run's slot while TokenEconomizer's seed reads `te 
     }
   });
 });
+
+describe("a link planted at a run's slot while `addWorktree` makes its checkout", () => {
+  /**
+   * `ensureWorktree` proves the slot before `worktree add`, and `addWorktree`
+   * then runs `reset --hard` in the new tree and `worktree unlock` naming it.
+   * The link is planted from a wrapped `spawn` as the git before one of those
+   * exits, to a copy of the slot taken then: its `.git` file names the same
+   * registration, so git through the link works as it would in the slot, which
+   * is what had the reset write there. Every git child spawned in or naming the
+   * link or the copy afterwards is recorded, `spawnSync`'s too, because
+   * `checkoutFailure` reads a slot that way.
+   */
+  interface Plant {
+    link: string;
+    target: string;
+    aside: string;
+  }
+
+  function plantAt(link: string): { plant: Plant; before: string[] } {
+    const plant = {
+      link,
+      target: path.join(tmp, `${path.basename(link)}-copy`),
+      aside: path.join(tmp, `${path.basename(link)}-aside`),
+    };
+    fs.cpSync(link, plant.target, { recursive: true, verbatimSymlinks: true });
+    fs.renameSync(link, plant.aside);
+    fs.symlinkSync(plant.target, link);
+    return { plant, before: tree(plant.target) };
+  }
+
+  /**
+   * Wraps `spawn` and `spawnSync` until `restore`, planting at the path
+   * `plantFor` names for the first git child it names one for, as that child
+   * exits: registered before `git()` attaches its own listener, so the link is
+   * there by the time the call it belongs to returns.
+   */
+  function watchGit(plantFor: (args: string[], cwd: string) => string | null) {
+    const harnessSpawn = childProcess.spawn as (...args: unknown[]) => EventEmitter;
+    const realSpawnSync = childProcess.spawnSync as (...args: unknown[]) => unknown;
+    const state: { planted: { plant: Plant; before: string[] } | null; through: string[] } = {
+      planted: null,
+      through: [],
+    };
+    const record = (command: unknown, rest: unknown[]) => {
+      const args = (rest[0] ?? []) as string[];
+      const cwd = String((rest[1] as { cwd?: string } | undefined)?.cwd ?? "");
+      const planted = state.planted?.plant;
+      if (command !== config.GIT_BIN || !planted) return { args, cwd };
+      const reaches = [planted.link, planted.target].some(
+        (p) => cwd === p || cwd.startsWith(`${p}${path.sep}`) || args.includes(p),
+      );
+      if (reaches) state.through.push(`${cwd}: git ${args.filter((arg) => !arg.includes("=")).join(" ")}`);
+      return { args, cwd };
+    };
+    let armed = true;
+    childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
+      const { args, cwd } = record(command, rest);
+      const child = harnessSpawn(command, ...rest);
+      const at = armed && command === config.GIT_BIN ? plantFor(args, cwd) : null;
+      if (at !== null) {
+        armed = false;
+        child.once("exit", () => {
+          state.planted = plantAt(at);
+        });
+      }
+      return child;
+    };
+    childProcess.spawnSync = (command: unknown, ...rest: unknown[]) => {
+      record(command, rest);
+      return realSpawnSync(command, ...rest);
+    };
+    return {
+      state,
+      restore: () => {
+        childProcess.spawn = harnessSpawn;
+        childProcess.spawnSync = realSpawnSync;
+      },
+    };
+  }
+
+  async function settled(id: string): Promise<NonNullable<ReturnType<typeof orchestrator.getRun>>> {
+    await until("the run settled", () => {
+      const status = orchestrator.getRun(id)!.status;
+      return status !== "queued" && status !== "running";
+    });
+    return orchestrator.getRun(id)!;
+  }
+
+  /** `git worktree list --porcelain`'s stanza for `slot`, one line per field. */
+  function registration(repo: string, slot: string): string[] {
+    const stanza = sh(repo, "worktree", "list", "--porcelain")
+      .split("\n\n")
+      .find((block) => block.startsWith(`worktree ${slot}\n`));
+    return stanza?.split("\n") ?? [];
+  }
+
+  function assertRefusedThrough(
+    run: NonNullable<ReturnType<typeof orchestrator.getRun>>,
+    watched: ReturnType<typeof watchGit>["state"],
+    slot: string,
+    branch: string,
+  ): Plant {
+    assert.ok(watched.planted, "the link was never planted, so the window was not exercised");
+    const { plant, before } = watched.planted;
+    assert.ok(fs.lstatSync(slot).isSymbolicLink(), "the fixture's link is gone");
+    assert.deepEqual(watched.through, [], "git ran through the link after it was planted");
+    assert.ok(fs.existsSync(plant.target), "the checkout the link points at was removed");
+    assert.ok(fs.existsSync(plant.aside), "the checkout moved aside was removed");
+    assert.deepEqual(tree(plant.target), before, "something was written in the link's target");
+    assert.equal(run.status, "failed");
+    const refusal =
+      `Refusing to finish the checkout at ${slot}: the checkout at ${slot} is no longer a directory in its ` +
+      "checkout store";
+    assert.ok(run.stop_reason?.startsWith(refusal), `stop reason: ${run.stop_reason}`);
+    assert.ok(run.stop_reason?.includes('locked "initializing"'), `stop reason: ${run.stop_reason}`);
+    assert.equal(run.iterations, 0, "a cycle that was never spawned was charged");
+    // What the sentence says it left, and what `finishCutOffCheckout` reads.
+    const registered = registration(run.repo_root!, slot);
+    assert.ok(registered.includes(`branch refs/heads/${branch}`), registered.join("\n"));
+    assert.ok(registered.includes("locked initializing"), registered.join("\n"));
+    return plant;
+  }
+
+  for (const step of ["worktree add", "its checkout"] as const) {
+    it(`runs no git through a link planted as ${step} exits, and leaves the checkout locked`, async () => {
+      const folder = step === "worktree add" ? "add-link" : "reset-link";
+      makeRepo(path.join(tmp, "workspace", folder));
+      saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: false });
+      const agentsBefore = spawned.filter((child) => child.who === "claude").length;
+      let slot = "";
+      const watch = watchGit((args, cwd) =>
+        step === "worktree add"
+          ? slot !== "" && args.includes("worktree") && args.includes("add") && args.includes(slot)
+            ? slot
+            : null
+          : slot !== "" && cwd === slot && args.includes("reset") && args.includes("--hard")
+            ? slot
+            : null,
+      );
+      try {
+        const id = orchestrator.createRun({
+          folder,
+          mountId: null,
+          prompt: "write a note",
+          budget: { maxIterations: 1 },
+          origin: "form",
+          isolate: true,
+        }).id;
+        slot = orchestrator.getRun(id)!.worktree_path!;
+        assert.ok(slot.startsWith(path.join(tmp, "workspace", ".uf-worktrees")), slot);
+        const run = await settled(id);
+
+        const plant = assertRefusedThrough(run, watch.state, slot, run.worktree_branch!);
+        if (step === "worktree add") {
+          assert.deepEqual(fs.readdirSync(plant.target), [".git"], "files were checked out through the link");
+        }
+        assert.equal(
+          spawned.filter((child) => child.who === "claude").length,
+          agentsBefore,
+          "a work cycle was spawned",
+        );
+      } finally {
+        watch.restore();
+      }
+    });
+  }
+
+  it("runs no git through a link planted as a continuing run's worktree add exits", async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "continue-link"));
+    saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: false });
+    const predecessor = orchestrator.createRun({
+      folder: "continue-link",
+      mountId: null,
+      prompt: "write a note",
+      budget: { maxIterations: 1 },
+      origin: "form",
+      isolate: true,
+    }).id;
+    const done = await settled(predecessor);
+    assert.equal(done.status, "completed", done.stop_reason ?? "");
+    // Its checkout removed, so the continuation adds one on the branch rather
+    // than taking this one over.
+    sh(repo, "worktree", "remove", "--force", done.worktree_path!);
+
+    let slot = "";
+    const watch = watchGit((args) =>
+      slot !== "" && args.includes("worktree") && args.includes("add") && args.includes(slot) ? slot : null,
+    );
+    try {
+      const id = orchestrator.createRun({
+        folder: "continue-link",
+        mountId: null,
+        prompt: "carry on",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        dependsOn: [{ runId: predecessor, edge: "on-success", continueBranch: true }],
+      }).id;
+      const created = orchestrator.getRun(id)!;
+      slot = created.worktree_path!;
+      assert.equal(created.continues_run, predecessor);
+      assert.equal(created.worktree_branch, done.worktree_branch);
+      const run = await settled(id);
+
+      const plant = assertRefusedThrough(run, watch.state, slot, done.worktree_branch!);
+      assert.deepEqual(fs.readdirSync(plant.target), [".git"], "files were checked out through the link");
+    } finally {
+      watch.restore();
+    }
+  });
+});
