@@ -982,8 +982,8 @@ export const RUN_PROVIDER_LABEL: Record<RunProviderDTO, string> = {
  * render as zero, and the two halves of obeying it are a server module and a
  * client one, which is exactly what this file is for.
  *
- * `null` is a row that predates the column, not a claim, and those rows are all
- * Claude runs by construction: nothing else could have produced them.
+ * `null` is a row no door named a provider for, not a claim, and those rows are
+ * all Claude runs, because `selectCycleAdapter` spawns them as one.
  *
  * A local run is Claude Code and does report `total_cost_usd` — but for a model
  * it has no price for, so the figure is the CLI's guess rather than anything
@@ -1138,9 +1138,10 @@ export interface RunDTO {
   prompt: string;
   model: string | null;
   /**
-   * `null` is "not recorded", never "Claude". The column landed after this row
-   * did, and a row that predates it cannot be asked what it ran as; rendering
-   * the two the same puts a claim on history that nobody made.
+   * `null` is "not recorded", never "Claude": no door named a provider for this
+   * row, whether it is older than the column or its door names none still
+   * (`RunRow.provider` lists them). Rendering the two the same puts a claim on
+   * the row that nobody made.
    */
   provider: RunProviderDTO | null;
   /**

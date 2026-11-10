@@ -2854,8 +2854,8 @@ export interface MemberSpendRow {
   status: string;
   /**
    * Which CLI this member ran as, because `spent` alone cannot say whether its
-   * zero is a reading. Null is a row that predates the column, and those are
-   * all Claude runs by construction.
+   * zero is a reading. Null is a row no door named a provider for, and those
+   * are all Claude runs, because `selectCycleAdapter` spawns them as one.
    */
   provider: RunProviderDTO | null;
   spent: number;
@@ -2947,8 +2947,9 @@ export function blockSpendReading(block: {
  * surface in this app — the runs list, the run page, the MCP tools — already
  * answers `null` for it. This page was the last one formatting it as `$0.00`.
  *
- * A null `provider` is a row that predates the column and is a Claude run by
- * construction, which is `providerReportsSpend`'s own reading of it.
+ * A null `provider` is a row no door named a provider for — a member whose node
+ * named none is one — and is a Claude run because `selectCycleAdapter` spawns
+ * it as one, which is `providerReportsSpend`'s own reading of it.
  */
 export function memberSpendReading(run: {
   provider: RunProviderDTO | null;
