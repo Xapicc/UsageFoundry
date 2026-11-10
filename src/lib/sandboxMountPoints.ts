@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CLAUDE_CONFIG_DIR } from "./config";
-import { chownForChild, privilegeSeparated } from "./privsep";
+import { childCredentials, privilegeSeparated } from "./privsep";
 
 /**
  * The empty files the CLI's sandbox needs to find, so that constructing one
@@ -292,19 +292,43 @@ export interface MountPointResult {
 }
 
 /**
+ * Who the fill hands what it makes to: `childCredentials()`, which is empty
+ * when every child is this process's own uid and there is nobody to hand
+ * anything to.
+ */
+type PlaceholderOwner = ReturnType<typeof childCredentials>;
+
+/**
+ * A directory the fill creates in. `at` is what each create resolves and
+ * `shown` is what the log names, and the two differ wherever `at` reaches the
+ * directory through a descriptor (`throughDescriptor`).
+ */
+interface FillDirectory {
+  at: string;
+  shown: string;
+}
+
+const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_DIRECTORY, O_NOFOLLOW } = fs.constants;
+
+/** A file at a name nothing stands at, a link included, or `EEXIST`. */
+const CREATE_NEW = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+
+/** The directory at a name itself, never one that a link there names. */
+const OPEN_DIRECTORY = O_RDONLY | O_DIRECTORY | O_NOFOLLOW;
+
+/**
  * What `<dir>/.claude` is, asked of that name and never of what it points at.
  *
- * `lstat`, because the answer decides where this server — root under compose —
- * creates files and hands them to the agent's uid, and a checkout is the
- * agent's to write: a `.claude` linked to any directory in one cycle is still
- * there for the next spawn. `stat` answered "directory" for that link, and the
- * twelve creates below and their `chownForChild` then landed in its target.
- * `wx` cannot stand in for this, since it refuses a link only at the name it
- * creates and never at a directory above it.
+ * The walk in `ensureSandboxMountPoints` uses it to pick the ancestors to visit,
+ * and a link counts as there, so that the line saying nothing was made in that
+ * tree reaches the log. It decides nothing about where anything is created: an
+ * answer about a path is stale by the next call that resolves it, so
+ * `openClaudeDir` asks again through the descriptor the fill then creates in.
+ * `ensureTreeMountPoints` used to act on this answer, and under the `stat` it
+ * replaced a `.claude` linked to any directory answered "directory" and had the
+ * twelve creates and their chowns land in the link's target.
  *
- * `none` for everything else, which is what the `stat` this replaced answered
- * false for: a missing name, made below for the working directory, or a file,
- * which that `mkdir` then reports.
+ * `none` for everything else: a missing name, or a file.
  */
 function claudeDirAt(dir: string): "directory" | "link" | "none" {
   let stats: fs.Stats;
@@ -318,12 +342,35 @@ function claudeDirAt(dir: string): "directory" | "link" | "none" {
 }
 
 /**
- * Create what is missing in one tree, and say what happened.
+ * Give what `fd` holds open to the child's uid.
  *
- * `wx` rather than a check and a write: two cycles can be spawned against
+ * Through the descriptor and never by a path, because every name this module
+ * creates is in a directory an agent-uid process can write, and a path's
+ * `chown` follows whatever link stands at the name by the time it runs. The
+ * server is root under compose, so that is root handing the agent the link's
+ * target. `copySeedFile` in `orchestrator.ts` re-owns its copies the same way
+ * for the same reason; `chownForChild` takes a path and is not used here.
+ */
+function handOver(fd: number, owner: PlaceholderOwner): void {
+  if (owner.uid !== undefined && owner.gid !== undefined) fs.fchownSync(fd, owner.uid, owner.gid);
+}
+
+/**
+ * Create one placeholder, hand it to the child, and say what happened.
+ *
+ * `O_EXCL` rather than a check and a write: two cycles can be spawned against
  * neighbouring trees at once, and an existence test followed by a truncating
  * write is how a placeholder becomes a way to empty a file somebody else just
- * put there. `EEXIST` is the ordinary answer here and is not a problem.
+ * put there. `EEXIST` is the ordinary answer here and is not a problem. It is
+ * also the answer for a link at the name, dangling or not, which is how a link
+ * an agent leaves there is treated as already there rather than followed.
+ *
+ * Re-owned through the descriptor that created it, for `handOver`'s reason, and
+ * the window is real: between this create and a path's `chown` an agent-uid
+ * process can unlink the new file and leave a link in its place. In
+ * `$CLAUDE_CONFIG_DIR`, which the agent uid owns and every live run shares, any
+ * run's agent can delete a placeholder so that the next spawn of any run makes
+ * it again, and try the swap on every one.
  *
  * Owned by the child's uid for `chownForChild`'s reason at every other write
  * this server makes into a bind mount: the server is root under compose and the
@@ -333,43 +380,61 @@ function claudeDirAt(dir: string): "directory" | "link" | "none" {
  * reported and the placeholder kept, rather than thrown the way `seedWorktree`
  * throws for a checkout the agent must be able to write.
  */
-function fillOnePlaceholder(target: string, result: MountPointResult): boolean {
+function fillOnePlaceholder(
+  into: FillDirectory,
+  name: string,
+  owner: PlaceholderOwner,
+  result: MountPointResult,
+): boolean {
+  const shown = path.join(into.shown, name);
+  let fd: number;
   try {
-    fs.writeFileSync(target, "", { flag: "wx" });
-    result.created.push(target);
+    fd = fs.openSync(path.join(into.at, name), CREATE_NEW, 0o666);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
-    if (code !== "EEXIST") result.problems.push(`${target}: ${(err as Error).message}`);
+    if (code !== "EEXIST") result.problems.push(`${shown}: ${(err as Error).message}`);
     return false;
   }
+  result.created.push(shown);
   try {
-    chownForChild(target);
+    handOver(fd, owner);
   } catch (err) {
-    result.problems.push(`${target}: created, but ${(err as Error).message}`);
+    result.problems.push(`${shown}: created, but ${(err as Error).message}`);
+  } finally {
+    fs.closeSync(fd);
   }
   return true;
 }
 
-function fillOneTree(dir: string, result: MountPointResult): void {
-  const claude = path.join(dir, ".claude");
+function fillOneTree(claude: FillDirectory, owner: PlaceholderOwner, result: MountPointResult): void {
   let madeSomething = false;
   for (const name of SANDBOX_MOUNT_POINT_NAMES) {
-    if (fillOnePlaceholder(path.join(claude, name), result)) madeSomething = true;
+    if (fillOnePlaceholder(claude, name, owner, result)) madeSomething = true;
   }
 
   // This tree's own count, not the run's: a second tree that needed nothing
   // must not get a `.gitignore` because the first one did.
   if (!madeSomething) return;
+  const shown = path.join(claude.shown, ".gitignore");
+  let fd: number;
   try {
-    fs.writeFileSync(path.join(claude, ".gitignore"), GITIGNORE_BODY, { flag: "wx" });
-    chownForChild(path.join(claude, ".gitignore"));
+    fd = fs.openSync(path.join(claude.at, ".gitignore"), CREATE_NEW, 0o666);
   } catch (err) {
     // EEXIST is the second run in the same tree and means the file this would
     // have written is already there. Anything else leaves the placeholders in
     // place and visible to git, which is worth a line on the log.
     if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") {
-      result.problems.push(`${claude}/.gitignore: ${(err as Error).message}`);
+      result.problems.push(`${shown}: ${(err as Error).message}`);
     }
+    return;
+  }
+  try {
+    handOver(fd, owner);
+    fs.writeFileSync(fd, GITIGNORE_BODY);
+  } catch (err) {
+    result.problems.push(`${shown}: ${(err as Error).message}`);
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -401,12 +466,27 @@ function fillOneTree(dir: string, result: MountPointResult): void {
  */
 export function ensureSandboxMountPoints(cwds: readonly string[]): MountPointResult {
   const result: MountPointResult = { created: [], problems: [] };
+  let owner: PlaceholderOwner;
+  try {
+    owner = childCredentials();
+  } catch (err) {
+    // A misconfigured separation, which the spawn this precedes refuses on the
+    // same error. Nothing made is better than placeholders left root-owned in
+    // the agent's trees.
+    result.problems.push(`${CLAUDE_CONFIG_DIR} and every tree: ${(err as Error).message}`);
+    return result;
+  }
   const seen = new Set<string>();
 
   // First, because it is the one that is still failing and it is independent of
   // every tree below: a child handed no `--add-dir` at all still builds it.
+  // Reached by its path rather than through a descriptor, unlike a tree's
+  // `.claude`, because under compose it is a bind mount's target and nothing in
+  // the container can rename it or put a link in its place. The names inside it
+  // can be swapped, and `fillOnePlaceholder` is what holds against that.
+  const configDir: FillDirectory = { at: CLAUDE_CONFIG_DIR, shown: CLAUDE_CONFIG_DIR };
   for (const name of SANDBOX_CONFIG_DIR_NAMES) {
-    fillOnePlaceholder(path.join(CLAUDE_CONFIG_DIR, name), result);
+    fillOnePlaceholder(configDir, name, owner, result);
   }
 
   for (const cwd of cwds) {
@@ -417,7 +497,7 @@ export function ensureSandboxMountPoints(cwds: readonly string[]): MountPointRes
     for (const dir of sandboxMountPointDirs(cwd, (d) => claudeDirAt(d) !== "none")) {
       if (seen.has(dir)) continue;
       seen.add(dir);
-      ensureTreeMountPoints(dir, result);
+      ensureTreeMountPoints(dir, owner, result);
     }
   }
 
@@ -425,39 +505,118 @@ export function ensureSandboxMountPoints(cwds: readonly string[]): MountPointRes
 }
 
 /**
+ * The path that reaches the directory `fd` holds open, whatever `shown` names
+ * by now.
+ *
+ * Node has no `openat`, and on Linux `/proc/self/fd/<fd>` is the way to one:
+ * the kernel resolves that entry to the open directory itself rather than to
+ * its name, so a create beneath it lands there even after the name has been
+ * renamed away and a link left in its place (measured, Node 22.23.4). Off Linux
+ * there is no such entry and the name is resolved again, which leaves that
+ * window open. Privilege separation is arranged by the compose file, whose
+ * image is Linux, so off it there is no second uid for the window to help.
+ */
+function throughDescriptor(fd: number, shown: string): string {
+  return process.platform === "linux" ? `/proc/self/fd/${fd}` : shown;
+}
+
+type OpenedClaudeDir = { ok: true; fd: number } | { ok: false; problem: string };
+
+/**
+ * `<dir>/.claude` as a descriptor the fill can create through: made when
+ * nothing is at the name, handed to the child when this call made it, and
+ * refused when the name is not a directory itself.
+ *
+ * The open is what refuses a link: `O_DIRECTORY|O_NOFOLLOW` fails whatever the
+ * link names. On Linux it answers `ENOTDIR` for a link exactly as for a regular
+ * file (measured), so `claudeDirAt` tells the two apart, and only for the log.
+ *
+ * `mkdir` without `recursive`, so that `made` means this call made a directory.
+ * A plain `mkdir` answers `EEXIST` for anything at the name, a link included,
+ * and leaves the decision to the open. A recursive one returns without error
+ * over a link to a directory (measured, Node 22.23.4), and with an `lstat`
+ * before it and a path's chown after it, that was how a link planted between
+ * the two got its target re-owned and filled.
+ *
+ * Only the working directory ever gets a `.claude` made: `sandboxMountPointDirs`
+ * returns an ancestor only when it has one, and an existing directory is the
+ * operator's or the CLI's, not this app's to re-own. The one window left is
+ * between the `mkdir` and the open, and what can be put in place there is a
+ * real directory rather than a link. Moving a directory to a new parent needs
+ * write access to that directory, so it is either one the agent can already
+ * write or one already at the root of the tree being filled.
+ */
+function openClaudeDir(dir: string, owner: PlaceholderOwner): OpenedClaudeDir {
+  const claude = path.join(dir, ".claude");
+  let made = false;
+  try {
+    fs.mkdirSync(claude);
+    made = true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") {
+      return { ok: false, problem: `${claude}: ${(err as Error).message}` };
+    }
+  }
+  let fd: number;
+  try {
+    fd = fs.openSync(claude, OPEN_DIRECTORY);
+  } catch (err) {
+    return {
+      ok: false,
+      problem:
+        claudeDirAt(dir) === "link"
+          ? `${claude}: is a symbolic link, so no mount points were made in it`
+          : `${claude}: ${(err as Error).message}`,
+    };
+  }
+  if (!made) return { ok: true, fd };
+  try {
+    handOver(fd, owner);
+  } catch (err) {
+    fs.closeSync(fd);
+    return { ok: false, problem: `${claude}: ${(err as Error).message}` };
+  }
+  return { ok: true, fd };
+}
+
+/**
  * One tree's share of `ensureSandboxMountPoints`, and where its containment
  * lives: whatever list of trees reaches here, a `.claude` that is a link is
- * reported and never followed.
+ * reported and never followed, and one swapped for a link while the fill runs
+ * is not followed either.
  *
  * Run anyway rather than refused, on `ensureSandboxMountPoints`' terms: the
  * cycle spawns, its log says why this tree got nothing, and whatever bwrap
  * then creates there it creates with the agent's own authority, which is all a
  * link the agent planted should ever be worth.
  *
+ * Every create goes through the descriptor `openClaudeDir` returns, never
+ * through `<dir>/.claude` again. Each call that takes a path resolves it
+ * afresh, and an agent-uid process alive during the fill can rename the
+ * directory and leave a link at its name between any two of them.
+ *
  * Exported so a test can reach one tree. The whole pass walks every ancestor to
  * `/` and fills the real config directory, so no scratch tree can be driven
- * through it without writing outside the scratch.
+ * through it without writing outside the scratch. `owner` is a parameter for the
+ * test as well: a suite running as one uid has nobody else to hand a file to,
+ * so it passes its own and watches where each chown lands.
  */
-export function ensureTreeMountPoints(dir: string, result: MountPointResult): void {
-  const claude = claudeDirAt(dir);
-  if (claude === "link") {
-    result.problems.push(`${dir}/.claude: is a symbolic link, so no mount points were made in it`);
+export function ensureTreeMountPoints(
+  dir: string,
+  owner: PlaceholderOwner,
+  result: MountPointResult,
+): void {
+  const opened = openClaudeDir(dir, owner);
+  if (!opened.ok) {
+    result.problems.push(opened.problem);
     return;
   }
-  // Only ever for the working directory itself, and only when it is not
-  // already there: `sandboxMountPointDirs` returns an ancestor only when it
-  // has one, and an existing directory is the operator's or the CLI's — not
-  // this app's to re-own.
-  if (claude === "none") {
-    try {
-      fs.mkdirSync(path.join(dir, ".claude"), { recursive: true });
-      chownForChild(path.join(dir, ".claude"));
-    } catch (err) {
-      result.problems.push(`${dir}/.claude: ${(err as Error).message}`);
-      return;
-    }
+  const shown = path.join(dir, ".claude");
+  try {
+    fillOneTree({ at: throughDescriptor(opened.fd, shown), shown }, owner, result);
+  } finally {
+    fs.closeSync(opened.fd);
   }
-  fillOneTree(dir, result);
 }
 
 /**

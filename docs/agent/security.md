@@ -75,9 +75,9 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 
 ## [Sandbox mount points and links](security/sandbox-mount-point-links.md)
 
-- Root asks what `<tree>/.claude` is with `lstat`, and a link there is reported and never followed.
-- A link at one of the placeholders' own names is refused by `wx`, and that flag is the only thing refusing it.
-- What it does not cover: a swap in the middle of a fill.
+- A `.claude` that is a link is reported and never followed, and what decides it is the open of `.claude`, not a check before it.
+- Every create and every chown in the fill goes through a descriptor, and no step resolves a path again after the open (board task `0ed3d009`).
+- A link at one of the placeholders' own names reads as "already there" because of `O_EXCL`.
 
 ## [TokenEconomizer: what its hooks can reach and what nobody meters](security/token-economizer.md)
 
