@@ -29,6 +29,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - The seed never reads through a symbolic link in the repository, at any directory above the file.
 - A seed file is created exclusively and re-owned through the descriptor that created it.
 - A directory the seed makes is handed to the agent uid through a descriptor, and one already there is left alone.
+- A seed file the seed leaves out is named, and the checkout's own line never calls it unmatched.
 - What is still open.
 
 ## [What the run loop asks again immediately before a cycle's spawn](security/pre-spawn-rechecks.md)

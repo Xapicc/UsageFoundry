@@ -3945,17 +3945,18 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
     settings.isolationCopyGlobsByRepo,
     WORKSPACE_MOUNTS,
   );
-  const { copied, throughLink, throughRepositoryLink } = seedWorktree(repoRoot, slotPath, seeding.globs);
+  const { copied, throughLink, throughRepositoryLink, failed } = seedWorktree(repoRoot, slotPath, seeding.globs);
+  const leftOut = [...throughLink, ...throughRepositoryLink, ...failed.map(({ file }) => file)];
   // Only asked when nothing was copied: it is a git spawn, and the question it
   // answers — "did this repository have something to seed?" — has no reader
   // once something was seeded.
-  const unseeded = copied.length === 0 ? await unseededIgnoredFiles(repoRoot) : [];
+  const unseeded = copied.length === 0 ? withoutLeftOut(await unseededIgnoredFiles(repoRoot), leftOut) : [];
   log(
     run.id,
     (continuing
       ? `Working in an isolated checkout, carrying on run ${shortId(run.continues_run!)}'s branch ${branch}`
       : `Working in an isolated checkout on branch ${branch}`) +
-      seedReport(copied, unseeded, seeding.globs),
+      seedReport(copied, unseeded, seeding.globs, leftOut.length),
     {
       worktree: slotPath,
       branch,
@@ -3977,6 +3978,14 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
       `Not seeded, because a symbolic link stands at or above it in the repository: ${throughRepositoryLink.join(", ")}. ` +
         "A seed file is never read through one.",
       { worktree: slotPath, repo: repoRoot, notSeeded: throughRepositoryLink },
+    );
+  }
+  if (failed.length > 0) {
+    log(
+      run.id,
+      `Not seeded, because copying it failed: ${failed.map(({ file, reason }) => `${file} (${reason})`).join(", ")}. ` +
+        "The run carries on without it.",
+      { worktree: slotPath, notSeeded: failed.map(({ file }) => file) },
     );
   }
 
@@ -4317,15 +4326,23 @@ export function copyGlobsFor(
  * after the walk listed it had root read `<link target>/.env` and hand the copy
  * to the agent. `repoRoot` is its own realpath, which `repoPathFor` proved just
  * before, so it is what each directory's realpath is compared against.
+ *
+ * A file whose copy fails — a chown that took the copy back out, a source that
+ * is no longer a regular file, a directory that is not one — does not fail the
+ * run, and is returned as `failed` with what the failure said, for the same
+ * reason the links are: its absence from the `(copied …)` clause was the only
+ * trace, and the run then spends a billed cycle on a checkout the operator
+ * believes is configured.
  */
 function seedWorktree(
   repoRoot: string,
   slotPath: string,
   globs: string[],
-): { copied: string[]; throughLink: string[]; throughRepositoryLink: string[] } {
+): { copied: string[]; throughLink: string[]; throughRepositoryLink: string[]; failed: SeedFailure[] } {
   const copied: string[] = [];
   const throughLink: string[] = [];
   const throughRepositoryLink: string[] = [];
+  const failed: SeedFailure[] = [];
   const realSlot = fs.realpathSync(slotPath);
 
   const planned = planSeedCopies(globs, (relDir) => {
@@ -4363,11 +4380,31 @@ function seedWorktree(
       if (leaf !== undefined) continue;
       copySeedFile(path.join(repoRoot, rel), target);
       copied.push(rel);
-    } catch {
-      /* a file we cannot read is not worth failing the run over */
+    } catch (err) {
+      // Not worth failing the run over, and not worth dropping unnamed either.
+      failed.push({ file: rel, reason: seedFailureReason(err) });
     }
   }
-  return { copied, throughLink, throughRepositoryLink };
+  return { copied, throughLink, throughRepositoryLink, failed };
+}
+
+/** A seed file the copy gave up on, and what the failure said. */
+interface SeedFailure {
+  file: string;
+  reason: string;
+}
+
+/**
+ * What a failed seed copy says, led by its errno code when the message does not
+ * already: Node's own messages start with it ("EPERM: operation not permitted,
+ * fchown"), and the ones this module throws — "is not a directory", "is not a
+ * regular file" — carry none.
+ */
+function seedFailureReason(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  // Node attaches `code` to its system errors, and `Error` does not declare it.
+  const code = (err as NodeJS.ErrnoException).code;
+  return code !== undefined && !err.message.startsWith(code) ? `${code}: ${err.message}` : err.message;
 }
 
 /**
@@ -4502,28 +4539,55 @@ async function unseededIgnoredFiles(repoRoot: string): Promise<string[]> {
 }
 
 /**
+ * `ignored` without the files the seed matched and then left out — refused for a
+ * link or failed to copy — each of which the log names in a line of its own.
+ *
+ * A directory the seed refused is an entry ending in `/` (`"./"` for the
+ * repository root itself), and takes every file under it, because the walk
+ * never listed them.
+ */
+export function withoutLeftOut(ignored: string[], leftOut: string[]): string[] {
+  return ignored.filter(
+    (file) =>
+      !leftOut.some(
+        (entry) => entry === file || (entry.endsWith("/") && file.startsWith(entry === "./" ? "" : entry)),
+      ),
+  );
+}
+
+/**
  * The clause the checkout's log line ends with.
  *
- * Three outcomes, and the distinction between the last two is the whole point —
+ * Four outcomes, and the distinction between the last three is the whole point —
  * it is the same one `regionsRead: false` makes in `land.ts` and `notShown`
  * makes on the branch inventory. "Nothing to seed" is a fact about the
  * repository; "nothing matched" is a fact about the list, and only one of them
- * is something the operator can fix.
+ * is something the operator can fix. A third thing is true of a file the list
+ * did match and the seed then left out, for a link or a failed copy: neither of
+ * those, and the lines after this one name it. `leftOut` is how many such
+ * entries there are, and `unseeded` must not contain them, or the clause tells
+ * the operator their list is wrong when it matched.
  */
 export function seedReport(
   copied: string[],
   unseeded: string[],
   globs: string[],
+  leftOut: number,
 ): string {
   if (copied.length > 0) return ` (copied ${copied.join(", ")})`;
-  if (unseeded.length === 0) return " (nothing to seed)";
+  if (unseeded.length === 0 && leftOut === 0) return " (nothing to seed)";
 
-  const named = unseeded.slice(0, SEED_REPORT_NAMED).join(", ");
-  const rest = unseeded.length - SEED_REPORT_NAMED;
-  return (
-    ` (nothing seeded: ${unseeded.length} gitignored file${unseeded.length === 1 ? "" : "s"} here — ` +
-    `${named}${rest > 0 ? ` and ${rest} more` : ""} — matched none of ${globs.join(", ")})`
-  );
+  const parts: string[] = [];
+  if (leftOut > 0) parts.push(`${leftOut} left out, named below`);
+  if (unseeded.length > 0) {
+    const named = unseeded.slice(0, SEED_REPORT_NAMED).join(", ");
+    const rest = unseeded.length - SEED_REPORT_NAMED;
+    parts.push(
+      `${unseeded.length} gitignored file${unseeded.length === 1 ? "" : "s"} here — ` +
+        `${named}${rest > 0 ? ` and ${rest} more` : ""} — matched none of ${globs.join(", ")}`,
+    );
+  }
+  return ` (nothing seeded: ${parts.join("; ")})`;
 }
 
 /**

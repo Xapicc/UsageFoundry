@@ -87,6 +87,33 @@ The rules these entries back are in [docs/agent/security/worktree-seeding.md](..
   as root, so every chown here gave a directory to the uid that already
   owned it; the ownership under compose is the open item below.
 
+- **A seed file the seed left out was not named when its copy failed, and
+  the checkout's own line said "nothing to seed", or that the globs matched
+  none of it, above a line naming it; with the change each is named and the
+  clause says "nothing seeded: N left out", 2026-11-10.** Board tasks
+  `15e346f2` and `95400844`, `orchestrator.ts` as it stood on branch
+  `uf/usagefoundry-721638d11c0b-2-333d5ddc` just before the change, git 2.39.5. Driven through the real `createRun` and run loop on
+  `slotLinkAfterCycle.test.ts`' harness: the tracked-link case of "a
+  checkout's seed files" and, in "a checkout's seed directories", a case
+  with every `fchownSync` throwing `EPERM` and one with only a directory's
+  throwing. Against the source before the change the tracked-link run's line
+  was `Working in an isolated checkout on branch uf/seed-tracked-… (nothing
+  to seed)` above the line naming `.env, config/.env`, and the all-failed
+  run's was `(nothing seeded: 1 gitignored file here — config/local.json —
+  matched none of secrets/dev/app.json, config/local.json)` with no line
+  naming either file: 3 of the 6 cases in the two blocks failed, the other 3
+  passed. With the change the failed files are named with their errno in one
+  line ("Not seeded, because copying it failed: …"), and the checkout's line
+  says `(nothing seeded: 2 left out, named below)` in both runs. Drive with
+  `npx tsc -p tsconfig.test.json --outDir .test-build/<tag> && node --test
+  --test-name-pattern="seed files|seed directories"
+  .test-build/<tag>/lib/slotLinkAfterCycle.test.js`. Caveat: the failing
+  chown is a wrapped `fchownSync`, not a root-squashed bind mount, so what a
+  real chown failure under compose says is the code's `err.message` and not
+  something seen; the link-refused file that `ls-files` lists as ignored,
+  which would have read "matched none of", is covered by the pure
+  `withoutLeftOut` cases and not driven.
+
 ## Not yet verified by hand
 
 - **That a seed file lands owned by the agent uid, re-owned through its

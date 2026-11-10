@@ -897,6 +897,13 @@ describe("a checkout's seed files", () => {
       ),
       `no line naming the files the links kept out, in:\n${lines.join("\n")}`,
     );
+    // Both files matched and both were refused, so the checkout's own line may
+    // not say the repository needed no seeding (measured: it did, above the
+    // line that names them).
+    const checkout = lines.find((line) => line.startsWith("Working in an isolated checkout on branch "));
+    assert.ok(checkout !== undefined, `no checkout line, in:\n${lines.join("\n")}`);
+    assert.doesNotMatch(checkout, /nothing to seed|matched none of/);
+    assert.match(checkout, /\(nothing seeded: 2 left out, named below\)$/);
   });
 
   it("are not copied from the repository a link at the root names once `worktree add` made the checkout", async () => {
@@ -1265,12 +1272,12 @@ describe("a checkout's seed directories", () => {
    * An isolated run of a repository whose seed names a file in a directory it
    * ignores whole, and one in a directory the checkout has, with
    * `childCredentials` answering `agent` and every `fchownSync` passed to
-   * `fchown` instead. Returns the run's slot.
+   * `fchown` instead. Returns the run's slot and id.
    */
   async function seeded(
     folder: string,
     fchown: (fd: number, uid: number, gid: number, real: (fd: number, uid: number, gid: number) => void) => void,
-  ): Promise<string> {
+  ): Promise<{ slot: string; id: string }> {
     const repo = makeRepo(path.join(tmp, "workspace", folder));
     fs.mkdirSync(path.join(repo, "config"));
     fs.writeFileSync(path.join(repo, "config", "app.json"), "{}\n");
@@ -1303,12 +1310,12 @@ describe("a checkout's seed directories", () => {
     }
     const run = orchestrator.getRun(id)!;
     assert.equal(run.isolation, "worktree");
-    return run.worktree_path!;
+    return { slot: run.worktree_path!, id };
   }
 
   it("are handed to the agent uid when the seed makes them, and only then", async () => {
     const handed: Array<{ dev: number; ino: number; uid: number; gid: number }> = [];
-    const slot = await seeded("seed-dirs", (fd, uid, gid, real) => {
+    const { slot } = await seeded("seed-dirs", (fd, uid, gid, real) => {
       const { dev, ino } = fs.fstatSync(fd);
       handed.push({ dev, ino, uid, gid });
       real(fd, uid, gid);
@@ -1327,7 +1334,7 @@ describe("a checkout's seed directories", () => {
   });
 
   it("are taken back out, with the file, when the agent cannot be handed them", async () => {
-    const slot = await seeded("seed-dirs-unowned", (fd, uid, gid, real) => {
+    const { slot, id } = await seeded("seed-dirs-unowned", (fd, uid, gid, real) => {
       if (fs.fstatSync(fd).isDirectory()) {
         throw Object.assign(new Error("EPERM: operation not permitted, fchown"), { code: "EPERM" });
       }
@@ -1336,5 +1343,40 @@ describe("a checkout's seed directories", () => {
 
     assert.equal(fs.existsSync(path.join(slot, "secrets")), false, "a directory the agent cannot write was left");
     assert.equal(fs.readFileSync(path.join(slot, "config", "local.json"), "utf8"), "SECRET=operator\n");
+    // The file that went with its directory is named, with what failed, and the
+    // one that was copied is not.
+    const lines = logLines(id);
+    assert.ok(
+      lines.some((line) =>
+        line.startsWith(
+          "Not seeded, because copying it failed: secrets/dev/app.json (EPERM: operation not permitted, fchown). ",
+        ),
+      ),
+      `no line naming the file whose directory could not be handed over, in:\n${lines.join("\n")}`,
+    );
+    assert.ok(
+      lines.some((line) => line.startsWith("Working in an isolated checkout on branch ") && line.endsWith("(copied config/local.json)")),
+      `the checkout line does not name what was copied, in:\n${lines.join("\n")}`,
+    );
+  });
+
+  it("are named, and not called unmatched, when the agent cannot be handed any of them", async () => {
+    const { slot, id } = await seeded("seed-dirs-all-unowned", () => {
+      throw Object.assign(new Error("EPERM: operation not permitted, fchown"), { code: "EPERM" });
+    });
+
+    assert.equal(fs.existsSync(path.join(slot, "secrets")), false, "a directory the agent cannot write was left");
+    assert.equal(fs.existsSync(path.join(slot, "config", "local.json")), false, "a copy the agent cannot rewrite was left");
+    const lines = logLines(id);
+    const failed = lines.find((line) => line.startsWith("Not seeded, because copying it failed: "));
+    assert.ok(failed !== undefined, `no line naming the files that failed, in:\n${lines.join("\n")}`);
+    assert.ok(failed.includes("secrets/dev/app.json (EPERM: operation not permitted, fchown)"), failed);
+    assert.ok(failed.includes("config/local.json (EPERM: operation not permitted, fchown)"), failed);
+    // `config/local.json` is an ignored file in the operator's tree, so it is
+    // what the checkout's line used to report as matching none of the globs.
+    const checkout = lines.find((line) => line.startsWith("Working in an isolated checkout on branch "));
+    assert.ok(checkout !== undefined, `no checkout line, in:\n${lines.join("\n")}`);
+    assert.doesNotMatch(checkout, /nothing to seed|matched none of/);
+    assert.match(checkout, /\(nothing seeded: 2 left out, named below\)$/);
   });
 });

@@ -127,6 +127,7 @@ const {
   matchesCopyGlobs,
   planSeedCopies,
   seedReport,
+  withoutLeftOut,
   needsLiveSpendTelemetry,
   nextPrompt,
   priorReadsNotice,
@@ -8349,7 +8350,13 @@ describe("seedReport", () => {
   const globs = [".env", ".env.*"];
 
   it("names what it copied", () => {
-    assert.equal(seedReport([".env", "apps/web/.env"], [], globs), " (copied .env, apps/web/.env)");
+    assert.equal(seedReport([".env", "apps/web/.env"], [], globs, 0), " (copied .env, apps/web/.env)");
+  });
+
+  it("keeps the copied clause when a file was also left out", () => {
+    // The lines after the checkout's own name what was left out; what the
+    // clause is for is what reached the checkout.
+    assert.equal(seedReport([".env"], [], globs, 1), " (copied .env)");
   });
 
   it("tells a repository with nothing to seed from a list that matched nothing", () => {
@@ -8357,9 +8364,9 @@ describe("seedReport", () => {
     // checkout that needed configuration and got none looked exactly like one
     // that needed none. The second costs a billed cycle, and an agent under
     // `acceptEdits` may commit a placeholder config onto the branch.
-    assert.equal(seedReport([], [], globs), " (nothing to seed)");
+    assert.equal(seedReport([], [], globs, 0), " (nothing to seed)");
 
-    const missed = seedReport([], ["apps/web/.env.local"], globs);
+    const missed = seedReport([], ["apps/web/.env.local"], globs, 0);
     assert.match(missed, /nothing seeded/);
     assert.match(missed, /apps\/web\/\.env\.local/);
     assert.match(missed, /matched none of \.env, \.env\.\*/);
@@ -8367,8 +8374,46 @@ describe("seedReport", () => {
 
   it("counts the rest rather than listing every ignored file", () => {
     const many = ["a", "b", "c", "d", "e"];
-    const line = seedReport([], many, globs);
+    const line = seedReport([], many, globs, 0);
     assert.match(line, /5 gitignored files here — a, b, c and 2 more/);
+  });
+
+  it("does not call a file the list matched and the seed left out nothing to seed, or unmatched", () => {
+    // Every seed file was refused for a link, or failed to copy: the repository
+    // did need seeding and the list did match, so neither of the other two
+    // clauses is true, and the lines after this one name the files.
+    const line = seedReport([], [], globs, 2);
+    assert.equal(line, " (nothing seeded: 2 left out, named below)");
+    assert.doesNotMatch(line, /nothing to seed|matched none of/);
+  });
+
+  it("says both when files were left out and others matched nothing", () => {
+    const line = seedReport([], ["apps/web/.env.local"], globs, 1);
+    assert.match(line, /^ \(nothing seeded: 1 left out, named below; 1 gitignored file here — apps\/web\/\.env\.local — matched none of \.env, \.env\.\*\)$/);
+  });
+});
+
+describe("withoutLeftOut", () => {
+  it("drops the ignored files the seed matched and left out, and only those", () => {
+    assert.deepEqual(
+      withoutLeftOut([".env", "apps/web/.env.local", "config/.env"], [".env", "config/.env"]),
+      ["apps/web/.env.local"],
+    );
+  });
+
+  it("takes every file under a directory the seed refused, and none beside it", () => {
+    assert.deepEqual(
+      withoutLeftOut(["config/.env", "config/deep/.env", "configs/.env", "other/.env"], ["config/"]),
+      ["configs/.env", "other/.env"],
+    );
+  });
+
+  it("takes everything when the repository root itself was refused", () => {
+    assert.deepEqual(withoutLeftOut([".env", "apps/web/.env"], ["./"]), []);
+  });
+
+  it("changes nothing when nothing was left out", () => {
+    assert.deepEqual(withoutLeftOut([".env"], []), [".env"]);
   });
 });
 
