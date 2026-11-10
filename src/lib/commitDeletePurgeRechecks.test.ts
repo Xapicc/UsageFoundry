@@ -3,7 +3,7 @@ import { execFileSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, beforeEach, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it } from "node:test";
 
 /**
  * A link planted at a path Commit, Delete or Purge proved before an `await` is
@@ -15,7 +15,10 @@ import { after, beforeEach, describe, it } from "node:test";
  * status and `worktree remove` before `update-ref -d`, `branch -D` and the
  * config removal. Whatever can write the mount root or the store — a chat turn,
  * a run with isolation off on the mount root — can put a link at either path
- * meanwhile, and each write then went to the link's target.
+ * meanwhile, and each write then went to the link's target. `sweepCheckouts`
+ * proves each root once and then awaits a status read, the branch's settledness
+ * and every other candidate's git before `worktree remove` and, after the loop,
+ * a `worktree prune` per repository: the same window, driven in the last describe.
  *
  * Each case plants the link from a wrapped `spawn`, as the last git child
  * before the write exits. Real git and a real database. Its own file because
@@ -56,6 +59,7 @@ assert.equal(
   "config was already loaded by another test file in this process — refusing to run against the real database",
 );
 const land = require("./land") as typeof import("./land");
+const retention = require("./retention") as typeof import("./retention");
 const orchestrator = require("./orchestrator") as typeof import("./orchestrator");
 const dbMod = require("./db") as typeof import("./db");
 const settings = require("./settings") as typeof import("./settings");
@@ -258,14 +262,14 @@ const theStatusIn = (slot: string, z: boolean) => (args: string[], cwd: string) 
 const theRemovalIn = (repo: string) => (args: string[], cwd: string) =>
   cwd === repo && args.includes("worktree") && args.includes("remove");
 
-describe("Delete and Purge re-prove the repository root before each write", () => {
-  /** A run whose branch has been merged into `main`, so Delete takes it. */
-  function landedScene(name: string): Scene {
-    const s = scene(name);
-    git(s.repo, "merge", "-q", "--no-ff", "-m", "land", s.branch);
-    return s;
-  }
+/** A run whose branch has been merged into `main`, so Delete takes it and the sweep finds it settled. */
+function landedScene(name: string): Scene {
+  const s = scene(name);
+  git(s.repo, "merge", "-q", "--no-ff", "-m", "land", s.branch);
+  return s;
+}
 
+describe("Delete and Purge re-prove the repository root before each write", () => {
   it("Delete removes and deletes nothing through a link planted as the checkout's status read exits", async () => {
     const s = landedScene("delete-at-status");
     const p = atRepo(s);
@@ -351,5 +355,100 @@ describe("Delete and Purge re-prove the repository root before each write", () =
     assert.deepEqual(through, []);
     assert.ok(branchIn(p.target, s.branch), "the copy's branch still exists");
     assert.ok(branchIn(p.aside, s.branch), "the real repository's branch still exists");
+  });
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+
+describe("The checkout sweep re-proves the repository root before it reads, removes and prunes", () => {
+  /** A day past any horizon the settings below give a run that has just finished. */
+  const sweptAt = () => Date.now() + 30 * DAY;
+  let warnings: string[] = [];
+  const realWarn = console.warn;
+
+  beforeEach(() => {
+    // Only the scenes below should be candidates: the cases above leave runs
+    // whose slots are gone, linked or unsettled, and the sweep reads every one.
+    dbMod.db().prepare("DELETE FROM runs").run();
+    settings.saveSettings({ checkoutRetentionDays: 7 });
+    warnings = [];
+    console.warn = (...parts: unknown[]) => {
+      warnings.push(parts.map(String).join(" "));
+    };
+  });
+
+  afterEach(() => {
+    console.warn = realWarn;
+  });
+
+  const slotListedBy = (repo: string, slot: string) =>
+    git(repo, "worktree", "list", "--porcelain").includes(`worktree ${slot}\n`);
+
+  it("examines and removes nothing through a link planted as the slot's status read exits", async () => {
+    const s = landedScene("sweep-at-status");
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theStatusIn(s.slot, false) };
+
+    const swept = await retention.sweepCheckouts(sweptAt());
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(swept.removed, 0);
+    assert.deepEqual(through, []);
+    assert.ok(fs.existsSync(path.join(s.slot, "shared.txt")), "the checkout was removed");
+    assert.ok(slotListedBy(p.target, s.slot), "the copy's registry lost the checkout");
+    assert.match(warnings.join("\n"), /no longer the folder it recorded.*was not examined/);
+  });
+
+  it("removes nothing through a link planted as the last of the branch's settledness reads exits", async () => {
+    const s = landedScene("sweep-at-reads");
+    const p = atRepo(s);
+    // `rev-list --count target..branch` is the last read before the removal for a
+    // branch that was not squash-landed.
+    watch = { ...p, atExitOf: (args, cwd) => cwd === s.repo && args.includes("rev-list") };
+
+    const swept = await retention.sweepCheckouts(sweptAt());
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(swept.removed, 0);
+    assert.deepEqual(through, []);
+    assert.ok(fs.existsSync(path.join(s.slot, "shared.txt")), "the checkout was removed");
+    assert.ok(slotListedBy(p.target, s.slot), "the copy's registry lost the checkout");
+    assert.match(warnings.join("\n"), /no longer the folder it recorded.*was not removed/);
+  });
+
+  it("prunes nothing through a link planted as the checkout's removal exits", async () => {
+    const s = landedScene("sweep-at-remove");
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theRemovalIn(s.repo) };
+
+    const swept = await retention.sweepCheckouts(sweptAt());
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(swept.removed, 1, "the removal ran in the real repository, before the link");
+    assert.deepEqual(through, []);
+    assert.ok(!fs.existsSync(s.slot), "the checkout the run left was not removed");
+    assert.ok(!slotListedBy(p.aside, s.slot), "skipping the prune left a stale registration in the real repository");
+    assert.match(warnings.join("\n"), /no longer the folder it recorded.*registry was not pruned/);
+  });
+
+  it("asks again before each repository's prune, not once before the first", async () => {
+    const first = landedScene("sweep-first");
+    const second = landedScene("sweep-second");
+    // The sweep takes candidates newest first and prunes in the order it removed.
+    const stamp = dbMod.db().prepare("UPDATE runs SET created_at = ? WHERE id = ?");
+    stamp.run(2_000, first.runId);
+    stamp.run(1_000, second.runId);
+    const p = atRepo(second);
+    watch = {
+      ...p,
+      atExitOf: (args, cwd) => cwd === first.repo && args.includes("worktree") && args.includes("prune"),
+    };
+
+    const swept = await retention.sweepCheckouts(sweptAt());
+
+    assert.ok(isPlanted(p), "the link was planted while the first repository was pruned");
+    assert.equal(swept.removed, 2);
+    assert.deepEqual(through, []);
+    assert.match(warnings.join("\n"), /sweep-second is no longer the folder it recorded.*registry was not pruned/);
   });
 });

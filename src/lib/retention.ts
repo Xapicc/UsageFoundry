@@ -368,6 +368,30 @@ function repoPathFor(dir: string): string | null {
   }
 }
 
+/**
+ * Whether a repository root proved earlier no longer stands where it was proved.
+ *
+ * `sweepCheckouts` proves each root once and then awaits a status read, the
+ * branch's settledness and every other candidate's git before the writes that
+ * run with the root as cwd. Whatever can write the mount root can put a link
+ * there meanwhile, and `worktree remove` and `worktree prune` then run in the
+ * link's target — a copy, or another repository the operator owns — and write
+ * its registry (board task 95b7442a; `land.ts`' `repositoryMoved` is the same
+ * question). So this is asked synchronously, with nothing awaited between the
+ * ask and the git it guards: before each of those two writes, and once more
+ * ahead of the settledness reads that precede them.
+ */
+function rootMoved(repoRoot: string): boolean {
+  return repoPathFor(repoRoot) !== repoRoot;
+}
+
+/** The log line for a root `rootMoved` turned down, saying what was therefore not done. */
+function warnRootMoved(repoRoot: string, notDone: string): void {
+  console.warn(
+    `[usagefoundry] checkout sweep: ${repoRoot} is no longer the folder it recorded inside its workspace mount, so ${notDone} and no git was run through it`,
+  );
+}
+
 /** The columns of a `runs` row that deciding about its checkout reads. */
 interface SlotRow {
   id: string;
@@ -505,6 +529,13 @@ export async function sweepCheckouts(now = Date.now()): Promise<{
     // `MAX_RECLAIM_PROBES` checkouts and the event loop it shares is the one
     // carrying every live guard's ticker.
     const status = await git(row.worktree_path, ["status", "--porcelain"]);
+    // Before the reads below, which run with the root as cwd as well: through a
+    // link they are answered from the far repository's refs, and a branch that
+    // reads settled there says nothing about this slot's.
+    if (rootMoved(repoRoot)) {
+      warnRootMoved(repoRoot, `the checkout at ${row.worktree_path} was not examined`);
+      continue;
+    }
     const clean = status.ok && status.stdout === "";
 
     const branchSettled = clean ? await branchIsSettled(repoRoot, row) : false;
@@ -544,6 +575,12 @@ export async function sweepCheckouts(now = Date.now()): Promise<{
     // tree still runs between this and the removal, so the window is narrowed,
     // not closed.
     if (!isSlotDirectory(row.worktree_path)) continue;
+    // The root as well, for the same reason and with nothing awaited between:
+    // the awaits above are why the proof taken before them cannot be relied on.
+    if (rootMoved(repoRoot)) {
+      warnRootMoved(repoRoot, `the checkout at ${row.worktree_path} was not removed`);
+      continue;
+    }
 
     const gone = await git(repoRoot, ["worktree", "remove", row.worktree_path]);
     if (!gone.ok) continue;
@@ -567,8 +604,16 @@ export async function sweepCheckouts(now = Date.now()): Promise<{
   }
 
   // One prune per repository that lost a checkout, so a stale registration
-  // cannot make the next `worktree add` refuse a path that is now free.
-  for (const repoRoot of pruned) await git(repoRoot, ["worktree", "prune"]);
+  // cannot make the next `worktree add` refuse a path that is now free. The root
+  // is asked before each rather than once ahead of the loop: every prune awaits,
+  // so a link can be planted at a later root while an earlier one is pruned.
+  for (const repoRoot of pruned) {
+    if (rootMoved(repoRoot)) {
+      warnRootMoved(repoRoot, "its registry was not pruned");
+      continue;
+    }
+    await git(repoRoot, ["worktree", "prune"]);
+  }
 
   return { removed, bytesUnknown: probes >= MAX_RECLAIM_PROBES };
 }
