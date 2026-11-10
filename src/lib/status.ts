@@ -85,7 +85,7 @@ export interface StatusWindow {
   startsAt: number;
   endsAt: number;
   costUSD: number;
-  /** The guard's own reading, which charges an unpriced model a fallback rate. */
+  /** The guard's own reading: the same turns priced as `guardCostOf` (`pricing.ts`) prices them. */
   costGuardUSD: number;
   tokens: number;
   /** Null where no ceiling is configured and the provider answered nothing. */

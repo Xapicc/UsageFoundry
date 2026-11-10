@@ -2939,9 +2939,11 @@ async function getRunPatch(
  * The windows, as the dashboard reads them.
  *
  * `guardFraction` alongside `fraction` rather than instead of it: the guard
- * charges unpriced models a fallback rate and the display does not, so a chat
- * told only the displayed number would confidently say there is room in a
- * window that will refuse the next run. Both, named, is the honest answer.
+ * prices each turn as `guardCostOf` does (an unpriced model at a fallback
+ * rate, cache writes of unknown TTL at the dearer class) and the display does
+ * not, so a chat told only the displayed number would confidently say there is
+ * room in a window that will refuse the next run. Both, named, is the honest
+ * answer.
  *
  * Every number here is for talking about *timing*. Nothing downstream reads it:
  * a proposal's guards come from a template or from settings, and `evaluateBudget`
