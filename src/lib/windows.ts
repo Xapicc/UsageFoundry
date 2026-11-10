@@ -62,10 +62,12 @@ export interface Aggregate {
   tokens: TokenCounts;
   costUSD: number;
   /**
-   * Cost with unpriced models charged the fallback rate rather than $0.
-   * Consumed only by the budget guard; equal to `costUSD` when every model in
-   * the window is priced. Never render this — `costUSD` is the reported
-   * figure, and it stays a floor rather than a guess.
+   * The same turns priced as `guardCostOf` (`pricing.ts`) prices them for a
+   * limit: dearer than `costUSD` wherever the record leaves the price open, and
+   * equal to it where nothing is open. Acted on by the budget guard; never
+   * render the dollar figure — `costUSD` is the reported one, and it stays a
+   * floor rather than a guess. Its share of a ceiling is drawn as the hatched
+   * band (`guardFraction`).
    */
   costGuardUSD: number;
   entryCount: number;
@@ -244,13 +246,14 @@ export interface WindowState {
   tokenFraction: number | null;
   /**
    * What the budget guard compares against its threshold: the same preference
-   * order as `fraction`, but with unpriced models charged the fallback rate.
+   * order as `fraction`, but on the cost `guardCostOf` (`pricing.ts`) gives
+   * rather than `costOf`.
    *
-   * Equal to `fraction` whenever every model in the window is priced. When it
-   * is higher, the guard will stop a run before the displayed meter looks
-   * full — the meter shows what is known to have been spent, the guard acts on
-   * what could have been. The dashboard renders the gap rather than letting
-   * the two silently disagree.
+   * Equal to `fraction` whenever nothing in the window is left open by its
+   * records. When it is higher, the guard will stop a run before the displayed
+   * meter looks full — the meter shows what is known to have been spent, the
+   * guard acts on what could have been. The dashboard renders the gap rather
+   * than letting the two silently disagree.
    *
    * On the provider's own figure the same split still applies, for two further
    * reasons. The weekly meter reports the all-model window it is labelled with,
@@ -593,7 +596,7 @@ export interface AgentSpendRow {
   agent: string;
   origin: AgentOrigin;
   costUSD: number;
-  /** The same turns with unpriced models charged the fallback rate. */
+  /** The same turns priced as `guardCostOf` (`pricing.ts`) prices them. */
   costGuardUSD: number;
   tokens: number;
   entryCount: number;
@@ -1307,7 +1310,7 @@ export interface PeriodBucket {
   /** Share of the ceiling for a period this long. Null when none is configured. */
   fraction: number | null;
   fractionMetric: "cost" | "tokens" | null;
-  /** The same reading with unpriced models charged the fallback rate. */
+  /** The same reading on the cost `guardCostOf` (`pricing.ts`) gives. */
   guardFraction: number | null;
   limit: number | null;
   /** True for the bucket `now` falls in — it is still filling. */
