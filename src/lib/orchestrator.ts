@@ -3911,7 +3911,7 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
     settings.isolationCopyGlobsByRepo,
     WORKSPACE_MOUNTS,
   );
-  const { copied, throughLink } = seedWorktree(repoRoot, slotPath, seeding.globs);
+  const { copied, throughLink, throughRepositoryLink } = seedWorktree(repoRoot, slotPath, seeding.globs);
   // Only asked when nothing was copied: it is a git spawn, and the question it
   // answers — "did this repository have something to seed?" — has no reader
   // once something was seeded.
@@ -3935,6 +3935,14 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
       `Not seeded, because a symbolic link stands at or above it in the checkout: ${throughLink.join(", ")}. ` +
         "A seed file is never copied through one.",
       { worktree: slotPath, notSeeded: throughLink },
+    );
+  }
+  if (throughRepositoryLink.length > 0) {
+    log(
+      run.id,
+      `Not seeded, because a symbolic link stands at or above it in the repository: ${throughRepositoryLink.join(", ")}. ` +
+        "A seed file is never read through one.",
+      { worktree: slotPath, repo: repoRoot, notSeeded: throughRepositoryLink },
     );
   }
 
@@ -4249,18 +4257,30 @@ export function copyGlobsFor(
  * as root and the checkout is the branch's: a branch that tracks `config` as a
  * link to `/somewhere` had `mkdirSync` and `copyFileSync` write `config/.env`
  * there, and `chownForChild` hand it to the agent uid (`slotLinkAfterCycle.test.ts`).
+ *
+ * Nor read through one in the repository, above the file, and those are
+ * returned as `throughRepositoryLink`: a directory there swapped for a link
+ * after the walk listed it had root read `<link target>/.env` and hand the copy
+ * to the agent. `repoRoot` is its own realpath, which `repoPathFor` proved just
+ * before, so it is what each directory's realpath is compared against.
  */
 function seedWorktree(
   repoRoot: string,
   slotPath: string,
   globs: string[],
-): { copied: string[]; throughLink: string[] } {
+): { copied: string[]; throughLink: string[]; throughRepositoryLink: string[] } {
   const copied: string[] = [];
   const throughLink: string[] = [];
+  const throughRepositoryLink: string[] = [];
   const realSlot = fs.realpathSync(slotPath);
 
   const planned = planSeedCopies(globs, (relDir) => {
     try {
+      // Named as a directory, because what was in it was never read.
+      if (!isRepositoryDirectory(repoRoot, relDir)) {
+        throughRepositoryLink.push(`${relDir || "."}/`);
+        return [];
+      }
       return fs
         .readdirSync(path.join(repoRoot, relDir), { withFileTypes: true })
         .map((e) => ({ name: e.name, isFile: e.isFile(), isDirectory: e.isDirectory() }));
@@ -4272,6 +4292,12 @@ function seedWorktree(
   for (const rel of planned) {
     const target = path.join(slotPath, rel);
     try {
+      // Before the checkout side, so a file refused here leaves no directory
+      // made for it in the slot.
+      if (!isRepositoryDirectory(repoRoot, path.posix.dirname(rel))) {
+        throughRepositoryLink.push(rel);
+        continue;
+      }
       // `lstat` and not `existsSync`, which follows a link: a dangling one at
       // the file read as nothing there, and the copy then wrote its target.
       const dir = seedDirectory(slotPath, realSlot, path.posix.dirname(rel));
@@ -4287,7 +4313,21 @@ function seedWorktree(
       /* a file we cannot read is not worth failing the run over */
     }
   }
-  return { copied, throughLink };
+  return { copied, throughLink, throughRepositoryLink };
+}
+
+/**
+ * Whether a directory of the repository is where its path says, with no
+ * symbolic link at it or above it.
+ *
+ * The realpath compared with the root's plus the relative directory, which
+ * catches a link at any component at once; `readdir` follows one, and the
+ * source's `O_NOFOLLOW` governs only the file's own name. A check and not a
+ * guarantee, as on the checkout side: a link swapped in between this and the
+ * `readdir` or the `open` after it is followed.
+ */
+function isRepositoryDirectory(repoRoot: string, relDir: string): boolean {
+  return fs.realpathSync(path.join(repoRoot, relDir)) === path.join(repoRoot, relDir);
 }
 
 /**

@@ -1,4 +1,4 @@
-# Verification: Security and sandboxing, what seeding a fresh checkout writes through a symbolic link at the slot, inside the checkout, or at the repository root
+# Verification: Security and sandboxing, what seeding a fresh checkout writes through a symbolic link at the slot, inside the checkout, or at the repository root, and reads through one in the repository
 
 [← Verification index](../verification.md)
 
@@ -40,6 +40,32 @@ The rules these entries back are in [docs/agent/security/worktree-seeding.md](..
   [security-and-sandboxing-server-git-slots.md](security-and-sandboxing-server-git-slots.md)
   cover. Caveat: the probe was a shell session and is not committed.
 
+- **A directory in the operator's repository swapped for a link during the
+  seed was read through, at the copy and in the walk; with the change
+  neither is, 2026-11-10.** Board task `6b552ca5`, branch off `bd021abd`,
+  git 2.39.5. Driven through the real `createRun` and run loop on
+  `slotLinkAfterCycle.test.ts`' harness, its describe block "a checkout's
+  seed sources", with `fs.openSync` or `fs.readdirSync` wrapped to swap the
+  directory for a link to one outside the mount as the call returns, armed
+  only once the slot's `worktree unlock` exits: unarmed, the swap landed in
+  `createRun`'s `fileCostNotice` walk, before the seed, whose walk then
+  skipped the link by its type and proved nothing. At `bd021abd`: with
+  `config` swapped as the seed opened `.env`'s source, the slot's
+  `config/.env` read `SECRET=not the repository's`, the far directory's
+  file; with `apps/web` swapped as the walk listed `apps`, the slot got the
+  far directory's `apps/web/.env.far-only`. With the change both pass.
+  Disabling only the walk's check, the second still copies nothing, the
+  copy's check refusing it, but fails on its log line, which named
+  `apps/web/.env.far-only`, a name read out of the far directory; disabling
+  only the copy's check fails the first alone. Drive with `npx tsc -p
+  tsconfig.test.json --outDir .test-build/<tag> && node --test
+  --test-name-pattern="seed sources"
+  .test-build/<tag>/lib/slotLinkAfterCycle.test.js`. Caveat: the tests run
+  as one uid, and the swap is made from inside the server's own call rather
+  than by a racing process, so this shows the checks catch a swap made
+  before them and says nothing of one made between a check and its
+  `readdir` or `open`.
+
 ## Not yet verified by hand
 
 - **That a seed file lands owned by the agent uid, re-owned through its
@@ -57,3 +83,10 @@ The rules these entries back are in [docs/agent/security/worktree-seeding.md](..
   component, in a window of synchronous code. Settle with a stub that
   replaces `config` with a link from inside a wrapped `fs.openSync` for the
   target, then read where the file went.
+
+- **Whether a link swapped in at a directory of the repository between
+  `isRepositoryDirectory`'s comparison and the copy's `open` is read
+  through.** Board task `6b552ca5`. Inferred: yes, for `O_NOFOLLOW`'s
+  reason on the checkout side, in a window of synchronous code. Settle with
+  a stub that swaps `config` from inside a wrapped `fs.realpathSync` for
+  `<repo>/config`, after it returns, then read the slot's `config/.env`.
