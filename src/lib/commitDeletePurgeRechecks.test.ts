@@ -239,3 +239,117 @@ describe("Commit re-proves the run's slot before staging and before committing",
     assert.equal(git(p.aside, "diff", "--cached", "--name-only"), "pending.txt");
   });
 });
+
+/** A link at the repository root, which is the operator's checkout here, to a copy of it. */
+const atRepo = (s: Scene): Plant => ({
+  link: s.repo,
+  target: `${s.repo}-copy`,
+  aside: `${s.repo}-aside`,
+  copy: true,
+});
+
+const branchIn = (repo: string, branch: string) =>
+  git(repo, "for-each-ref", "--format=%(refname)", `refs/heads/${branch}`) === `refs/heads/${branch}`;
+
+/** The holding checkout's status read, which Delete makes without `-z` and Purge with it. */
+const theStatusIn = (slot: string, z: boolean) => (args: string[], cwd: string) =>
+  cwd === slot && args.includes("status") && args.includes("-z") === z;
+
+const theRemovalIn = (repo: string) => (args: string[], cwd: string) =>
+  cwd === repo && args.includes("worktree") && args.includes("remove");
+
+describe("Delete and Purge re-prove the repository root before each write", () => {
+  /** A run whose branch has been merged into `main`, so Delete takes it. */
+  function landedScene(name: string): Scene {
+    const s = scene(name);
+    git(s.repo, "merge", "-q", "--no-ff", "-m", "land", s.branch);
+    return s;
+  }
+
+  it("Delete removes and deletes nothing through a link planted as the checkout's status read exits", async () => {
+    const s = landedScene("delete-at-status");
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theStatusIn(s.slot, false) };
+
+    const outcome = await land.deleteBranch(s.runId);
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.reason, /no longer the folder it recorded/);
+    assert.match(outcome.ok ? "" : outcome.reason, /Nothing was deleted\.$/);
+    assert.deepEqual(through, []);
+    assert.ok(branchIn(p.target, s.branch), "the copy's branch still exists");
+    assert.ok(branchIn(p.aside, s.branch), "the real repository's branch still exists");
+    assert.ok(fs.existsSync(path.join(s.slot, "shared.txt")), "the checkout was not removed");
+  });
+
+  it("Delete deletes nothing through a link planted as the checkout's removal exits, and says it was removed", async () => {
+    const s = landedScene("delete-at-remove");
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theRemovalIn(s.repo) };
+
+    const outcome = await land.deleteBranch(s.runId);
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.reason, /no longer the folder it recorded/);
+    assert.match(outcome.ok ? "" : outcome.reason, /had already been removed, and uf\/delete-at-remove was not deleted/);
+    assert.deepEqual(through, []);
+    assert.ok(branchIn(p.target, s.branch), "the copy's branch still exists");
+    assert.ok(branchIn(p.aside, s.branch), "the real repository's branch still exists");
+  });
+
+  it("Delete leaves the branch's config section through a link planted as the config read exits", async () => {
+    const s = landedScene("delete-at-config");
+    git(s.repo, "config", `branch.${s.branch}.merge`, `refs/heads/${s.branch}`);
+    const p = atRepo(s);
+    watch = {
+      ...p,
+      atExitOf: (args, cwd) => cwd === s.repo && args.includes("--name-only") && args.includes("--list"),
+    };
+
+    const outcome = await land.deleteBranch(s.runId);
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(outcome.ok, true);
+    assert.match(outcome.ok ? outcome.message : "", /^Deleted uf\/delete-at-config and freed its checkout slot\./);
+    assert.match(outcome.ok ? outcome.message : "", /left behind: .*no longer the folder it recorded/);
+    assert.deepEqual(through, []);
+    assert.equal(git(p.target, "config", "--local", "--get", `branch.${s.branch}.merge`), `refs/heads/${s.branch}`);
+    assert.ok(!branchIn(p.aside, s.branch), "the real repository's branch was deleted before the link");
+  });
+
+  it("Purge removes and deletes nothing through a link planted as the checkout's status read exits", async () => {
+    const s = scene("purge-at-status");
+    fs.writeFileSync(path.join(s.slot, "pending.txt"), "uncommitted\n");
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theStatusIn(s.slot, true) };
+
+    const outcome = await land.purgeBranch(s.runId, s.branch);
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.reason, /no longer the folder it recorded/);
+    assert.match(outcome.ok ? "" : outcome.reason, /Nothing was deleted\.$/);
+    assert.deepEqual(through, []);
+    assert.ok(branchIn(p.target, s.branch), "the copy's branch still exists");
+    assert.ok(branchIn(p.aside, s.branch), "the real repository's branch still exists");
+    assert.ok(fs.existsSync(path.join(s.slot, "pending.txt")), "the checkout and its work were not removed");
+  });
+
+  it("Purge deletes nothing through a link planted as the checkout's removal exits, and says it was removed", async () => {
+    const s = scene("purge-at-remove");
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theRemovalIn(s.repo) };
+
+    const outcome = await land.purgeBranch(s.runId, s.branch);
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.reason, /no longer the folder it recorded/);
+    assert.match(outcome.ok ? "" : outcome.reason, /had already been removed, .* and uf\/purge-at-remove was not deleted/);
+    assert.deepEqual(through, []);
+    assert.ok(branchIn(p.target, s.branch), "the copy's branch still exists");
+    assert.ok(branchIn(p.aside, s.branch), "the real repository's branch still exists");
+  });
+});
