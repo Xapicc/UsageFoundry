@@ -1142,10 +1142,17 @@ export async function isLandedTip(
   tip: string | undefined,
   /** `NO_CLOCK` where this decides a land or a delete; the page reads keep git's default. */
   clock: GitClock = NO_CLOCK,
+  /**
+   * Asked synchronously before each git child, for a caller that proved
+   * `repoRoot` before awaiting: false answers "not landed" without running it,
+   * which is the reading that keeps the branch (`branchIsSettled` in `retention.ts`).
+   */
+  rootStands: () => boolean = () => true,
 ): Promise<boolean> {
   if (!target || !tip) return false;
   for (const squash of squashesOnChain(chain)) {
     if (squash.tip !== tip) continue;
+    if (!rootStands()) return false;
     if (await isAncestor(repoRoot, squash.commit, `refs/heads/${target}`, clock)) return true;
   }
   return false;

@@ -378,8 +378,8 @@ function repoPathFor(dir: string): string | null {
  * link's target — a copy, or another repository the operator owns — and write
  * its registry (board task 95b7442a; `land.ts`' `repositoryMoved` is the same
  * question). So this is asked synchronously, with nothing awaited between the
- * ask and the git it guards: before each of those two writes, and once more
- * ahead of the settledness reads that precede them.
+ * ask and the git it guards: before each of those two writes, and before each
+ * of the settledness reads that precede them (`branchIsSettled`).
  */
 function rootMoved(repoRoot: string): boolean {
   return repoPathFor(repoRoot) !== repoRoot;
@@ -635,11 +635,19 @@ export async function sweepCheckouts(now = Date.now()): Promise<{
  * about here, and read alone a squashed branch looked never landed for as long
  * as the checkout existed. The question is the one `land.ts` asks of the same
  * chain, and it is the same function.
+ *
+ * The root is asked again before each git child here, `isLandedTip`'s included,
+ * because each awaits the one before it: a link planted at the root after the
+ * tip was read had the reads after it answered from the link's target, so a
+ * branch merged there under the same name read settled while it carried
+ * unlanded commits here (board task 10901aa9). Once seen moved it stays so for
+ * this verdict, which is then a keep — the answer that loses nothing.
  */
 async function branchIsSettled(
   repoRoot: string,
   row: {
     id: string;
+    worktree_path: string;
     worktree_branch: string | null;
     worktree_base: string | null;
     worktree_base_branch: string | null;
@@ -648,12 +656,22 @@ async function branchIsSettled(
   const branch = row.worktree_branch;
   if (!branch) return true; // no branch of its own: nothing to lose
 
+  let moved = false;
+  const rootStands = (): boolean => {
+    if (!moved && rootMoved(repoRoot)) {
+      moved = true;
+      warnRootMoved(repoRoot, `the checkout at ${row.worktree_path} was kept with its branch's reads unfinished`);
+    }
+    return !moved;
+  };
+
   const run = getRun(row.id);
   if (run) {
+    if (!rootStands()) return false;
     const tip = await git(repoRoot, ["rev-parse", `refs/heads/${branch}`]);
     if (
       tip.ok &&
-      (await isLandedTip(repoRoot, row.worktree_base_branch, chainRuns(run), tip.stdout, {}))
+      (await isLandedTip(repoRoot, row.worktree_base_branch, chainRuns(run), tip.stdout, {}, rootStands))
     ) {
       return true;
     }
@@ -662,6 +680,7 @@ async function branchIsSettled(
   const target = row.worktree_base_branch ?? row.worktree_base;
   if (!target) return false; // no range to measure: never assume it landed
 
+  if (!rootStands()) return false;
   const ahead = await git(repoRoot, [
     "rev-list",
     "--count",
