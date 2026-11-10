@@ -227,6 +227,34 @@ Split out of [security-and-sandboxing-server-git-directories.md](security-and-sa
   path, so a link planted in the few synchronous lines after the last one
   still gets through.
 
+- **A link planted at a run's slot while the seed's `te status` ran was not
+  followed by `toolprune apply`, 2026-11-10.** Board task `86e1201a`, git
+  2.39.5, `bd021abd`, a test-only change. Measured with a mutation, not by
+  reading: removing only the second `slotStands()` in `seedSlot` (the one
+  right before `apply`, compiled build edited in place) left every case of
+  `slotLinkAfterCycle`, `slotLinkBeforeSpawn` and `tokenEconomizer` passing
+  (the brief's run over the three files; re-run here for
+  `slotLinkBeforeSpawn`'s four), because the stub `te status` named a state
+  directory with no record and the seed ended as "nothing" before the
+  check. A case on that harness now
+  has `te status` name a state directory under `/home/node/.tokeneconomizer`
+  whose `untool_applied.json` lists `WebFetch`, answered by wrapping
+  `fs.readFileSync` for that one path (the directory cannot be made from a
+  test under this container's read-only home, and a test should not write
+  into a real install's), and replaces the slot with a link to a directory
+  outside the mount as the stub `status` child exits. With the check
+  removed `te cli --cwd <slot> --host claude toolprune apply WebFetch` was
+  spawned and the case failed; with it nothing is spawned after the plant,
+  the target's listing is unchanged, the run fails with `iterations` 0 and
+  its log says the deny list "was not copied into this checkout: the
+  checkout at <slot>", which here only the second check can say, the first
+  having been passed before `status` ran. Removing the first check fails the
+  earlier seed case and not this one. `slotLinkBeforeSpawn.test.ts`' last
+  `describe`. Caveat: the plugin is a stub, so what a real `apply` would
+  write into the link's target is not observed, only that it is not spawned;
+  and the record read is answered in-process, not read off a real state
+  directory.
+
 ## Not yet verified by hand
 
 - **Where a link planted between a slot's `lstat` and git's own `mkdir`
@@ -243,14 +271,3 @@ Split out of [security-and-sandboxing-server-git-directories.md](security-and-sa
   replaces the slot with a link to another checkout of the branch when the
   first `rev-parse --abbrev-ref HEAD` in it is spawned, then read where
   `commitPending`'s `add -A` ran.
-
-- **Whether `toolprune apply` runs through a link planted between the
-  seed's `te status` and its `apply`.** Board task `2dbe18b7`. Inferred:
-  no, since the seed asks `isSlotDirectory` again with no `await` before
-  `apply` is spawned. Not driven because reaching `apply` needs `te
-  status` to name a state directory under the image's fixed
-  `/home/node/.tokeneconomizer` holding an `untool_applied.json` with a
-  tool to seed. Settle in the image on `slotLinkBeforeSpawn.test.ts`'
-  harness with such a record planted there and the stub `te` planting the
-  link when `status` is spawned, then check that no `apply` was spawned
-  and the target has no `.claude/settings.local.json`.
