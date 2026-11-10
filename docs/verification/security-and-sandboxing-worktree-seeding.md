@@ -147,6 +147,24 @@ The rules these entries back are in [docs/agent/security/worktree-seeding.md](..
   and carrying its uncommitted changes onto the run's branch is inferred
   from the copy's case, not driven.
 
+- **A directory of the repository the seed walk could not read was
+  reported as "nothing to seed" before the change and is named with its
+  errno after it, 2026-11-10.** Board task `c19b60b1`, git 2.39.5, run as
+  uid 1000. Driven through the real `createRun` and run loop on
+  `slotLinkAfterCycle.test.ts`' harness, describe "a checkout's seed
+  walk": the repository's `config` is made mode 000 with `config/.env`
+  the only seed glob. Against `e48d938c`'s source the checkout's line
+  ended `(nothing to seed)` and no other line named the directory. With
+  the change a line reads "Not seeded, because the directory could not be
+  read: config/ (EACCES: permission denied, scandir '<repo>/config'). No
+  seed file under it was looked for, and the run carries on without
+  them." and the checkout's line ends `(nothing seeded: 1 left out, named
+  below)`. Drive with `npx tsc -p tsconfig.test.json --outDir
+  .test-build/<tag> && node --test --test-name-pattern="seed walk"
+  .test-build/<tag>/lib/slotLinkAfterCycle.test.js`. Caveat: EACCES only;
+  an EIO or ENOTDIR takes the same branch in code and was not produced,
+  and an ENOENT staying quiet is read in code, not driven.
+
 ## Not yet verified by hand
 
 - **That a seed file lands owned by the agent uid, re-owned through its
@@ -180,3 +198,12 @@ The rules these entries back are in [docs/agent/security/worktree-seeding.md](..
   a repository whose seed glob names `secrets/dev.json` with `secrets/`
   ignored whole, then `stat -c '%u:%g %a' <slot>/secrets` against
   `UF_AGENT_UID`/`UF_AGENT_GID`, and `touch <slot>/secrets/x` as that uid.
+
+- **Whether the server can fail to read a directory of the operator's
+  repository under compose, where it runs as root.** Board task
+  `c19b60b1`. Root reads a mode-000 directory, so the test's way of
+  making the walk fail does not apply there; an I/O error, a root-squashed
+  network mount or a FUSE mount that refuses root would. Settle with
+  `docker compose up --build`, a repository on such a mount with a
+  directory the seed glob names, and an isolated run, then read the run's
+  log for the "could not be read" line.

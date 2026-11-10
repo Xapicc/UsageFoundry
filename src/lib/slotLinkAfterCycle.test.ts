@@ -1537,3 +1537,50 @@ describe("a checkout's seed directories", () => {
     assert.match(checkout, /\(nothing seeded: 2 left out, named below\)$/);
   });
 });
+
+describe("a checkout's seed walk", () => {
+  // Root reads a mode-000 directory, so the case only means something run as
+  // anyone else; under compose the server is root and this cannot happen this
+  // way, which is why it is a skip and not a failure.
+  const asRoot = process.getuid?.() === 0;
+
+  it("names a directory of the repository it could not read, and does not call the repository empty", { skip: asRoot && "root reads a mode-000 directory" }, async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "seed-unreadable"));
+    const config = path.join(repo, "config");
+    fs.mkdirSync(config);
+    fs.writeFileSync(path.join(config, "app.json"), "{}\n");
+    fs.writeFileSync(path.join(repo, ".gitignore"), "config/.env\n");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "config");
+    fs.writeFileSync(path.join(config, ".env"), "SECRET=operator\n");
+    saveSettings({ isolationCopyGlobsByRepo: { [repo]: ["config/.env"] } });
+
+    fs.chmodSync(config, 0o000);
+    let id = "";
+    try {
+      id = orchestrator.createRun({
+        folder: "seed-unreadable",
+        mountId: null,
+        prompt: "seed",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        isolate: true,
+      }).id;
+      await settled(id);
+    } finally {
+      fs.chmodSync(config, 0o755);
+    }
+    const run = orchestrator.getRun(id)!;
+    assert.equal(run.isolation, "worktree");
+    assert.equal(fs.existsSync(path.join(run.worktree_path!, "config", ".env")), false);
+
+    const lines = logLines(id);
+    const unread = lines.find((line) => line.startsWith("Not seeded, because the directory could not be read: "));
+    assert.ok(unread !== undefined, `no line naming the directory the walk could not read, in:\n${lines.join("\n")}`);
+    assert.ok(unread.startsWith("Not seeded, because the directory could not be read: config/ (EACCES: "), unread);
+    const checkout = lines.find((line) => line.startsWith("Working in an isolated checkout on branch "));
+    assert.ok(checkout !== undefined, `no checkout line, in:\n${lines.join("\n")}`);
+    assert.doesNotMatch(checkout, /nothing to seed|matched none of/);
+    assert.match(checkout, /\(nothing seeded: 1 left out, named below\)$/);
+  });
+});

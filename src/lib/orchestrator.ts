@@ -3997,8 +3997,17 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
     settings.isolationCopyGlobsByRepo,
     WORKSPACE_MOUNTS,
   );
-  const { copied, throughLink, throughRepositoryLink, failed } = seedWorktree(repoRoot, slotPath, seeding.globs);
-  const leftOut = [...throughLink, ...throughRepositoryLink, ...failed.map(({ file }) => file)];
+  const { copied, throughLink, throughRepositoryLink, failed, unreadable } = seedWorktree(
+    repoRoot,
+    slotPath,
+    seeding.globs,
+  );
+  const leftOut = [
+    ...throughLink,
+    ...throughRepositoryLink,
+    ...failed.map(({ file }) => file),
+    ...unreadable.map(({ file }) => file),
+  ];
   // Only asked when nothing was copied: it is a git spawn, and the question it
   // answers — "did this repository have something to seed?" — has no reader
   // once something was seeded.
@@ -4038,6 +4047,14 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
       `Not seeded, because copying it failed: ${failed.map(({ file, reason }) => `${file} (${reason})`).join(", ")}. ` +
         "The run carries on without it.",
       { worktree: slotPath, notSeeded: failed.map(({ file }) => file) },
+    );
+  }
+  if (unreadable.length > 0) {
+    log(
+      run.id,
+      `Not seeded, because the directory could not be read: ${unreadable.map(({ file, reason }) => `${file} (${reason})`).join(", ")}. ` +
+        "No seed file under it was looked for, and the run carries on without them.",
+      { worktree: slotPath, repo: repoRoot, notSeeded: unreadable.map(({ file }) => file) },
     );
   }
 
@@ -4450,16 +4467,28 @@ export function copyGlobsFor(
  * reason the links are: its absence from the `(copied …)` clause was the only
  * trace, and the run then spends a billed cycle on a checkout the operator
  * believes is configured.
+ *
+ * A directory of the repository the walk could not read is returned as
+ * `unreadable`, written with its `/` as a refused one is, for that reason
+ * again: the walk saw it as empty, so every seed file under it was never
+ * planned, and nothing else would name it.
  */
 function seedWorktree(
   repoRoot: string,
   slotPath: string,
   globs: string[],
-): { copied: string[]; throughLink: string[]; throughRepositoryLink: string[]; failed: SeedFailure[] } {
+): {
+  copied: string[];
+  throughLink: string[];
+  throughRepositoryLink: string[];
+  failed: SeedFailure[];
+  unreadable: SeedFailure[];
+} {
   const copied: string[] = [];
   const throughLink: string[] = [];
   const throughRepositoryLink: string[] = [];
   const failed: SeedFailure[] = [];
+  const unreadable: SeedFailure[] = [];
   const realSlot = fs.realpathSync(slotPath);
 
   const planned = planSeedCopies(globs, (relDir) => {
@@ -4472,7 +4501,13 @@ function seedWorktree(
       return fs
         .readdirSync(path.join(repoRoot, relDir), { withFileTypes: true })
         .map((e) => ({ name: e.name, isFile: e.isFile(), isDirectory: e.isDirectory() }));
-    } catch {
+    } catch (err) {
+      // ENOENT is a directory gone since the walk listed it, which has nothing
+      // left to seed. Anything else — EACCES, EIO, ENOTDIR — is one that is
+      // there and could not be read.
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        unreadable.push({ file: `${relDir || "."}/`, reason: seedFailureReason(err) });
+      }
       return [];
     }
   });
@@ -4502,7 +4537,7 @@ function seedWorktree(
       failed.push({ file: rel, reason: seedFailureReason(err) });
     }
   }
-  return { copied, throughLink, throughRepositoryLink, failed };
+  return { copied, throughLink, throughRepositoryLink, failed, unreadable };
 }
 
 /** A seed file the copy gave up on, and what the failure said. */
@@ -4657,9 +4692,10 @@ async function unseededIgnoredFiles(repoRoot: string): Promise<string[]> {
 
 /**
  * `ignored` without the files the seed matched and then left out — refused for a
- * link or failed to copy — each of which the log names in a line of its own.
+ * link, failed to copy, or under a directory it could not read — each of which
+ * the log names in a line of its own.
  *
- * A directory the seed refused is an entry ending in `/` (`"./"` for the
+ * A directory the seed refused or could not read is an entry ending in `/` (`"./"` for the
  * repository root itself), and takes every file under it, because the walk
  * never listed them.
  */
@@ -4680,8 +4716,9 @@ export function withoutLeftOut(ignored: string[], leftOut: string[]): string[] {
  * makes on the branch inventory. "Nothing to seed" is a fact about the
  * repository; "nothing matched" is a fact about the list, and only one of them
  * is something the operator can fix. A third thing is true of a file the list
- * did match and the seed then left out, for a link or a failed copy: neither of
- * those, and the lines after this one name it. `leftOut` is how many such
+ * did match and the seed then left out, for a link, a failed copy or a
+ * directory it could not read: neither of those, and the lines after this one
+ * name it. `leftOut` is how many such
  * entries there are, and `unseeded` must not contain them, or the clause tells
  * the operator their list is wrong when it matched.
  */
