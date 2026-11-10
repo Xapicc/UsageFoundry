@@ -103,7 +103,8 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 
 ## [The prior-read pointer and its holdout](run-lifecycle/prior-read-pointer.md)
 
-- A run's first prompt names the files earlier runs on its repository opened most, on half of all runs, as a fact rather than an instruction.
+- The pointer ended on 2026-11-10: no run is sent the block or dealt an arm any more, and everything below describes the experiment as it ran.
+- A run's first prompt named the files earlier runs on its repository opened most, on half of all runs, as a fact rather than an instruction.
 - Its slot is the last orientation before the task, on the session-less branch only.
 - The list is one object per repository, taken once, and no pointer's reads are in it (2026-10-31).
 - It is resolved once per segment, synchronously, beside `githubTokenFor` and after `ensureWorktree`.

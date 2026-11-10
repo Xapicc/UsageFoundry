@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
 
-import { inHoldout, priorReadRanking, repoRelative, type PriorReadRow } from "./priorReads";
+import {
+  PRIOR_READS_ENDED_AT,
+  inHoldout,
+  priorReadRanking,
+  priorReadsConsidered,
+  priorReadsFor,
+  repoRelative,
+  type PriorReadRow,
+} from "./priorReads";
 
 /**
  * Covers the prior-read pointer's ranking, its holdout and the relativisation
@@ -172,5 +180,25 @@ describe("inHoldout", () => {
       if (inHoldout(id) === bare(id)) agree += 1;
     }
     assert.ok(agree > 1880 && agree < 2120, `${agree} of 4000 agree`);
+  });
+});
+
+describe("the pointer's end", () => {
+  // Silent either way: a run past the end that is still considered is dealt a
+  // derived arm by the export for a block it was never sent, and one before it
+  // that is dropped loses its place in the comparison already recorded.
+  const run = { repository: "/w/R", provider: "claude", originRef: null };
+
+  it("considers a run created before the end and none created at or after it", () => {
+    assert.equal(priorReadsConsidered({ ...run, createdAt: PRIOR_READS_ENDED_AT - 1 }), true);
+    assert.equal(priorReadsConsidered({ ...run, createdAt: PRIOR_READS_ENDED_AT }), false);
+    assert.equal(priorReadsConsidered({ ...run, createdAt: PRIOR_READS_ENDED_AT + 86_400_000 }), false);
+  });
+
+  it("sends nothing after the end, to a run created before it as well", () => {
+    const asked = { ...run, runId: randomUUID(), root: "/w/R", continuesRun: null };
+    const before = PRIOR_READS_ENDED_AT - 86_400_000;
+    assert.equal(priorReadsFor({ ...asked, createdAt: before, now: PRIOR_READS_ENDED_AT }), null);
+    assert.equal(priorReadsFor({ ...asked, createdAt: PRIOR_READS_ENDED_AT, now: PRIOR_READS_ENDED_AT + 1 }), null);
   });
 });

@@ -202,6 +202,19 @@ export interface PriorReads {
 export const PRIOR_READS_SHIPPED_AT = Date.UTC(2026, 9, 17, 20, 14, 46);
 
 /**
+ * When the pointer ended, by the operator's decision on 2026-11-10: what a run
+ * is told about earlier work now comes from a plugin the operator enables, and
+ * this block was the one piece of app-written knowledge with no switch.
+ *
+ * An instant and not a setting, for the reason there never was a setting: a
+ * toggle would be an arm nobody randomised. A run created at or after it is in
+ * neither arm (`priorReadsConsidered`), so the export does not deal it a
+ * derived arm for a block it could never have been sent, and the read-back
+ * stays the comparison of the runs before it. Moving it re-labels those runs.
+ */
+export const PRIOR_READS_ENDED_AT = Date.UTC(2026, 10, 10, 12, 35, 0);
+
+/**
  * Entries a snapshot keeps, against the 20 a run is shown: a file that has been
  * deleted or moved since costs its place, and the next entry takes it. The
  * snapshot is one fixed object, and the existence filter is the only thing that
@@ -323,9 +336,13 @@ export function priorReadsFor(o: {
   /** For a test; the run loop leaves it. */
   now?: number;
 }): PriorReads | null {
+  const now = o.now ?? Date.now();
+  // Asked of the clock as well as of the run: a run created before the end that
+  // opens a conversation after it is sent nothing either, and records nothing.
+  if (now >= PRIOR_READS_ENDED_AT) return null;
   if (!o.root || !priorReadsConsidered(o)) return null;
   const { arm, basis } = holdoutArmFor(o.runId, o.continuesRun);
-  const snapshot = snapshotFor(o.repository!, o.now ?? Date.now());
+  const snapshot = snapshotFor(o.repository!, now);
   if (snapshot === null) return { arm, basis, treatment: "snapshot-pending", paths: [] };
   return {
     arm,
@@ -440,10 +457,12 @@ export function recordLiveSiblings(runId: string, repository: string): void {
  * directory the paths are checked against — which needs the checkout on disk.
  */
 export function priorReadsConsidered(o: {
+  createdAt: number;
   repository: string | null;
   provider: string | null;
   originRef: string | null;
 }): boolean {
+  if (o.createdAt >= PRIOR_READS_ENDED_AT) return false;
   if (!o.repository) return false;
   if (o.provider === "codex" || o.provider === "local") return false;
   if (o.originRef?.startsWith("dreaming:")) return false;

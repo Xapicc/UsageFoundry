@@ -524,7 +524,8 @@ describe("a repository's fixed list", () => {
   it("is the same object for every later run, whatever has been read since", () => {
     run({ id: "snap-later", createdAt: SHIPPED + 6 * DAY, repo });
     reads("snap-later", SHIPPED + 6 * DAY, "later.ts", "later.ts", "later.ts");
-    const again = considered({ runId: "another-run", now: SHIPPED + 30 * DAY });
+    // Twenty days on and not thirty: thirty is past `PRIOR_READS_ENDED_AT`, after which nothing is sent.
+    const again = considered({ runId: "another-run", now: SHIPPED + 20 * DAY });
     assert.equal(again?.treatment, `snapshot@${SHIPPED + 10 * DAY}`, "still the first snapshot");
     assert.ok(!again?.paths.some((p) => p.path === "later.ts"));
     assert.equal(count("SELECT COUNT(*) AS n FROM prior_read_snapshots WHERE repository = ?", repo), 1);

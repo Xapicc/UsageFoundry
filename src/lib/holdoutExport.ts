@@ -369,11 +369,21 @@ function repositoryOf(run: Pick<RunColumns, "folder_repo" | "repo_root">): strin
  * pointer does not consider.
  */
 function armOf(
-  run: Pick<RunColumns, "id" | "folder_repo" | "repo_root" | "provider" | "origin_ref" | "continues_run">,
+  run: Pick<
+    RunColumns,
+    "id" | "created_at" | "folder_repo" | "repo_root" | "provider" | "origin_ref" | "continues_run"
+  >,
   exported: Map<string, string | null>,
 ): string | null {
   if (exported.has(run.id)) return exported.get(run.id)!;
-  if (!priorReadsConsidered({ repository: repositoryOf(run), provider: run.provider, originRef: run.origin_ref })) {
+  if (
+    !priorReadsConsidered({
+      createdAt: run.created_at,
+      repository: repositoryOf(run),
+      provider: run.provider,
+      originRef: run.origin_ref,
+    })
+  ) {
     return null;
   }
   return holdoutArmFor(run.id, run.continues_run).arm;
@@ -508,6 +518,7 @@ function exportRun(id: string, now: number, vaultRootNow: string | null, counter
   // marks the second so the analysis can leave those rows out of anything that
   // depends on the arm having been the one that was acted on.
   const considered = priorReadsConsidered({
+    createdAt: run.created_at,
     repository,
     provider: run.provider,
     originRef: run.origin_ref,
