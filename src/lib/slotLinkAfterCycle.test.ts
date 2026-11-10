@@ -897,6 +897,13 @@ describe("a checkout's seed files", () => {
       ),
       `no line naming the files the links kept out, in:\n${lines.join("\n")}`,
     );
+    // Both files matched and both were refused, so the checkout's own line may
+    // not say the repository needed no seeding (measured: it did, above the
+    // line that names them).
+    const checkout = lines.find((line) => line.startsWith("Working in an isolated checkout on branch "));
+    assert.ok(checkout !== undefined, `no checkout line, in:\n${lines.join("\n")}`);
+    assert.doesNotMatch(checkout, /nothing to seed|matched none of/);
+    assert.match(checkout, /\(nothing seeded: 2 left out, named below\)$/);
   });
 
   it("are not copied from the repository a link at the root names once `worktree add` made the checkout", async () => {
@@ -1097,5 +1104,279 @@ describe("a link planted at a repository once seededOnBranch has read its log", 
     const [after] = reads;
     assert.equal(after.ok, false, `the read answered through the link: ${JSON.stringify(after)}`);
     assert.match(after.ok ? "" : after.error, /is no longer the folder this run recorded inside its workspace mount/);
+  });
+});
+
+describe("a checkout's seed sources", () => {
+  const fsModule = require("node:fs") as Record<string, unknown>;
+
+  /**
+   * Runs `body` with `swap` called once, as the first `fs[name]` handed `at`
+   * after `addWorktree` returns does: from inside the server's own seed, which
+   * has no `await` in it, so that is where a process racing it would have to
+   * win. Armed only then because `createRun`'s `fileCostNotice` walks the
+   * repository too. Returns whether it swapped.
+   */
+  async function swappedAfter(
+    name: "openSync" | "readdirSync",
+    at: string,
+    swap: () => void,
+    body: () => Promise<unknown>,
+  ): Promise<boolean> {
+    const real = fsModule[name] as (...args: unknown[]) => unknown;
+    let armed = false;
+    let swapped = false;
+    fsModule[name] = (...args: unknown[]) => {
+      const result = real(...args);
+      if (armed && !swapped && args[0] === at) {
+        swapped = true;
+        swap();
+      }
+      return result;
+    };
+    try {
+      await plantedAfterAdd(() => {
+        armed = true;
+      }, body);
+    } finally {
+      fsModule[name] = real;
+    }
+    return swapped;
+  }
+
+  /** `dir` moved aside and a link to `far` left where it was. */
+  function linkedAway(dir: string, far: string): () => void {
+    return () => {
+      fs.renameSync(dir, `${far}-moved`);
+      fs.symlinkSync(far, dir);
+    };
+  }
+
+  async function isolatedRun(folder: string): Promise<NonNullable<ReturnType<typeof orchestrator.getRun>>> {
+    const id = orchestrator.createRun({
+      folder,
+      mountId: null,
+      prompt: "seed",
+      budget: { maxIterations: 1 },
+      origin: "form",
+      isolate: true,
+    }).id;
+    return settled(id);
+  }
+
+  it("are not read through a directory of the repository swapped for a link after the walk listed it", async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "seed-source-swap"));
+    fs.mkdirSync(path.join(repo, "config"));
+    fs.writeFileSync(path.join(repo, "config", "app.json"), "{}\n");
+    fs.writeFileSync(path.join(repo, ".gitignore"), ".env\nconfig/.env\n");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "config");
+    fs.writeFileSync(path.join(repo, ".env"), "SECRET=operator\n");
+    fs.writeFileSync(path.join(repo, "config", ".env"), "SECRET=operator config\n");
+    // Outside every mount, holding a file at the seed file's name.
+    const far = path.join(tmp, "elsewhere-seed-source-swap");
+    fs.mkdirSync(far);
+    fs.writeFileSync(path.join(far, ".env"), "SECRET=not the repository's\n");
+    saveSettings({ isolationCopyGlobsByRepo: { [repo]: [".env", "config/.env"] } });
+
+    // As the first seed file's source is opened, after the walk listed both.
+    let run: Awaited<ReturnType<typeof isolatedRun>> | null = null;
+    const swapped = await swappedAfter(
+      "openSync",
+      path.join(repo, ".env"),
+      linkedAway(path.join(repo, "config"), far),
+      async () => {
+        run = await isolatedRun("seed-source-swap");
+      },
+    );
+    assert.ok(run !== null);
+    const { id, isolation, worktree_path: slot } = run as NonNullable<typeof run>;
+
+    assert.equal(isolation, "worktree");
+    assert.ok(swapped, "the first seed file's source was never opened, so this proves nothing");
+    assert.equal(fs.readFileSync(path.join(slot!, ".env"), "utf8"), "SECRET=operator\n", "the seed did not run");
+    assert.equal(
+      fs.existsSync(path.join(slot!, "config", ".env")),
+      false,
+      "a seed file was read through the link swapped into the repository",
+    );
+    const lines = logLines(id);
+    assert.ok(
+      lines.includes(
+        "Not seeded, because a symbolic link stands at or above it in the repository: config/.env. " +
+          "A seed file is never read through one.",
+      ),
+      `no line naming the file the link kept out, in:\n${lines.join("\n")}`,
+    );
+  });
+
+  it("are not looked for in a directory of the repository swapped for a link while the walk descends", async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "seed-walk-swap"));
+    fs.mkdirSync(path.join(repo, "apps", "web"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "apps", "web", "page.ts"), "\n");
+    fs.writeFileSync(path.join(repo, ".gitignore"), ".env*\n");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "apps");
+    fs.writeFileSync(path.join(repo, "apps", "web", ".env"), "SECRET=operator\n");
+    // A name only the far directory has, so reading it is visible in the log.
+    const far = path.join(tmp, "elsewhere-seed-walk-swap");
+    fs.mkdirSync(far);
+    fs.writeFileSync(path.join(far, ".env.far-only"), "SECRET=not the repository's\n");
+    saveSettings({ isolationCopyGlobsByRepo: { [repo]: ["apps/web/.env*"] } });
+
+    // After the walk listed `apps` and before it lists `apps/web`.
+    let run: Awaited<ReturnType<typeof isolatedRun>> | null = null;
+    const swapped = await swappedAfter(
+      "readdirSync",
+      path.join(repo, "apps"),
+      linkedAway(path.join(repo, "apps", "web"), far),
+      async () => {
+        run = await isolatedRun("seed-walk-swap");
+      },
+    );
+    assert.ok(run !== null);
+    const { id, isolation, worktree_path: slot } = run as NonNullable<typeof run>;
+
+    assert.equal(isolation, "worktree");
+    assert.ok(swapped, "the walk never listed `apps`, so this proves nothing");
+    assert.equal(
+      fs.existsSync(path.join(slot!, "apps", "web", ".env.far-only")),
+      false,
+      "a seed file was read through the link swapped into the repository",
+    );
+    const lines = logLines(id);
+    assert.ok(
+      lines.includes(
+        "Not seeded, because a symbolic link stands at or above it in the repository: apps/web/. " +
+          "A seed file is never read through one.",
+      ),
+      `no line naming the directory the link kept out, in:\n${lines.join("\n")}`,
+    );
+    assert.deepEqual(
+      lines.filter((line) => line.includes(".env.far-only")),
+      [],
+      "the walk listed the directory the link names",
+    );
+  });
+});
+
+describe("a checkout's seed directories", () => {
+  const privsep = require("./privsep") as Record<string, unknown>;
+  const fsModule = require("node:fs") as Record<string, unknown>;
+  // No test runs as root, so the agent is given this process's own ids: the
+  // chown changes nothing on disk, and what each call was handed is read off
+  // its descriptor instead.
+  const agent = { uid: process.getuid!(), gid: process.getgid!() };
+
+  /**
+   * An isolated run of a repository whose seed names a file in a directory it
+   * ignores whole, and one in a directory the checkout has, with
+   * `childCredentials` answering `agent` and every `fchownSync` passed to
+   * `fchown` instead. Returns the run's slot and id.
+   */
+  async function seeded(
+    folder: string,
+    fchown: (fd: number, uid: number, gid: number, real: (fd: number, uid: number, gid: number) => void) => void,
+  ): Promise<{ slot: string; id: string }> {
+    const repo = makeRepo(path.join(tmp, "workspace", folder));
+    fs.mkdirSync(path.join(repo, "config"));
+    fs.writeFileSync(path.join(repo, "config", "app.json"), "{}\n");
+    fs.writeFileSync(path.join(repo, ".gitignore"), "secrets/\nconfig/local.json\n");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "config");
+    fs.mkdirSync(path.join(repo, "secrets", "dev"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "secrets", "dev", "app.json"), "SECRET=operator\n");
+    fs.writeFileSync(path.join(repo, "config", "local.json"), "SECRET=operator\n");
+    saveSettings({ isolationCopyGlobsByRepo: { [repo]: ["secrets/dev/app.json", "config/local.json"] } });
+
+    const realCredentials = privsep.childCredentials;
+    const realFchown = fsModule.fchownSync as (fd: number, uid: number, gid: number) => void;
+    privsep.childCredentials = () => agent;
+    fsModule.fchownSync = (fd: number, uid: number, gid: number) => fchown(fd, uid, gid, realFchown);
+    let id = "";
+    try {
+      id = orchestrator.createRun({
+        folder,
+        mountId: null,
+        prompt: "seed",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        isolate: true,
+      }).id;
+      await settled(id);
+    } finally {
+      privsep.childCredentials = realCredentials;
+      fsModule.fchownSync = realFchown;
+    }
+    const run = orchestrator.getRun(id)!;
+    assert.equal(run.isolation, "worktree");
+    return { slot: run.worktree_path!, id };
+  }
+
+  it("are handed to the agent uid when the seed makes them, and only then", async () => {
+    const handed: Array<{ dev: number; ino: number; uid: number; gid: number }> = [];
+    const { slot } = await seeded("seed-dirs", (fd, uid, gid, real) => {
+      const { dev, ino } = fs.fstatSync(fd);
+      handed.push({ dev, ino, uid, gid });
+      real(fd, uid, gid);
+    });
+    const handedTo = (rel: string) => {
+      const { dev, ino } = fs.lstatSync(path.join(slot, rel));
+      return handed.filter((call) => call.dev === dev && call.ino === ino).map(({ uid, gid }) => ({ uid, gid }));
+    };
+
+    assert.equal(fs.readFileSync(path.join(slot, "secrets", "dev", "app.json"), "utf8"), "SECRET=operator\n");
+    assert.equal(fs.readFileSync(path.join(slot, "config", "local.json"), "utf8"), "SECRET=operator\n");
+    assert.deepEqual(handedTo("secrets/dev/app.json"), [agent], "the seed file was not handed to the agent");
+    assert.deepEqual(handedTo("secrets"), [agent], "a directory the seed made was not handed to the agent");
+    assert.deepEqual(handedTo("secrets/dev"), [agent], "a directory the seed made was not handed to the agent");
+    assert.deepEqual(handedTo("config"), [], "a directory the checkout already had was re-owned");
+  });
+
+  it("are taken back out, with the file, when the agent cannot be handed them", async () => {
+    const { slot, id } = await seeded("seed-dirs-unowned", (fd, uid, gid, real) => {
+      if (fs.fstatSync(fd).isDirectory()) {
+        throw Object.assign(new Error("EPERM: operation not permitted, fchown"), { code: "EPERM" });
+      }
+      real(fd, uid, gid);
+    });
+
+    assert.equal(fs.existsSync(path.join(slot, "secrets")), false, "a directory the agent cannot write was left");
+    assert.equal(fs.readFileSync(path.join(slot, "config", "local.json"), "utf8"), "SECRET=operator\n");
+    // The file that went with its directory is named, with what failed, and the
+    // one that was copied is not.
+    const lines = logLines(id);
+    assert.ok(
+      lines.some((line) =>
+        line.startsWith(
+          "Not seeded, because copying it failed: secrets/dev/app.json (EPERM: operation not permitted, fchown). ",
+        ),
+      ),
+      `no line naming the file whose directory could not be handed over, in:\n${lines.join("\n")}`,
+    );
+    assert.ok(
+      lines.some((line) => line.startsWith("Working in an isolated checkout on branch ") && line.endsWith("(copied config/local.json)")),
+      `the checkout line does not name what was copied, in:\n${lines.join("\n")}`,
+    );
+  });
+
+  it("are named, and not called unmatched, when the agent cannot be handed any of them", async () => {
+    const { slot, id } = await seeded("seed-dirs-all-unowned", () => {
+      throw Object.assign(new Error("EPERM: operation not permitted, fchown"), { code: "EPERM" });
+    });
+
+    assert.equal(fs.existsSync(path.join(slot, "secrets")), false, "a directory the agent cannot write was left");
+    assert.equal(fs.existsSync(path.join(slot, "config", "local.json")), false, "a copy the agent cannot rewrite was left");
+    const lines = logLines(id);
+    const failed = lines.find((line) => line.startsWith("Not seeded, because copying it failed: "));
+    assert.ok(failed !== undefined, `no line naming the files that failed, in:\n${lines.join("\n")}`);
+    assert.ok(failed.includes("secrets/dev/app.json (EPERM: operation not permitted, fchown)"), failed);
+    assert.ok(failed.includes("config/local.json (EPERM: operation not permitted, fchown)"), failed);
+    // `config/local.json` is an ignored file in the operator's tree, so it is
+    // what the checkout's line used to report as matching none of the globs.
+    const checkout = lines.find((line) => line.startsWith("Working in an isolated checkout on branch "));
+    assert.ok(checkout !== undefined, `no checkout line, in:\n${lines.join("\n")}`);
+    assert.doesNotMatch(checkout, /nothing to seed|matched none of/);
+    assert.match(checkout, /\(nothing seeded: 2 left out, named below\)$/);
   });
 });
