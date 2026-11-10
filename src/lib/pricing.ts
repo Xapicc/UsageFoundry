@@ -500,8 +500,14 @@ function rateFor(
  * user reaches for to bound spend silently stops existing at exactly the
  * moment a new model ships.
  *
- * Only `evaluateBudget` reads this. The dashboard keeps reporting the $0 floor
- * and naming the model, so no figure shown to a user is ever a guess.
+ * `evaluateBudget` does not call this; it reads `WindowState.guardFraction`,
+ * which `windows.ts` builds from the `UsageEntry.costGuardUSD` that
+ * `transcripts.ts` prices with it per request. `chatStream.ts` calls it too,
+ * pricing a chat turn's streamed usage for a turn that reports no cost. No
+ * component draws the dollar figure: the dashboard keeps reporting the $0
+ * floor and naming the model, so no *dollar amount* shown to a user is ever a
+ * guess. Its ratio is drawn, as the hatched band past the solid fill
+ * (`UsagePeriods.tsx`, `RunAgentCost.tsx`'s upper share).
  *
  * The same asymmetry applies a second time, to cache creation the record
  * declared no TTL for: `costOf` charges it at 1.25x and this charges the 2.00x

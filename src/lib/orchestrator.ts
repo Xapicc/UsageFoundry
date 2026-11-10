@@ -11515,10 +11515,11 @@ async function buildCurrentSnapshot(): Promise<UsageSnapshot> {
  * **It returns both sides of the display-versus-guard split, because a killed
  * cycle is exactly where collapsing them costs money.** `costUSD` is the
  * displayed figure and it is what `spent_usd_est` and the run's own log carry;
- * `costGuardUSD` charges an unpriced model the fallback rate and is what the
- * pre-cycle check, the live ticker and `--max-budget-usd`'s remainder read.
- * Summing `costUSD` alone left the guard side of a run on an unpriced model at
- * $0 however much it burned — so `maxRunCostUSD` could never fire on a run
+ * `costGuardUSD` is the same turns priced as `guardCostOf` prices them (an
+ * unpriced model at the fallback rate, cache writes of unknown TTL at the
+ * dearer class) and is what the pre-cycle check, the live ticker and
+ * `--max-budget-usd`'s remainder read. Summing `costUSD` alone left the guard
+ * side of a run on an unpriced model at $0 however much it burned — so `maxRunCostUSD` could never fire on a run
  * whose cycles are always killed before they report, which is precisely the run
  * this function exists for. `metering.md`'s rule, at the one site that had it
  * backwards.
@@ -11926,9 +11927,10 @@ export async function startRun(id: string): Promise<void> {
   /**
    * The same recovered estimate charged at the guard rate, which is what every
    * `spentGuardUSD` below is built from. Separate from `spentEstUSD` for
-   * `costUSD`/`costGuardUSD`'s reason: an unpriced model contributes $0 to the
-   * displayed figure and the fallback rate to this one, so a run whose cycles
-   * are always killed before they report had a guard reading of exactly zero.
+   * `costUSD`/`costGuardUSD`'s reason: `guardCostOf` prices some turns dearer
+   * than `costOf` does, and an unpriced model contributes $0 to the displayed
+   * figure and the fallback rate to this one, so a run whose cycles are always
+   * killed before they report had a guard reading of exactly zero.
    *
    * Hydrated from `spent_usd_est` because that column is the *displayed*
    * estimate and there is no guard column beside it — so what survives a
@@ -13594,8 +13596,9 @@ export async function startRun(id: string): Promise<void> {
       // Two figures, and which one goes where is the point: `costUSD` is what
       // the run reports and what `spent_usd_est` stores, `costGuardUSD` is what
       // the next pre-cycle check and the next `--max-budget-usd` remainder are
-      // computed from. They differ only for an unpriced model, which is the
-      // case where taking the first for both leaves the guard at zero.
+      // computed from. They differ wherever `guardCostOf` prices dearer than
+      // `costOf`, and the unpriced model is the case where taking the first for
+      // both leaves the guard at zero.
       //
       // Gated on the provider too, and not only for tidiness: it reads Claude
       // Code's own transcripts under `CLAUDE_HOME`, keyed by session id. A Codex
