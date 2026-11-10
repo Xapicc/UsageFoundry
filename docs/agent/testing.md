@@ -44,7 +44,7 @@ Nineteen are renderings rather than functions — every `*.test.tsx` in the tree
 | `mountRootIsolation.test.ts` |  |
 | `repoRootLink.test.ts` |  |
 | `slotLeafLink.test.ts` |  |
-| `slotLinkAfterCycle.test.ts` |  |
+| `slotLinkAfterCycle.test.ts` | [land-verify] |
 | `slotLinkBeforeSpawn.test.ts` |  |
 | `slotLinkStampChain.test.ts` |  |
 | `slotProbes.test.ts` |  |
@@ -327,6 +327,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | Test file | Also in |
 |---|---|
 | `landGate.test.ts` |  |
+| `slotLinkAfterCycle.test.ts` | [slots] |
 
 ## [Deliver, and Push of the operator's branch](testing/delivery.md)
 
@@ -498,3 +499,4 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [local]: testing/local-provider.md
 [bodies]: testing/request-bodies-settings-and-run-streams.md
 [gates]: testing/workflow-gates.md
+[land-verify]: testing/land-verify-gate.md

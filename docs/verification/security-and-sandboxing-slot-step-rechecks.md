@@ -89,6 +89,30 @@ Kept apart from [security-and-sandboxing-server-git-slots.md](security-and-sandb
   test from a wrapped `spawn`, as in the entry above, and a plant in the
   synchronous lines between a check and the child it guards is not driven.
 
+- **A link planted at a switched slot as `switchBlocker`'s `diff-tree` was
+  spawned was followed by `runOnSwitchedBranch`'s `checkout` without the
+  new ask, and is not with it, 2026-11-10.** Board task `08cf95f8`, git
+  2.39.5, on `9ac4db3e`. This is the `checkout` the first entry lists as
+  not covered. A recorded run's slot is put on a later run's branch and
+  `verifyBranchForReview` is asked. The link is planted from inside
+  `spawn`, just after `switchBlocker`'s last git child (its `diff-tree`)
+  has started in the real slot, to a checkout of another repository on the
+  later run's branch that has the run's branch name out. With the new
+  `isSlotDirectory` ask turned into `if (false)` in the compiled build, the
+  far checkout's HEAD went from `uf/later-switched-blocker` to
+  `uf/switched-blocker`; the source was not run without the change, which
+  besides the ask only moves `switchBack`'s clause into `SLOT_LINKED_WHY`.
+  With the ask, no git child ran through the link, the far branch stayed
+  where it was, the command did not run, and the refusal was
+  `unswitchedReason`'s ending "because the checkout is no longer a
+  directory standing at its own path inside a workspace mount".
+  `slotLinkAfterCycle.test.ts`' describe "a link planted at a switched
+  slot once switchBlocker has read it". Caveat: planted from a wrapped
+  `spawn`, as above. `untrackedAt`'s synchronous `lstat`s between the
+  `diff-tree` and the ask still read through a link planted before them,
+  and `git()`'s probe children between the ask and the `checkout`'s spawn
+  are the window every containment check here keeps.
+
 ## Not yet verified by hand
 
 - **Whether the location fingerprint alone refuses a probed call whose

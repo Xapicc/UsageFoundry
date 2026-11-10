@@ -5163,6 +5163,13 @@ function inTheWayLine(first: string, inTheWay: readonly string[]): string {
   );
 }
 
+/**
+ * Why a borrowed slot is not switched, or not switched back, once
+ * `isSlotDirectory` turns it down: one clause for both, so they cannot drift.
+ */
+const SLOT_LINKED_WHY =
+  "the checkout is no longer a directory standing at its own path inside a workspace mount";
+
 /** The switch, the command and the switch back, in a slot already borrowed. */
 async function runOnSwitchedBranch(
   taken: TakenOverSlot,
@@ -5173,6 +5180,10 @@ async function runOnSwitchedBranch(
   const { path: slot, branch, holds } = taken;
   const blocker = await switchBlocker(taken);
   if (blocker) return notRun(unswitchedReason(taken, blocker, asker));
+  // `slotState` proved the slot ahead of `switchBlocker`'s reads, each a child
+  // of its own: a link planted while they ran would have the `checkout` below
+  // switch the far checkout's branch, and the command then run there.
+  if (!isSlotDirectory(slot)) return notRun(unswitchedReason(taken, SLOT_LINKED_WHY, asker));
 
   // `--no-overwrite-ignore` because git's default replaces an ignored file, and
   // a seeded `.env` or `local.settings.json` the later run holds at a path this
@@ -5208,16 +5219,15 @@ async function switchBack(slot: string, branch: string, holds: string): Promise<
   // Asked before each of the three, because this runs after the whole command
   // and a link planted at the slot since would have the `checkout` below switch
   // the far checkout's branch rather than this one's.
-  const linked = "the checkout is no longer a directory standing at its own path inside a workspace mount";
-  if (!isSlotDirectory(slot)) return left(linked);
+  if (!isSlotDirectory(slot)) return left(SLOT_LINKED_WHY);
   const head = await headBranchOf(slot, NO_CLOCK);
   if (head.branch !== branch) return left("its HEAD was moved while the command ran");
-  if (!isSlotDirectory(slot)) return left(linked);
+  if (!isSlotDirectory(slot)) return left(SLOT_LINKED_WHY);
   const status = await git(slot, ["status", "--porcelain", "-z"], { ...NO_CLOCK, trim: false });
   if (!status.ok || status.stdout !== "") {
     return left("the command left uncommitted paths in it, or git could not read them");
   }
-  if (!isSlotDirectory(slot)) return left(linked);
+  if (!isSlotDirectory(slot)) return left(SLOT_LINKED_WHY);
   const back = await git(slot, ["checkout", "-q", "--no-overwrite-ignore", holds, "--"], NO_CLOCK);
   if (!back.ok) left(`git would not switch it back: ${checkoutRefusalLine(back.stderr)}`);
 }
