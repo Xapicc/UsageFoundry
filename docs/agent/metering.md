@@ -48,6 +48,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - A projection is bounded by the window it was computed from, and a candidate past that horizon is dropped rather than clamped to it.
 - A window already at its ceiling has run out, whatever is burning.
 - A window the provider reported is projected at the rate its own reading implies, never against a typed ceiling.
+- The provider saying a window is full is projected at `now`, with no allowance and no rate.
 - Each window carries its own run-out, and the snapshot's minimum is never set against a reset.
 
 ## [A run's spend and the other spend readings](metering/run-spend-readings.md)

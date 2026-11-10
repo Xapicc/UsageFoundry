@@ -46,9 +46,12 @@ export interface OutlookWindow {
  * `planFraction` null and offers nothing, and neither does a reading of 0%.
  * Anything else is projectable exactly when it has a ceiling, which is when it
  * has a `fractionMetric`. The one case this cannot see is a provider reading
- * taken before the window had spent anything on this disk; `buildSnapshot`
- * offers no candidate for it and this calls it projectable, so for those few
- * minutes it reads "lasts to reset" where the honest answer is "unknown".
+ * below 100% taken before the window had spent anything on this disk;
+ * `buildSnapshot` offers no candidate for it and this calls it projectable, so
+ * for those few minutes it reads "lasts to reset" where the honest answer is
+ * "unknown". A reading at or past 100% is not in that case: `buildSnapshot`
+ * projects it at now with no allowance to scale, so it is projectable and
+ * `projectedAt` is set.
  */
 export function isProjectable(
   w: Pick<WindowStateDTO, "fractionMetric" | "planFraction">,

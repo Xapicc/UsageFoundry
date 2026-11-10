@@ -1113,6 +1113,9 @@ export function buildSnapshot(
   // window is not projected to run out, which is a different statement from
   // "it runs out exactly at the reset". Every one dropped is `null`, which the
   // dashboard already renders as no projection.
+  const withinReset = (at: number, resetsAt: number | null): number | null =>
+    resetsAt !== null && at > resetsAt ? null : at;
+
   const etaFor = (
     consumed: number,
     limit: number | null,
@@ -1127,9 +1130,10 @@ export function buildSnapshot(
     // all landed more than an hour ago — has a rate of zero, and a null there
     // reads as "lasts to reset" under a meter that says 100% or more.
     if (remaining > 0 && ratePerHour <= 0) return null;
-    const at =
-      remaining <= 0 ? now : now + (remaining / ratePerHour) * 3_600_000;
-    return resetsAt !== null && at > resetsAt ? null : at;
+    return withinReset(
+      remaining <= 0 ? now : now + (remaining / ratePerHour) * 3_600_000,
+      resetsAt,
+    );
   };
 
   // A window whose meter is the provider's percentage is projected against the
@@ -1140,26 +1144,42 @@ export function buildSnapshot(
   // end 8h out where $20 at 92% puts it ten minutes out. A model-scoped wall
   // offers nothing here (`planFraction` is null when one stands alone), since
   // its percentage is of Opus-only spend and the burn rate is all-model.
+  //
+  // The one exception is the provider saying the window is empty. That is a
+  // statement about the whole window and needs no allowance to scale or rate to
+  // divide by, so it is projected at `now` before `allowanceImpliedBy` is asked:
+  // that returns null for a window this disk has no spend from before the
+  // reading for — and the provider's percentage counts usage this disk never
+  // saw (claude.ai, another machine, another login), so a full window with an
+  // empty local history is an ordinary state, not a corner. It reads the
+  // provider's own `planFraction` and not `guardFraction`, which carries
+  // forward and also takes the model-scoped walls: a 100% Opus week under a
+  // 50% all-model meter is not this meter's run-out.
   const candidatesFor = (
     w: Omit<WindowState, "projectedExhaustionAt">,
     costLimit: number | null,
     tokenLimit: number | null,
     sinceFetchCostGuardUSD: number,
     resetsAt: number | null,
-  ): Array<number | null> =>
-    w.fractionMetric === "plan"
-      ? [
-          etaFor(
-            w.agg.costGuardUSD,
-            allowanceImpliedBy(w.planFraction, w.agg.costGuardUSD, sinceFetchCostGuardUSD),
-            burnGuardPerHour,
-            resetsAt,
-          ),
-        ]
-      : [
-          etaFor(w.costUSD, costLimit, burnCostPerHour, resetsAt),
-          etaFor(w.tokens, tokenLimit, burnTokensPerHour, resetsAt),
-        ];
+  ): Array<number | null> => {
+    if (w.fractionMetric !== "plan") {
+      return [
+        etaFor(w.costUSD, costLimit, burnCostPerHour, resetsAt),
+        etaFor(w.tokens, tokenLimit, burnTokensPerHour, resetsAt),
+      ];
+    }
+    if (w.planFraction !== null && w.planFraction >= 1) {
+      return [withinReset(now, resetsAt)];
+    }
+    return [
+      etaFor(
+        w.agg.costGuardUSD,
+        allowanceImpliedBy(w.planFraction, w.agg.costGuardUSD, sinceFetchCostGuardUSD),
+        burnGuardPerHour,
+        resetsAt,
+      ),
+    ];
+  };
 
   const earliest = (candidates: Array<number | null>): number | null => {
     const kept = candidates.filter((v): v is number => v !== null);

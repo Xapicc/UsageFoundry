@@ -123,6 +123,22 @@
   - read from `anthropic-ratelimit-unified-*` headers; emitted on change, not
     on a cadence; absent on API-key, Bedrock and Vertex sessions
 
+- **A provider window at 100% is projected at `now` whatever this disk holds,
+  measured 2026-11-10 on the compiled build of this branch:** a constructed
+  session reading of `utilization` 1 resetting in 2h, no typed ceilings,
+  `buildSnapshot` chained into `windowOutlook` and `outlookLine`. With no local
+  entries, with turns all newer than `fetchedAt` and idle, and with them
+  burning $10/h, the line now reads "Runs out now at <rate> — 2h before reset"
+  under "0% left"; the board task's own measurement of the build before the
+  change (not re-run here) was a null projection and "Lasts to reset" at
+  $0.00/h, $0.00/h and $10.00/h. 99% with the same local history still reads
+  "Lasts to reset at $0.00/h", as intended. `windows.test.ts`'s six new
+  cases that name this state fail on the old `candidatesFor` and pass on the
+  new, 78 of 78 in the file. **Caveat:** the readings are constructed; no live
+  response was taken at the wall, so that the real endpoint reaches
+  `utilization` 1 in this state is inferred from `fractionOfPercent` not
+  capping.
+
 ## Not yet verified by hand
 
 - **The instant Sonnet 5.5's cache read price fell is a choice, not a reading.**
@@ -205,3 +221,9 @@
 
 - **The Live from runs card, looked at on a real telemetry-enabled run**:
   whether it reads apart from the meters and moves within one cycle.
+
+- **What the usage endpoint sends when a window is full has not been read.**
+  `fractionOfPercent` keeps a percentage above 100, and the projection treats
+  1 and above alike, but every reading used above is constructed. Settle it by
+  polling `/api/usage` while a real window is at its wall and printing
+  `plan.session.utilization` and `plan.session.resetsAt` from each answer.

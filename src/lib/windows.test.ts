@@ -921,8 +921,10 @@ describe("projected exhaustion", () => {
     });
 
     it("projects a provider-reported window at 100% at now", () => {
-      // The provider caps its percentage at 1, so the allowance its reading
-      // implies is exactly what the window has spent and the headroom is zero.
+      // At exactly 100% the allowance the reading implies is what the window
+      // had spent at fetch, so the headroom is zero. (The provider does not
+      // cap its percentage there; the cases below cover a reading with no
+      // spend at fetch, where there is no allowance at all.)
       const snap = buildSnapshot(
         idleOver,
         { ...NO_LIMITS, sessionCostLimit: 1_000 },
@@ -938,6 +940,129 @@ describe("projected exhaustion", () => {
       assert.equal(snap.session.fractionMetric, "plan");
       assert.equal(snap.session.fraction, 1);
       assert.equal(snap.burnCostPerHour, 0);
+      assert.equal(snap.session.projectedExhaustionAt, now);
+    });
+  });
+
+  // The provider's percentage counts usage this disk never saw — claude.ai, a
+  // second machine, another login on the account — so a window can read 100%
+  // while every turn this disk holds for it landed after the reading. There is
+  // no spend at fetch to scale an allowance from, `allowanceImpliedBy` is null,
+  // and the window used to be projected null: "Lasts to reset" under a meter
+  // that reads "0% left".
+  describe("a provider window at 100% this disk has no spend before the reading for", () => {
+    // The session opened three hours ago and resets in two.
+    const planAt = (utilization: number, fetchedAt: number) => ({
+      session: { utilization, resetsAt: now + 2 * HOUR },
+      weekly: null,
+      scopedWeekly: [],
+      fetchedAt,
+    });
+    const weeklyAt = (utilization: number) => ({
+      session: null,
+      weekly: { utilization, resetsAt: now + 3 * 24 * HOUR },
+      scopedWeekly: [],
+      fetchedAt: now - 3 * HOUR,
+    });
+    const idleAfterReading = [entry(now - 2 * HOUR, 10)];
+    const burningAfterReading = [entry(now - 30 * 60_000, 10)];
+
+    it("projects it at now with no local entries at all", () => {
+      const snap = buildSnapshot([], NO_LIMITS, now, null, planAt(1, now - 3 * HOUR));
+      assert.equal(snap.session.fractionMetric, "plan");
+      assert.equal(snap.session.fraction, 1);
+      assert.equal(snap.session.projectedExhaustionAt, now);
+      assert.equal(snap.projectedExhaustionAt, now);
+    });
+
+    it("projects it at now when every local turn is newer than the reading and none is recent", () => {
+      const snap = buildSnapshot(idleAfterReading, NO_LIMITS, now, null, planAt(1, now - 3 * HOUR));
+      assert.equal(snap.burnCostPerHour, 0);
+      assert.equal(snap.session.projectedExhaustionAt, now);
+    });
+
+    it("projects it at now whatever is burning", () => {
+      const snap = buildSnapshot(burningAfterReading, NO_LIMITS, now, null, planAt(1, now - 3 * HOUR));
+      assert.equal(snap.burnCostPerHour, 10);
+      assert.equal(snap.session.projectedExhaustionAt, now);
+    });
+
+    it("projects a reading past 100% at now, which the provider does not cap", () => {
+      const snap = buildSnapshot([], NO_LIMITS, now, null, planAt(1.25, now - 3 * HOUR));
+      assert.equal(snap.session.projectedExhaustionAt, now);
+    });
+
+    it("projects the weekly window the same way, and leaves a session with no reading alone", () => {
+      const snap = buildSnapshot([], NO_LIMITS, now, null, weeklyAt(1));
+      assert.equal(snap.weekly.fractionMetric, "plan");
+      assert.equal(snap.weekly.projectedExhaustionAt, now);
+      assert.equal(snap.session.projectedExhaustionAt, null);
+      assert.equal(snap.projectedExhaustionAt, now);
+    });
+
+    it("projects it at now ahead of a typed ceiling it has headroom under", () => {
+      // $1,000 typed would leave 99% of the window; the provider says none.
+      const snap = buildSnapshot(
+        burningAfterReading,
+        { ...NO_LIMITS, sessionCostLimit: 1_000 },
+        now,
+        null,
+        planAt(1, now - 3 * HOUR),
+      );
+      assert.equal(snap.session.projectedExhaustionAt, now);
+    });
+
+    it("still reports no projection just under 100%, which has no allowance to be at", () => {
+      // The rule is the provider saying the window is empty, not "any provider
+      // window this disk has no baseline for": 99% is the unknown the existing
+      // no-fallback case above records, and must not become "now".
+      const snap = buildSnapshot(
+        burningAfterReading,
+        NO_LIMITS,
+        now,
+        null,
+        planAt(0.99, now - 3 * HOUR),
+      );
+      assert.equal(snap.session.fractionMetric, "plan");
+      assert.equal(snap.session.projectedExhaustionAt, null);
+    });
+
+    it("does not read a model-scoped wall at 100% as the all-model window being empty", () => {
+      // `guardFraction` is the worst of every wall and is 1 here, because being
+      // cut off by the Opus week is being cut off. The meter beside this window
+      // is the all-model 50%, and the percentage behind the wall is of Opus-only
+      // spend, so "runs out now" under it would contradict the bar above it.
+      const snap = buildSnapshot([], NO_LIMITS, now, null, {
+        session: null,
+        weekly: { utilization: 0.5, resetsAt: now + 3 * 24 * HOUR },
+        scopedWeekly: [
+          { label: "Opus", window: { utilization: 1, resetsAt: now + 3 * 24 * HOUR } },
+        ],
+        fetchedAt: now - 3 * HOUR,
+      });
+      assert.equal(snap.weekly.guardFraction, 1);
+      assert.equal(snap.weekly.planFraction, 0.5);
+      assert.equal(snap.weekly.projectedExhaustionAt, null);
+    });
+
+    it("projects a reading carried forward past 100% at now when nothing is burning", () => {
+      // $10 at fetch was 80%, a $12.50 allowance; $5 more since lands the
+      // carried-forward guard reading at 120% with the provider's own at 80%.
+      // This is the part of the same question that needed no new code: the
+      // carry-forward only moves a reading when there was spend at fetch, so the
+      // allowance is known, and `etaFor` answers now for a window past it
+      // whatever the rate. Pinned so that keying the rule above on `guardFraction`
+      // instead of the provider's own figure is not mistaken for a fix to it.
+      const snap = buildSnapshot(
+        [entry(now - 2.5 * HOUR, 10), entry(now - 2 * HOUR, 5)],
+        NO_LIMITS,
+        now,
+        null,
+        planAt(0.8, now - 2.25 * HOUR),
+      );
+      assert.equal(snap.burnCostPerHour, 0);
+      assert.equal(snap.session.planFraction, 0.8);
+      assert.ok((snap.session.guardFraction ?? 0) > 1.19);
       assert.equal(snap.session.projectedExhaustionAt, now);
     });
   });
