@@ -425,6 +425,79 @@ describe("Land and Deliver re-prove the operator's checkout before writing in it
   });
 });
 
+const configOf = (repo: string) => fs.readFileSync(path.join(repo, ".git", "config"), "utf8");
+
+describe("Land and Deliver re-prove the operator's checkout before each write after the first", () => {
+  it("commits nothing through a link planted as the squash merge exits", async () => {
+    const s = scene("land-squash-commit");
+    const p = atRepo(s);
+    const mainBefore = git(s.repo, "rev-parse", "main");
+    watch = { ...p, atExitOf: (args, cwd) => cwd === s.repo && args.includes("merge") && args.includes("--squash") };
+
+    const landed = await land.landRun(s.runId, "squash");
+
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    assert.deepEqual(through, [], "git ran through the link after the squash merge");
+    assert.equal(git(p.target, "rev-parse", "main"), mainBefore, "the squash was committed through the link");
+    assert.equal(git(p.aside, "rev-parse", "main"), mainBefore);
+    assert.equal(configOf(p.target), configOf(p.aside), "the link's target's config was written");
+    assert.equal(landed.ok, false);
+    const reason = landed.ok ? "" : landed.reason;
+    assert.match(reason, /so the merge was neither committed nor rolled back, and no git was run through it\./);
+    assert.ok(reason.includes(`${s.repo} may hold the half-made merge`), reason);
+    assert.equal(landedAt(s.runId), null);
+  });
+
+  for (const [step, atExitOf] of [
+    ["the refused merge", (args: string[]) => args.includes("merge") && args.includes("--no-edit")],
+    ["the refused merge's conflict read", (args: string[]) => args.includes("--diff-filter=U")],
+  ] as const) {
+    it(`rolls nothing back through a link planted as ${step} exits`, async () => {
+      const s = scene(`land-unwind-${step.includes("read") ? "read" : "merge"}`);
+      // The branch adds a file the operator's checkout ignores, so the status
+      // reads clean, `--no-overwrite-ignore` makes git refuse the merge, and
+      // `unwind` follows it.
+      fs.writeFileSync(path.join(s.slot, "new.txt"), "branch\n");
+      git(s.slot, "add", "new.txt");
+      git(s.slot, "commit", "-qm", "the run adds a file");
+      fs.appendFileSync(path.join(s.repo, ".git", "info", "exclude"), "new.txt\n");
+      fs.writeFileSync(path.join(s.repo, "new.txt"), "the operator's\n");
+      const p = atRepo(s);
+      const mainBefore = git(s.repo, "rev-parse", "main");
+      watch = { ...p, atExitOf: (args, cwd) => cwd === s.repo && atExitOf(args) };
+
+      const landed = await land.landRun(s.runId, "merge");
+
+      assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(landed)}`);
+      assert.deepEqual(through, [], `git ran through the link after ${step}`);
+      assert.equal(git(p.target, "rev-parse", "main"), mainBefore);
+      assert.equal(configOf(p.target), configOf(p.aside));
+      assert.equal(landed.ok, false);
+      assert.match(
+        landed.ok ? "" : landed.reason,
+        /so the merge was neither committed nor rolled back, and no git was run through it\./,
+      );
+    });
+  }
+
+  it("records no upstream through a link planted as the push exits, and still opens the pull request", async () => {
+    const s = scene("deliver-set-upstream");
+    const p = atRepo(s);
+    const branchBefore = git(s.repo, "rev-parse", s.branch);
+    watch = { ...p, atExitOf: (args, cwd) => cwd === s.repo && args.includes("push") };
+
+    const delivered = await land.deliverRun(s.runId);
+
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    assert.deepEqual(through, [], "git ran through the link after the push");
+    assert.equal(git(p.target, "rev-parse", s.branch), branchBefore);
+    assert.equal(configOf(p.target), configOf(p.aside), "the upstream was written through the link");
+    assert.ok(remoteHas(s), "the branch was not pushed before the link was planted");
+    assert.equal(delivered.ok, true, delivered.ok ? "" : delivered.reason);
+    assert.deepEqual(opened, [s.repo.split(path.sep).at(-1)]);
+  });
+});
+
 /** The resolution's `run_reviews` row once it has settled, or null when none was written. */
 async function settled(runId: string): Promise<{ status: string; error: string | null } | null> {
   const read = () =>

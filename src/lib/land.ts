@@ -7,6 +7,7 @@ import {
   addWorktree,
   BLANKED_MERGE_DRIVER_NOTE,
   git,
+  type GitResult,
   headBranchOf,
   isSlotDirectory,
   isStoreDirectory,
@@ -366,13 +367,37 @@ function repoPathFor(dir: string): string | null {
  * time, and `landRecheck` reads through one: a clone with the target out and a
  * clean tree passed it, and the merge, its commit and the push with the GitHub
  * credential went to the clone. Synchronous, so it shares a turn with the spawn.
+ *
+ * `merged` is the ask before a write that follows the merge — its commit or its
+ * undo — whose refusal leaves whatever the merge made where it made it, since
+ * `reset --merge` and `merge --abort` through a link discard the target's own
+ * staged or merged state.
  */
-function checkoutMovedRefusal(run: RunRow, folder: string, exit: "land" | "deliver"): string | null {
-  if (repoPathFor(run.folder) === folder) return null;
+function checkoutMovedRefusal(
+  run: RunRow,
+  folder: string,
+  exit: "land" | "merged" | "deliver",
+): string | null {
+  return checkoutMoved(run, folder) ? checkoutMovedSentence(folder, exit) : null;
+}
+
+/** The question `checkoutMovedRefusal` asks, for a write that answers with something else. */
+function checkoutMoved(run: RunRow, folder: string): boolean {
+  return repoPathFor(run.folder) !== folder;
+}
+
+function checkoutMovedSentence(folder: string, exit: "land" | "merged" | "deliver"): string {
+  const outcome =
+    exit === "land"
+      ? "nothing was merged."
+      : exit === "deliver"
+        ? "nothing was pushed and no pull request was opened."
+        : "the merge was neither committed nor rolled back, and no git was run through it. " +
+          `${folder} may hold the half-made merge: look at git status there before anything else.`;
   return (
     `Your checkout at ${folder} is no longer the folder this run recorded inside its ` +
-    `workspace mount — something moved or replaced it while the ${exit === "land" ? "land" : "delivery"} ` +
-    `was under way — so ${exit === "land" ? "nothing was merged" : "nothing was pushed and no pull request was opened"}.`
+    `workspace mount — something moved or replaced it while the ${exit === "deliver" ? "delivery" : "land"} ` +
+    `was under way — so ${outcome}`
   );
 }
 
@@ -2252,6 +2277,9 @@ async function mergeIntoCheckout(job: {
     return { ok: false, reason: overwriteRefusal(branch, inTheWay), passing: false };
   }
 
+  // Every write after the first follows an awaited one, so each asks this
+  // again: the commit, `applyMergedTree`'s later steps, and `unwind`'s undo.
+  const hasMoved = () => checkoutMoved(run, folder);
   // No clock on the merge itself, which is the whole of `NO_CLOCK`'s reason:
   // a merge killed part-way through reads here exactly like git refusing one,
   // so a repository large enough to take a while was told its work could not
@@ -2264,7 +2292,7 @@ async function mergeIntoCheckout(job: {
   // checkout read clean and the operator's own file was gone, never having
   // been in git, under a card that said it landed.
   const merge = pastSquash
-    ? await applyMergedTree(folder, strategy, branch, target, pastSquash)
+    ? await applyMergedTree(folder, strategy, branch, target, pastSquash, hasMoved)
     : strategy === "squash"
       ? await git(folder, ["merge", "--squash", "--no-overwrite-ignore", tip], NO_CLOCK)
       : await git(
@@ -2282,14 +2310,23 @@ async function mergeIntoCheckout(job: {
           NO_CLOCK,
         );
 
+  const movedAfterMerge = (): MergeAttempt => ({
+    ok: false,
+    reason: checkoutMovedSentence(folder, "merged"),
+    passing: false,
+  });
   if (!merge.ok) {
+    // Before the conflict read too, so that a refusal runs no git at all.
+    if (hasMoved()) return movedAfterMerge();
     const unmerged = await conflictedFiles(folder);
-    const unwound = await unwind(folder, strategy, unmerged.length > 0);
+    const unwound = await unwind(folder, strategy, unmerged.length > 0, hasMoved);
+    if (unwound === "moved") return movedAfterMerge();
     return { ok: false, ...refusedMerge(branch, merge.stderr, unmerged, unwound) };
   }
 
   let squashCommit: string | null = null;
   if (strategy === "squash" || pastSquash) {
+    if (hasMoved()) return movedAfterMerge();
     // `--squash` stages the change and stops, and so does a merge applied
     // past a squash. Without this the operator is left holding a staged merge
     // that the app claims to have landed.
@@ -2308,7 +2345,8 @@ async function mergeIntoCheckout(job: {
       NO_CLOCK,
     );
     if (!commit.ok) {
-      const unwound = await unwind(folder, strategy, true);
+      const unwound = await unwind(folder, strategy, true, hasMoved);
+      if (unwound === "moved") return movedAfterMerge();
       const why = commit.stderr.split("\n")[0] || "unknown error";
       const what = strategy === "squash" ? "squash" : "merge";
       if (unwound !== "restored") {
@@ -2482,6 +2520,10 @@ async function mergePastSquash(
  * target before some earlier land, so `reset --hard ORIG_HEAD` — git's own
  * undo, and the only one there is — rewound that land, every commit since and
  * this one. `--no-deref` as `git merge` writes it, so no ref it names moves.
+ *
+ * Each step after the first follows an awaited one, so `hasMoved` is asked
+ * before it, and a refusal returns as a failed step with no more git run; the
+ * caller asks again and says so.
  */
 async function applyMergedTree(
   folder: string,
@@ -2489,10 +2531,18 @@ async function applyMergedTree(
   branch: string,
   target: string,
   merged: MergedTree,
-) {
+  hasMoved: () => boolean,
+): Promise<GitResult> {
+  const refused: GitResult = {
+    ok: false,
+    stdout: "",
+    stderr: checkoutMovedSentence(folder, "merged"),
+    code: null,
+  };
   const origHead = await git(folder, ["update-ref", "--no-deref", "ORIG_HEAD", "HEAD"], NO_CLOCK);
   if (!origHead.ok) return origHead;
   if (strategy !== "squash") {
+    if (hasMoved()) return refused;
     const record = await git(
       folder,
       [
@@ -2509,7 +2559,9 @@ async function applyMergedTree(
     );
     if (!record.ok) return record;
   }
+  if (hasMoved()) return refused;
   await git(folder, ["update-index", "-q", "--refresh"], NO_CLOCK);
+  if (hasMoved()) return refused;
   return git(folder, ["read-tree", "-m", "-u", merged.ours, merged.tree], NO_CLOCK);
 }
 
@@ -2783,6 +2835,12 @@ export type Unwound = "restored" | "mid-merge" | "changed";
  *    was only ever safe on a tree proved clean immediately before, and the
  *    squash's commit runs the operator's hooks, which can take minutes.
  *
+ * `hasMoved` is asked before every write, each of which follows an awaited git
+ * in the folder: through a link planted at it, each of these undos discards
+ * the target's own staged or merged state. `"moved"` is the answer when it
+ * says yes, with no more git run, and the land's half-made merge left where
+ * it was made.
+ *
  * Exported for `landUnwind.test.ts`, `conflictedFiles`' precedent: what has to
  * be pinned is what git does to a real checkout.
  */
@@ -2790,16 +2848,19 @@ export async function unwind(
   folder: string,
   strategy: LandStrategy,
   wrote: boolean,
-): Promise<Unwound> {
+  hasMoved: () => boolean,
+): Promise<Unwound | "moved"> {
   // Least of all these: a rollback killed part-way through leaves the
   // operator's own checkout mid-merge.
   if (strategy !== "squash") {
+    if (hasMoved()) return "moved";
     // Asked again while it meets the lock that refused the merge: given up
     // after one, a land left the checkout mid-merge, and the next row in the
     // queue walked into it.
     let abort = await git(folder, ["merge", "--abort"], NO_CLOCK);
     for (let tries = 1; !abort.ok && passingRefusal(abort.stderr) && tries < PASSING_ATTEMPTS; tries++) {
       await afterPassingRefusal(tries);
+      if (hasMoved()) return "moved";
       abort = await git(folder, ["merge", "--abort"], NO_CLOCK);
     }
     if (abort.ok) return "restored";
@@ -2812,9 +2873,10 @@ export async function unwind(
     // merge still in progress, `checkoutStateOf`'s rule.
     const probe = await git(folder, ["rev-parse", "-q", "--verify", "MERGE_HEAD"], NO_CLOCK);
     if (probe.code !== 1) return "mid-merge";
-    return (await undoFastForward(folder)) ? "restored" : "changed";
+    return undoFastForward(folder, hasMoved);
   }
   if (!wrote) return "restored";
+  if (hasMoved()) return "moved";
   if ((await git(folder, ["reset", "--merge"], NO_CLOCK)).ok) return "restored";
   return (await resetDespiteRef(folder)) ? "restored" : "changed";
 }
@@ -2857,10 +2919,14 @@ async function resetDespiteRef(folder: string): Promise<boolean> {
  * that refused the merge, and exits 1 having already put the tree back, which
  * `git()`'s `ok` cannot tell from a reset that refused. Measured with git 2.39.5.
  */
-async function undoFastForward(folder: string): Promise<boolean> {
-  if (!(await checkoutStateOf(folder)).dirty) return true;
+async function undoFastForward(
+  folder: string,
+  hasMoved: () => boolean,
+): Promise<"restored" | "changed" | "moved"> {
+  if (!(await checkoutStateOf(folder)).dirty) return "restored";
+  if (hasMoved()) return "moved";
   const undo = await git(folder, ["read-tree", "-m", "-u", "HEAD"], NO_CLOCK);
-  return undo.ok && !(await checkoutStateOf(folder)).dirty;
+  return undo.ok && !(await checkoutStateOf(folder)).dirty ? "restored" : "changed";
 }
 
 /** First line of the task, as a commit subject. */
@@ -7624,12 +7690,20 @@ async function pushAndOpen(a: {
   // is written around. After the push, because the tracking ref it names is the
   // push's own. Best effort and never a verdict: the branch is published, and a
   // refusal here would report a delivery as failed that a second press could
-  // not repeat.
-  const tracking = await git(
-    folder,
-    ["branch", `--set-upstream-to=${DELIVER_REMOTE}/${plan.head}`, "--end-of-options", plan.head],
-    NO_CLOCK,
-  );
+  // not repeat. The folder is asked again first, because the push awaited and
+  // this writes the config of whatever a link planted meanwhile points at.
+  const tracking = checkoutMoved(run, folder)
+    ? {
+        ok: false,
+        stderr:
+          `${folder} is no longer the folder this run recorded inside its workspace mount, ` +
+          "so no git was run through it",
+      }
+    : await git(
+        folder,
+        ["branch", `--set-upstream-to=${DELIVER_REMOTE}/${plan.head}`, "--end-of-options", plan.head],
+        NO_CLOCK,
+      );
   if (!tracking.ok) {
     console.warn(
       `${plan.head} was pushed but not given ${DELIVER_REMOTE}/${plan.head} as its upstream: ` +

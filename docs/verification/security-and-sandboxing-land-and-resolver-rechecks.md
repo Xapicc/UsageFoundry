@@ -106,6 +106,33 @@
     cases plant as the last read before the spawn exits, to keep that ask
     pinned.
 
+- **Land's squash commit and Deliver's upstream went through a link
+  planted after the first write, and now each is asked again, 2026-11-10.**
+  Board task `277a6e88`, git 2.39.5, Node 22.23.4. Same harness, the link at
+  `run.folder` to a copy of the repository, planted as the git before the
+  write exited.
+  - As `merge --squash` exited: without the fix, the squash's `commit` and
+    `rev-parse HEAD` ran in the copy. With it, no git ran through the link,
+    neither repository's `main` moved, the copy's `.git/config` matched the
+    moved-aside one, and the land was refused naming the folder as possibly
+    holding the half-made merge.
+  - As Deliver's `push` exited: without the fix, `branch
+    --set-upstream-to=origin/uf/… --end-of-options uf/…` ran in the copy.
+    With it, nothing ran through the link, the copy's `.git/config` was
+    unchanged, the branch was on the bare remote and the pull request was
+    opened, with a warning that the upstream was not recorded.
+  - A merge git refused over a file the checkout ignores, with the link
+    planted as the merge exited or as its conflict read exited: with the fix,
+    no `merge --abort` or other git ran through the link.
+  - `landUnwind.test.ts` drives `unwind` with a folder that moves: no
+    `reset --merge` of a squash that wrote, no `merge --abort` first or on the
+    retry after a lock, and no `read-tree -m -u HEAD` of a fast-forward.
+  - Each ask, made to answer "not moved" alone in the compiled `land.js`,
+    failed only its own cases: before a refused merge's conflict read, before
+    the commit, `unwind`'s first abort, its retry, its `reset --merge`,
+    `undoFastForward`'s, and Deliver's before the upstream.
+  - Caveat: in-process harness, not run as root.
+
 ## Not yet verified by hand
 
 - **Through the built app and a real press, as root, with the verify command
@@ -129,3 +156,7 @@
   its target, so none of its writes ran. A scene that lands a chain with the
   `squash` strategy and then conflicts it, with the link planted as `merge -s
   ours` exits, would settle it.
+- **`applyMergedTree`'s asks.** Making each answer "not moved" alone failed
+  no case, because no scene lands past a squash. The scene that would settle
+  it lands a chain with the `squash` strategy, commits on the branch again,
+  and plants the link as `update-ref ORIG_HEAD` exits.

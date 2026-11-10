@@ -50,6 +50,15 @@ const gitStatus = (cwd: string, ...args: string[]): number => {
   }
 };
 
+/** The folder `unwind` is handed never moves, in every case but the last group's. */
+const inPlace = () => false;
+
+/** A folder that moves once `unwind` has asked `stays` times, and is then asked again. */
+const movesAfter = (stays: number) => {
+  let asked = 0;
+  return () => ++asked > stays;
+};
+
 const read = (repo: string, file: string) => fs.readFileSync(path.join(repo, file), "utf8");
 const write = (repo: string, file: string, text: string) =>
   fs.writeFileSync(path.join(repo, file), text);
@@ -103,7 +112,7 @@ describe("unwind after a squash git refused", () => {
     const conflicts = await conflictedFiles(repo);
     assert.deepEqual(conflicts, [], "a refused squash is not a conflicted one");
 
-    assert.equal(await unwind(repo, "squash", conflicts.length > 0), "restored");
+    assert.equal(await unwind(repo, "squash", conflicts.length > 0, inPlace), "restored");
 
     assert.equal(read(repo, "shared.txt"), "operator edit\n");
     assert.equal(read(repo, "other.txt"), "operator unrelated\n");
@@ -124,7 +133,7 @@ describe("unwind after a squash that wrote", () => {
     const conflicts = await conflictedFiles(repo);
     assert.deepEqual(conflicts, ["shared.txt"]);
 
-    assert.equal(await unwind(repo, "squash", conflicts.length > 0), "restored");
+    assert.equal(await unwind(repo, "squash", conflicts.length > 0, inPlace), "restored");
 
     assert.deepEqual(await conflictedFiles(repo), []);
     assert.equal(read(repo, "shared.txt"), "main\n");
@@ -138,7 +147,7 @@ describe("unwind after a squash that wrote", () => {
     assert.equal(gitStatus(repo, "merge", "--squash", "uf/run"), 0);
     assert.notEqual(git(repo, "status", "--porcelain"), "", "the squash staged nothing");
 
-    assert.equal(await unwind(repo, "squash", true), "restored");
+    assert.equal(await unwind(repo, "squash", true, inPlace), "restored");
 
     assert.equal(git(repo, "status", "--porcelain"), "");
     assert.equal(read(repo, "shared.txt"), "base\n");
@@ -152,7 +161,7 @@ describe("unwind after a squash that wrote", () => {
     assert.equal(gitStatus(repo, "merge", "--squash", "uf/run"), 0);
     write(repo, "shared.txt", "branch\nand an edit on top\n");
 
-    assert.equal(await unwind(repo, "squash", true), "changed");
+    assert.equal(await unwind(repo, "squash", true, inPlace), "changed");
 
     assert.equal(read(repo, "shared.txt"), "branch\nand an edit on top\n");
   });
@@ -171,7 +180,7 @@ describe("unwind of a merge whose abort meets another git process", () => {
     const release = setTimeout(() => fs.rmSync(lock), 300);
 
     try {
-      assert.equal(await unwind(repo, "merge", true), "restored");
+      assert.equal(await unwind(repo, "merge", true, inPlace), "restored");
     } finally {
       clearTimeout(release);
     }
@@ -199,7 +208,7 @@ describe("unwind after a fast-forward git wrote and could not record", () => {
   it("takes it back out while the lock is still held", async () => {
     const repo = refusedAtTheRef("ff-ref-lock");
 
-    assert.equal(await unwind(repo, "merge", false), "restored");
+    assert.equal(await unwind(repo, "merge", false, inPlace), "restored");
 
     assert.equal(git(repo, "status", "--porcelain"), "");
     assert.equal(read(repo, "shared.txt"), "base\n");
@@ -210,8 +219,62 @@ describe("unwind after a fast-forward git wrote and could not record", () => {
     const repo = refusedAtTheRef("ff-ref-lock-tangled");
     write(repo, "shared.txt", "branch\nand an edit on top\n");
 
-    assert.equal(await unwind(repo, "merge", false), "changed");
+    assert.equal(await unwind(repo, "merge", false, inPlace), "changed");
 
     assert.equal(read(repo, "shared.txt"), "branch\nand an edit on top\n");
+  });
+});
+
+describe("unwind through a folder that moved", () => {
+  // Through a link planted at the folder, each undo discards the target's own
+  // staged or merged state, so none of them may run once the folder has moved
+  // (board task `277a6e88`).
+  it("does not reset a squash that wrote", async () => {
+    const repo = fixture("moved-squash");
+    assert.equal(gitStatus(repo, "merge", "--squash", "uf/run"), 0);
+    const staged = git(repo, "status", "--porcelain");
+
+    assert.equal(await unwind(repo, "squash", true, movesAfter(0)), "moved");
+
+    assert.equal(git(repo, "status", "--porcelain"), staged, "the squash was reset");
+  });
+
+  it("does not abort a merge", async () => {
+    const repo = fixture("moved-merge", { conflict: true });
+    assert.notEqual(gitStatus(repo, "merge", "--no-edit", "uf/run"), 0, "the merge did not conflict");
+
+    assert.equal(await unwind(repo, "merge", true, movesAfter(0)), "moved");
+
+    assert.ok(fs.existsSync(path.join(repo, ".git", "MERGE_HEAD")), "the merge was aborted");
+  });
+
+  it("does not abort a merge on the retry after another process's lock", async () => {
+    const repo = fixture("moved-merge-retry", { conflict: true });
+    assert.notEqual(gitStatus(repo, "merge", "--no-edit", "uf/run"), 0, "the merge did not conflict");
+    const lock = path.join(repo, ".git", "index.lock");
+    fs.writeFileSync(lock, "");
+    // Let go while `unwind` waits to ask again, so a retry that ran would abort.
+    const release = setTimeout(() => fs.rmSync(lock), 300);
+
+    try {
+      assert.equal(await unwind(repo, "merge", true, movesAfter(1)), "moved");
+    } finally {
+      clearTimeout(release);
+    }
+
+    assert.ok(fs.existsSync(path.join(repo, ".git", "MERGE_HEAD")), "the merge was aborted");
+  });
+
+  it("does not take back a fast-forward git wrote", async () => {
+    const repo = fixture("moved-ff");
+    fs.writeFileSync(path.join(repo, ".git", "refs", "heads", "main.lock"), "");
+    assert.notEqual(gitStatus(repo, "merge", "--no-edit", "uf/run"), 0, "git moved main");
+    const written = git(repo, "status", "--porcelain");
+    assert.notEqual(written, "", "the fast-forward wrote nothing");
+
+    // In place for the abort, which finds no merge, and moved by the undo.
+    assert.equal(await unwind(repo, "merge", false, movesAfter(1)), "moved");
+
+    assert.equal(git(repo, "status", "--porcelain"), written, "the fast-forward was taken back out");
   });
 });
