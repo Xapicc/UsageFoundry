@@ -1339,11 +1339,9 @@ export function chainRuns(run: RunRow): RunRow[] {
  * file exactly as a real merge would leave it, markers and all, so the operator
  * sees what they would be reconciling without a merge having happened.
  *
- * `stands` is the caller's proof of `repoRoot`, asked with nothing awaited
- * between it and the `merge-tree`: the Land card's poll proves the root once
- * and then awaits a dozen reads before it gets here, and a link planted at the
- * root meanwhile had this write its objects, as root, into the store of the
- * repository the link points at. Required, so that no caller can leave it out.
+ * `stands` is the caller's proof of `repoRoot`, which `writeMergeTree` asks:
+ * the Land card's poll proves the root once and then awaits a dozen reads
+ * before it gets here.
  */
 async function previewMerge(
   repoRoot: string,
@@ -1351,8 +1349,9 @@ async function previewMerge(
   branch: string,
   stands: () => boolean,
 ): Promise<MergePreview> {
-  if (!stands()) return previewRootMoved(repoRoot);
-  const { preview, tree } = await writeMergeTree(repoRoot, target, branch);
+  const written = await writeMergeTree(repoRoot, target, branch, stands);
+  if (written === "moved") return previewRootMoved(repoRoot);
+  const { preview, tree } = written;
   if (preview.outcome !== "conflict") return preview;
   return { outcome: "conflict", files: await withRegions(repoRoot, tree, preview.files) };
 }
@@ -1360,12 +1359,22 @@ async function previewMerge(
 /**
  * `merge-tree --write-tree` of two commits: the verdict, the tree it wrote, and
  * the `-z` output itself, whose stage records a resolution writes into its index.
+ *
+ * `stands` is the caller's proof of `repoRoot`, asked with nothing awaited
+ * between it and the `merge-tree`, and `"moved"` the answer when it fails. Every
+ * caller proved the root, or the checkout it writes in, before awaited reads,
+ * and a link planted there meanwhile had this write its objects, as root, into
+ * the store of the repository the link points at: from the Land card's poll,
+ * from Land past a squash and from a resolution past one. Required, so that no
+ * caller can leave it out; each answers a refusal with its own sentence.
  */
 async function writeMergeTree(
   repoRoot: string,
   ours: string,
   theirs: string,
-): Promise<{ preview: MergePreview; tree: string; output: string }> {
+  stands: () => boolean,
+): Promise<{ preview: MergePreview; tree: string; output: string } | "moved"> {
+  if (!stands()) return "moved";
   // No `--name-only`: it lands the conflict list in a simpler shape but arrived
   // two releases after `--write-tree` itself, and this has to work on whatever
   // git the host mounted.
@@ -1392,11 +1401,8 @@ function previewRootMoved(repoRoot: string): MergePreview {
  * What `branch` would merge into `target` as, measured from `squashedAt`
  * rather than from git's merge-base. See `squashBase` for why.
  *
- * `stands` is `previewMerge`'s, asked before `overBase` writes its first
- * commit and again by `previewMerge`. Not between `overBase`'s own children:
- * each after the first names a commit the one before wrote in the proved
- * repository, and git 2.39's `commit-tree` refuses a parent the store does not
- * hold without writing anything.
+ * `stands` is `previewMerge`'s, which `overBase` asks before its first commit
+ * and `writeMergeTree` before the merge.
  */
 async function previewPastSquash(
   repoRoot: string,
@@ -1405,8 +1411,8 @@ async function previewPastSquash(
   branch: string,
   stands: () => boolean,
 ): Promise<MergePreview> {
-  if (!stands()) return previewRootMoved(repoRoot);
-  const pair = await overBase(repoRoot, squashedAt, `refs/heads/${target}`, branch);
+  const pair = await overBase(repoRoot, squashedAt, `refs/heads/${target}`, branch, stands);
+  if (pair === "moved") return previewRootMoved(repoRoot);
   if (!pair) {
     return {
       outcome: "unknown",
@@ -1428,13 +1434,21 @@ async function previewPastSquash(
  * named on the command line because one the repository may not configure must
  * not be what fails a preview, and signing is off because a configured
  * `commit.gpgSign` would otherwise ask a key for commits nobody sees.
+ *
+ * `stands` is the caller's proof of `repoRoot`, as `writeMergeTree` takes it,
+ * asked with nothing awaited before the first `commit-tree`, and `"moved"` the
+ * answer when it fails. Not between the children: each after the first names a commit the one before wrote in the
+ * proved repository, and git 2.39's `commit-tree` refuses a parent the store
+ * does not hold without writing anything.
  */
 async function overBase(
   repoRoot: string,
   base: string,
   ours: string,
   theirs: string,
-): Promise<{ ours: string; theirs: string } | null> {
+  stands: () => boolean,
+): Promise<{ ours: string; theirs: string } | null | "moved"> {
+  if (!stands()) return "moved";
   const commit = (tree: string, parent: string | null) =>
     git(
       repoRoot,
@@ -2265,7 +2279,9 @@ async function mergeIntoCheckout(job: {
   // that read and the first write into the checkout — and worked out in the
   // object store alone, so a conflict here refuses with the checkout never
   // touched. Null for every branch no squash on its chain still holds back.
-  const pastSquash = await mergePastSquash(folder, target, branch, tip, chainRuns(run));
+  const pastSquash = await mergePastSquash(folder, target, branch, tip, chainRuns(run), () =>
+    !checkoutMoved(run, folder),
+  );
   if (pastSquash && !pastSquash.ok) {
     return { ok: false, reason: pastSquash.reason, conflicts: pastSquash.conflicts, passing: false };
   }
@@ -2487,6 +2503,10 @@ interface MergedTree {
  * chain was last squashed into `target` (`squashBase`), or null when git's own
  * merge measures it correctly — which includes a branch that already has the
  * target in it, a fast-forward or a merge git bases past the squash by itself.
+ *
+ * `stands` is `checkoutMoved`'s answer, handed to `overBase` and
+ * `writeMergeTree`: they write objects in `folder`, after the reads here and
+ * all of `landRun`'s since its last proof, and ahead of `mergeIntoCheckout`'s.
  */
 async function mergePastSquash(
   folder: string,
@@ -2494,6 +2514,7 @@ async function mergePastSquash(
   branch: string,
   tip: string,
   chain: readonly RunRow[],
+  stands: () => boolean,
 ): Promise<MergedTree | { ok: false; reason: string; conflicts?: string[] } | null> {
   const squashedAt = await squashBase(folder, target, chain, tip);
   if (!squashedAt) return null;
@@ -2506,8 +2527,10 @@ async function mergePastSquash(
       reason: `Could not read where ${target} stands, so nothing was merged: ${gitFailureLine(ours.stderr) || "unknown error"}`,
     };
   }
-  const pair = await overBase(folder, squashedAt, ours.stdout, tip);
-  const merged = pair ? await writeMergeTree(folder, pair.ours, pair.theirs) : null;
+  const pair = await overBase(folder, squashedAt, ours.stdout, tip, stands);
+  const merged =
+    pair && pair !== "moved" ? await writeMergeTree(folder, pair.ours, pair.theirs, stands) : pair;
+  if (merged === "moved") return { ok: false, reason: checkoutMovedSentence(folder, "land") };
   if (merged?.preview.outcome === "conflict") {
     const conflicts = merged.preview.files.map((f) => f.path);
     return {
@@ -3439,9 +3462,11 @@ function resolutionPathMoved(repoRoot: string, checkoutPath: string): string | n
 
 /** The root half of `resolutionPathMoved`, for the writes made before the checkout exists. */
 function repositoryMoved(repoRoot: string): string | null {
-  return repoPathFor(repoRoot) === repoRoot
-    ? null
-    : `This run's repository at ${repoRoot} is no longer the folder it recorded inside its workspace mount`;
+  return repoPathFor(repoRoot) === repoRoot ? null : repositoryMovedSentence(repoRoot);
+}
+
+function repositoryMovedSentence(repoRoot: string): string {
+  return `This run's repository at ${repoRoot} is no longer the folder it recorded inside its workspace mount`;
 }
 
 /** Where a resolution stopped when `resolutionPathMoved` answered. */
@@ -3854,8 +3879,13 @@ async function openMergePastSquash(
   if (!ours || !theirs) {
     return failed(`the merge just opened could not be read: ${gitFailureLine(heads.stderr) || "unknown error"}`);
   }
-  const pair = await overBase(repoRoot, squashedAt, ours, theirs);
-  const merged = pair ? await writeMergeTree(repoRoot, pair.ours, pair.theirs) : null;
+  // `overBase` and `merge-tree` write objects in the repository root after
+  // the merge and the read above, which the caller's last proof came before.
+  const rootStands = () => repositoryMoved(repoRoot) === null;
+  const pair = await overBase(repoRoot, squashedAt, ours, theirs, rootStands);
+  const merged =
+    pair && pair !== "moved" ? await writeMergeTree(repoRoot, pair.ours, pair.theirs, rootStands) : pair;
+  if (merged === "moved") return failed(repositoryMovedSentence(repoRoot));
   if (!merged || !merged.tree || merged.preview.outcome === "unknown") {
     return failed(
       merged?.preview.outcome === "unknown"
