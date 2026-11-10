@@ -46,6 +46,7 @@ Nineteen are renderings rather than functions — every `*.test.tsx` in the tree
 | `slotLeafLink.test.ts` |  |
 | `slotLinkAfterCycle.test.ts` |  |
 | `slotLinkBeforeSpawn.test.ts` |  |
+| `slotLinkStampChain.test.ts` |  |
 | `slotProbes.test.ts` |  |
 
 ## [Run write order](testing/run-write-order.md)

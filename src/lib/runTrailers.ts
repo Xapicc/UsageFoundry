@@ -253,12 +253,14 @@ export async function stampBranchCommits(opts: {
   trailers: readonly Trailer[];
   /**
    * Why `cwd` may no longer be written, or null while it still stands as it
-   * was proved. Asked once more, with nothing awaited between it and the call
-   * that moves the branch, because the children before it are tens of git
-   * calls over however many commits there are, and `cwd` is a run's slot: a
-   * link planted there in that stretch makes `update-ref` rewrite the branch
-   * of whichever repository it points at. Required, so that a caller cannot
-   * drop the check by leaving it out.
+   * was proved. Asked before each commit's children and again, with nothing
+   * awaited between it and the call, before each `commit-tree` and before the
+   * `update-ref` that moves the branch, because the children between are tens
+   * of git calls over however many commits there are, and `cwd` is a run's
+   * slot: a link planted there in that stretch makes `commit-tree` write
+   * objects into, and `update-ref` rewrite the branch of, whichever repository
+   * it points at. Required, so that a caller cannot drop the check by leaving
+   * it out.
    */
   refuseWrite: () => string | null;
 }): Promise<StampOutcome> {
@@ -288,6 +290,11 @@ export async function stampBranchCommits(opts: {
   const remade = new Map<string, string>();
   let stamped = 0;
   for (const sha of order) {
+    // Ahead of the children rather than only ahead of `commit-tree`: a link
+    // planted while the previous commit was being made would otherwise have
+    // `cat-file` and `interpret-trailers` read through it first.
+    const goneBeforeRead = opts.refuseWrite();
+    if (goneBeforeRead !== null) return { ok: false, reason: goneBeforeRead };
     const object = await git(cwd, ["cat-file", "commit", sha], { trim: false });
     const commit = object.ok ? parseCommitObject(object.stdout) : null;
     if (!commit) {
@@ -314,6 +321,10 @@ export async function stampBranchCommits(opts: {
     if (!author || !committer) {
       return { ok: false, reason: `commit ${sha.slice(0, 12)} has an identity that cannot be carried over` };
     }
+    // `interpret-trailers` was awaited since the check at the top of the loop,
+    // and `commit-tree` writes its object into whatever repository `cwd` names.
+    const goneBeforeWrite = opts.refuseWrite();
+    if (goneBeforeWrite !== null) return { ok: false, reason: goneBeforeWrite };
     const made = await git(
       cwd,
       ["commit-tree", commit.tree, ...parents.flatMap((p) => ["-p", p])],

@@ -68,8 +68,12 @@ const spawned: Array<{ who: "claude" | "te"; cwd: string; args: string[] }> = []
 const childProcess = require("node:child_process") as Record<string, unknown>;
 const realSpawn = childProcess.spawn as (...args: unknown[]) => unknown;
 
-/** A child that prints `lines` and exits 0 on the next turn of the loop. */
-function fakeChild(lines: string[]): unknown {
+/**
+ * A child that prints `lines` and exits 0 on the next turn of the loop, after
+ * running `beforeExit` if one is given: the moment a test can plant something
+ * that the caller awaiting the child will find once it resumes.
+ */
+function fakeChild(lines: string[], beforeExit?: () => void): unknown {
   const stdout = new PassThrough();
   const child = Object.assign(new EventEmitter(), {
     stdout,
@@ -80,11 +84,18 @@ function fakeChild(lines: string[]): unknown {
   setImmediate(() => {
     for (const line of lines) stdout.write(`${line}\n`);
     stdout.end();
+    beforeExit?.();
     child.emit("exit", 0, null);
     child.emit("close", 0, null);
   });
   return child;
 }
+
+const NO_SUCH_STATE = path.join(TOKENECONOMIZER_HOME, "uf-test-no-such-state");
+
+/** The state directory the stub `te status` names, and what runs as it exits. */
+let teStatusState = NO_SUCH_STATE;
+let onTeStatusExit: (() => void) | null = null;
 
 childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
   const args = rest[0] as string[];
@@ -109,9 +120,11 @@ childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
     spawned.push({ who: "te", cwd, args });
     // `status --json` naming a state directory with no record in it, which the
     // seed reads as nothing to copy: the first `te` is what is at stake here.
-    return fakeChild([
-      JSON.stringify({ state: path.join(TOKENECONOMIZER_HOME, "uf-test-no-such-state"), toolprune: {} }),
-    ]);
+    // A case that needs the seed to reach `apply` names another directory.
+    return fakeChild(
+      [JSON.stringify({ state: teStatusState, toolprune: {} })],
+      args.includes("status") ? (onTeStatusExit ?? undefined) : undefined,
+    );
   }
   return realSpawn(command, ...rest);
 };
@@ -391,6 +404,89 @@ describe("a link planted at a run's folder or repository while TokenEconomizer's
       assert.equal(run.iterations, 0, "a cycle that was never spawned was charged");
     } finally {
       catalog.restore();
+    }
+  });
+});
+
+describe("a link planted at a run's slot while TokenEconomizer's seed reads `te status`", () => {
+  /**
+   * The seed asks the slot a second time right before `te toolprune apply`,
+   * which writes the slot's `.claude/settings.local.json`, and the first `te`
+   * it awaits is the stretch in which a link can be planted between the two.
+   * Reaching `apply` takes a record of applied tools under the image's fixed
+   * state root, which a test cannot make there (and should not write into the
+   * home of a real install), so the one read of that file is answered in-process
+   * and every other read goes through.
+   */
+  const RECORD = path.join(TOKENECONOMIZER_HOME, "uf-test-seeded-state", "untool_applied.json");
+
+  it("gets no `toolprune apply` spawned through it, and the seed says why", async () => {
+    const repo = makeRepo(path.join(tmp, "workspace", "seed-apply"));
+    const far = path.join(tmp, "elsewhere-apply");
+    fs.mkdirSync(far);
+    fs.writeFileSync(path.join(far, "theirs.txt"), "not this app's\n");
+    const farBefore = tree(far);
+    saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: true, tokenEconomizerToolprune: "auto" });
+
+    const fsModule = require("node:fs") as Record<string, unknown>;
+    const realReadFileSync = fsModule.readFileSync as (...args: unknown[]) => unknown;
+    fsModule.readFileSync = (file: unknown, ...rest: unknown[]) =>
+      file === RECORD
+        ? JSON.stringify({ by_path: { [path.join(repo, ".claude", "settings.local.json")]: ["WebFetch"] }, kept: {} })
+        : realReadFileSync(file, ...rest);
+    teStatusState = path.dirname(RECORD);
+
+    let slot = "";
+    let spawnedBeforePlant = -1;
+    onTeStatusExit = () => {
+      onTeStatusExit = null;
+      spawnedBeforePlant = spawned.length;
+      fs.rmSync(slot, { recursive: true });
+      fs.symlinkSync(far, slot);
+    };
+    try {
+      const id = orchestrator.createRun({
+        folder: "seed-apply",
+        mountId: null,
+        prompt: "write a note",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        isolate: true,
+      }).id;
+      slot = orchestrator.getRun(id)!.worktree_path!;
+      assert.ok(slot.startsWith(path.join(tmp, "workspace", ".uf-worktrees")), slot);
+
+      await until("the run settled", () => {
+        const status = orchestrator.getRun(id)!.status;
+        return status !== "queued" && status !== "running";
+      });
+      const run = orchestrator.getRun(id)!;
+
+      assert.notEqual(spawnedBeforePlant, -1, "the link was never planted, so this proves nothing");
+      assert.ok(fs.lstatSync(slot).isSymbolicLink(), "the fixture's link is gone");
+      assert.deepEqual(
+        spawned
+          .slice(spawnedBeforePlant)
+          .filter((child) => child.cwd === slot || child.cwd === far || child.args.includes(slot)),
+        [],
+        "a child was spawned through the link",
+      );
+      assert.deepEqual(tree(far), farBefore, "something was written in the link's target");
+      assert.equal(run.status, "failed");
+      assert.equal(run.iterations, 0, "a cycle that was never spawned was charged");
+      // Only the seed's second check can say this here: the first was passed
+      // before `status` ran, and a record that was never read would end the
+      // seed as "nothing" without a line.
+      const lead = `TokenEconomizer's deny list was not copied into this checkout: the checkout at ${slot}`;
+      const lines = logLines(id);
+      assert.ok(
+        lines.some((line) => line.startsWith(lead)),
+        `no log line starting "${lead}" in:\n${lines.join("\n")}`,
+      );
+    } finally {
+      fsModule.readFileSync = realReadFileSync;
+      teStatusState = NO_SUCH_STATE;
+      onTeStatusExit = null;
     }
   });
 });
