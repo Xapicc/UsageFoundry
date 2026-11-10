@@ -19,7 +19,10 @@ it stands in for runs as root and its environment is closed to the child.
 Under the managed sandbox the stub answered a nested-`bwrap` failure on
 `/proc/<n>` by running `/bin/true` exactly `175 - (n + 18)` times, so each
 command ran on its second attempt. "Managed sandbox" and "stock" are that
-header's.
+header's. An entry marked "direct" skips the app: `claude -p` under `env -i`
+with a scratch `HOME` and `CLAUDE_CONFIG_DIR`, any credential pipe opened by a
+Node parent's `stdio: "pipe"` as `spawnAssist`'s is, against the same kind of
+stub.
 
 ## Verified
 
@@ -97,6 +100,44 @@ header's.
   `ANTHROPIC_API_KEY` set and empty, no `CLAUDE_CODE_OAUTH_TOKEN`, no
   `ANTHROPIC_AUTH_TOKEN`. Caveat: a work cycle, not a judge, though both take
   `agentEnvironment`.
+
+- **The CLI's one bearer descriptor is the Cloud gateway's, and outside that
+  mode it signs nothing in, on 2.1.319, 2026-11-10.** Board task `8cb59a56`,
+  direct. The binary's strings name five `*_FILE_DESCRIPTOR` variables: the
+  API key's, the OAuth token's, `CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR`, a
+  websocket's and a CCR proxy's.
+  The gateway one alone came back "Not logged in" with no request sent. With
+  `CLAUDE_CODE_USE_GATEWAY=1` beside it, every request carried the fake as
+  `Authorization: Bearer`, and no scratch file held it. A bash `<(…)` pipe on
+  fd 3 was refused: the CLI reads that descriptor only as a socket. Caveat:
+  not through `startAssist`; what it keeps out of `/proc` was not driven.
+
+- **Gateway mode sends a different request and refuses some base URLs, same
+  pin and day.** Direct, against the env token. The body lost
+  `context_management`, the betas lost `context-management-2025-06-27`,
+  `thinking-token-count-2026-05-13` and `advanced-tool-use-2025-11-20` and
+  gained `tool-search-tool-2025-10-19`, and the billing header gained
+  `cc_gateway=env`. With `http://127.0.0.2:<port>` the env token reached the
+  stub, and gateway mode exited "Gateway URL must use https://". With no base
+  URL it logged "ANTHROPIC_BASE_URL is missing; ignoring" and was "Not logged
+  in". Caveat: the stub accepts any request; a real gateway's answer was not seen.
+
+- **Stripping the token in `reviewEnv` ends or moves the judge's sign-in, same
+  pin and day.** Direct. With no other credential: "Not logged in". Beside a
+  key on `CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR`, each request carried
+  `x-api-key` and the token's `Authorization: Bearer`, the header a bearer
+  gateway reads. Beside a made-up `.credentials.json` the token's bearer went
+  out; without the token the stored one did, with `oauth-2025-04-20`. An
+  `apiKeyHelper`'s output went out as both `x-api-key` and bearer. Caveat:
+  `reviewEnv` itself was not changed and driven.
+
+- **Bedrock's and Foundry's credentials reach the same processes, same pin and
+  day.** Direct, under the managed sandbox, with fake `AWS_SECRET_ACCESS_KEY`,
+  `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK` and
+  `ANTHROPIC_FOUNDRY_API_KEY` beside the token. One `grep -a` over
+  `/proc/[0-9]*/environ` found all five in `bwrap`, two `socat` and four
+  `bash`. `reviewEnv` strips none. Caveat: `/proc` read directly, not through
+  a link, and in neither provider's mode. Board task `01f14922`.
 
 ## Not yet verified by hand
 
