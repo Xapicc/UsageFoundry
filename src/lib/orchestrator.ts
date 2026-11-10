@@ -325,9 +325,15 @@ export interface RunRow {
   prompt: string;
   model: string | null;
   /**
-   * Which agent CLI this run's cycles are spawned as. `null` is "not recorded"
-   * — the row predates the column — and is never read as "claude"; the only
-   * place that reads it is the run page, which says so.
+   * Which agent CLI this run's cycles are spawned as. `null` is "no door named
+   * a provider": a row older than the column, a dreaming run, a workflow node
+   * or chat proposal that named none, a `POST /api/runs` body that sent none,
+   * or a review fix round carrying on a run that had none.
+   *
+   * The run page says "not recorded" for it, because nobody chose a CLI. Every
+   * reader that spawns, names or meters the CLI reads it as Claude Code, because
+   * that is what `selectCycleAdapter` spawns it as: `handResumeCommand` says why
+   * that reading is safe, and `providerReportsSpend` counts its spend.
    */
   provider: RunProviderDTO | null;
   status: RunStatus;
@@ -2673,12 +2679,12 @@ const SESSION_CANNOT_CONTINUE = [
  * for picking a recorded session back up by hand (`codex exec resume` is the
  * non-interactive one this app spawns). A local run is Claude Code.
  *
- * So is a NULL provider, an exception to `RunRow.provider`'s rule that NULL is
- * never read as Claude: the run page still says "not recorded", because nobody
+ * So is a NULL provider. The run page still says "not recorded", because nobody
  * chose a CLI for it, but `session_id` holds whatever the run's own spawn
- * reported and `selectCycleAdapter` spawns a NULL row as Claude Code. A row older than the column cannot be a Codex run either:
- * the column arrived refusing Codex at the door (26ec909d), before any cycle
- * could be spawned as Codex (d91c2cc31).
+ * reported and `selectCycleAdapter` spawns a NULL row as Claude Code. A row
+ * older than the column cannot be a Codex run either: the column arrived
+ * refusing Codex at the door (26ec909d), before any cycle could be spawned as
+ * Codex (d91c2cc31).
  */
 function handResumeCommand(provider: RunProviderDTO | null, sessionId: string): string {
   return provider === "codex" ? `codex resume ${sessionId}` : `claude --resume ${sessionId}`;
@@ -4634,11 +4640,13 @@ export interface CreateRunInput {
   /**
    * Which agent CLI this run's cycles are spawned as.
    *
-   * Absent means "not recorded", and it is what a workflow node and a reopened
-   * run pass: neither has a provider to name, and writing `'claude'` for them
-   * would be this app answering a question nobody asked it. Two doors may write
-   * a value, and both have a person at them who was shown the price: the form's
-   * own, and an approved chat proposal, whose card states the provider.
+   * Absent means "no door named one", and it is what a dreaming run passes,
+   * and a workflow node or chat proposal that names none: writing `'claude'`
+   * for them would be this app answering a question nobody asked it. Three
+   * doors may write a value, and each has a person behind it who chose one: the
+   * form's own, an approved chat proposal, whose card states the provider, and
+   * a workflow node, whose block was saved with it. A review fix round copies
+   * the value of the run it carries on, `null` included.
    */
   provider?: RunProviderDTO | null;
   permissionMode?: PermissionMode;
@@ -8871,10 +8879,10 @@ const CODEX_ADAPTER: CycleAdapter = Object.freeze({
  * Every cycle of every run reaches this, including a resumed one: an adapter
  * chosen once per *run* would be a choice a restart could not reproduce.
  *
- * Read off `runs.provider` and nothing else. A null is a row written before the
- * column existed, and it is Claude — the same reading `budget.ts` and the run
- * page take, and the one that keeps every run created before this change
- * spawning exactly what it spawned then.
+ * Read off `runs.provider` and nothing else. A null is a row no door named a
+ * provider for — `RunRow.provider` lists them — and it is Claude: the same
+ * reading `budget.ts` and the run page's spend take, and the one that keeps
+ * every run created before the column spawning exactly what it spawned then.
  *
  * There is no fallback here and there must not be one. A run never changes
  * provider, which is the single assumption that lets `runs.session_id` hold

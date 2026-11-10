@@ -2879,13 +2879,16 @@ function migrate(db: Database.Database) {
   db.prepare("DELETE FROM settings WHERE key = 'dreaming.cursor'").run();
 
   // Which agent CLI this run's work cycles are spawned as, chosen once at
-  // admission and never per cycle. `POST /api/runs` is the only writer.
+  // admission and never per cycle. `createRun` writes it, from whatever its
+  // door passed; `CreateRunInput.provider` lists the doors.
   //
   // Nullable with no default, and that is the whole point of the column: NULL
-  // means the row predates it and cannot be asked what it ran as. Defaulting to
-  // 'claude' would backfill a claim onto every historical row that nothing ever
-  // recorded, and the run page is required to keep the two apart — the reason
+  // means no door named a provider — a row older than the column, or one whose
+  // door names none still, `RunRow.provider` lists which. Defaulting to
+  // 'claude' would put a claim on every such row that nothing ever recorded,
+  // and the run page is required to keep the two apart — the reason
   // `provider IS NULL` renders as "not recorded" there and never as "Claude".
+  // It is still spawned as Claude Code; `selectCycleAdapter` says why.
   //
   // Additive, so no version bump: `addColumn` reads the live schema and
   // destroys nothing, and `SCHEMA_VERSION` records that a *rebuild* finished.

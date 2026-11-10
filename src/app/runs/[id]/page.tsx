@@ -500,9 +500,9 @@ function describeRun(
       // set up`, and nowhere between — a provider on every card would be noise
       // on the states where nobody is being asked to judge anything.
       //
-      // Not recorded is said as not recorded. A row that predates the column
-      // was never asked, and answering "Claude Code" on its behalf is exactly
-      // the false assurance this sentence exists to avoid.
+      // Not recorded is said as not recorded. A row no door named a provider
+      // for was never asked, and answering "Claude Code" on its behalf is
+      // exactly the false assurance this sentence exists to avoid.
       return {
         tone: "warn",
         headline: "Needs review",
@@ -2244,8 +2244,9 @@ export default function RunDetail({
                   the guard group keeps this out of it.
 
                   `null` is "not recorded" and is never drawn as "Claude Code":
-                  the column landed after this row did, so a row that predates it
-                  was never asked. That is `git-and-review.md`'s distinction
+                  no door named a provider for this row, whether it is older
+                  than the column or its door names none still, so it was never
+                  asked. That is `git-and-review.md`'s distinction
                   between a question answered "none" and a question nobody put,
                   and collapsing the second into the first would put a claim on
                   history that nothing in this app can support. */}
@@ -2270,8 +2271,8 @@ export default function RunDetail({
 
                     Drawn off `run.provider` rather than off a zero spend so it
                     is never confused with a run that genuinely cost nothing, and
-                    never shown for `null`, which is a row that predates the
-                    column rather than a row that was asked. */}
+                    never shown for `null`, which is a row no door named a
+                    provider for rather than a row that was asked. */}
                 {run.provider === "codex" && (
                   <Hint tone="warn" className="mt-2.5">
                     <strong>This run reports no cost.</strong> Codex sends token
