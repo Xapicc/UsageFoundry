@@ -416,6 +416,50 @@ describe("The checkout sweep re-proves the repository root before it reads, remo
     assert.match(warnings.join("\n"), /no longer the folder it recorded.*was not removed/);
   });
 
+  const theTipReadIn = (s: Scene) => (args: string[], cwd: string) =>
+    cwd === s.repo && args.includes("rev-parse") && args.includes(`refs/heads/${s.branch}`);
+
+  it("reads nothing further through a link planted as the branch's tip read exits", async () => {
+    const s = landedScene("sweep-at-tip");
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theTipReadIn(s) };
+
+    const swept = await retention.sweepCheckouts(sweptAt());
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(swept.removed, 0);
+    // The `rev-list --count main..<branch>` that follows ran in the copy before
+    // the root was asked between the settledness reads.
+    assert.deepEqual(through, []);
+    assert.ok(fs.existsSync(path.join(s.slot, "shared.txt")), "the checkout was removed");
+    assert.match(warnings.join("\n"), /no longer the folder it recorded.*was kept with its branch's reads unfinished/);
+  });
+
+  it("runs no squash's ancestry read through a link planted as the branch's tip read exits", async () => {
+    const s = scene("sweep-at-squash");
+    git(s.repo, "merge", "-q", "--squash", s.branch);
+    git(s.repo, "commit", "-q", "-m", "squash");
+    dbMod
+      .db()
+      .prepare(
+        `UPDATE runs SET landed_at = ?, landed_into = 'main', landed_strategy = 'squash',
+                         landed_tip = ?, landed_commit = ? WHERE id = ?`,
+      )
+      .run(Date.now(), tipOf(s.repo, s.branch), tipOf(s.repo, "main"), s.runId);
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theTipReadIn(s) };
+
+    const swept = await retention.sweepCheckouts(sweptAt());
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(swept.removed, 0);
+    // `isLandedTip`'s `merge-base --is-ancestor <squash> refs/heads/main` is the
+    // read that follows, and only its own ask stands between it and the copy.
+    assert.deepEqual(through, []);
+    assert.ok(fs.existsSync(path.join(s.slot, "shared.txt")), "the checkout was removed");
+    assert.match(warnings.join("\n"), /no longer the folder it recorded.*was kept with its branch's reads unfinished/);
+  });
+
   it("prunes nothing through a link planted as the checkout's removal exits", async () => {
     const s = landedScene("sweep-at-remove");
     const p = atRepo(s);

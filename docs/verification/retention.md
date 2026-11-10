@@ -91,6 +91,25 @@
   one. A skipped prune leaves nothing stale here: `worktree remove` had already
   deleted its own registry entry.
 
+- **`branchIsSettled` ran its later reads in a copy through a link planted at the
+  root after the branch's tip was read, and now asks the root before each of its
+  git children and keeps the checkout, 2026-11-10.** Board task `10901aa9`, git
+  2.39.5, Node 22.23.4, in-process, uid 1000. Driven by two cases in the sweep's
+  describe of `commitDeletePurgeRechecks.test.ts`, each planting `atRepo` as the
+  first `rev-parse refs/heads/<branch>` in the root exited: a branch merged with
+  `--no-ff`, whose next read is `rev-list --count main..<branch>`, and a branch
+  squash-landed with `landed_tip` and `landed_commit` on its row, whose next read
+  is `isLandedTip`'s `merge-base --is-ancestor`. With the asks, no git child had
+  the link or the copy as cwd or argument after the plant, `removed` was 0, the
+  checkout was still there, and the skip was logged ("… so the checkout at <slot>
+  was kept with its branch's reads unfinished"). Each ask switched off in the
+  compiled `retention.js`: all of them, both cases failed; only the one passed to
+  `isLandedTip`, the squash case failed; only the one before `rev-list`, both
+  failed. The one before `rev-parse` failed neither when switched off, because
+  the sweep's own ask after `status` runs with nothing awaited before that spawn;
+  it is kept so the function does not depend on its caller's ordering, and no case
+  can make it load-bearing while that holds.
+
 ## Not yet verified by hand
 
 - **The retention sweep under a CLI that names transcripts differently.** On a
@@ -135,12 +154,10 @@
   held, move the repository aside and link a copy of it at the root, release the
   stub, and compare the copy's `.git/worktrees` and the slot directory before
   and after the boot sweep.
-- **Reads between the asks, and `git()`'s probe window.** The settledness reads
-  in `branchIsSettled` run after the ask that follows `status` and before the one
-  in front of `worktree remove`, and the probe children `git()` runs sit between
-  each ask and its write. Measured once, scratch and not committed (2026-11-10,
-  git 2.39.5): a link planted as the first `rev-parse refs/heads/<branch>` exited
-  made `rev-list --count` run in the copy, after which the ask in front of the
-  removal refused it (`removed: 0`). Nothing was written through the link. The
-  probe window is not driven. Board task `10901aa9`; planting at each child of
-  `branchIsSettled` in turn would settle it.
+- **`git()`'s probe window.** The probe children `git()` runs for a content
+  subcommand sit between each of the sweep's asks and the `worktree remove` or
+  `worktree prune` it guards, so a link planted as a probe child exits is not
+  asked about. Not driven. Planting `atRepo` at the exit of each probe child of
+  `worktree remove <slot>` in turn, on `commitDeletePurgeRechecks.test.ts`'
+  wrapped `spawn`, and checking `through` would settle it. The settledness reads
+  are no longer in this window (*Verified*, board task `10901aa9`).
