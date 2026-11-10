@@ -1738,6 +1738,11 @@ export function reviewEnv(): NodeJS.ProcessEnv {
  * was in no environment the command could reach, and every request still
  * carried it. The OAuth token is here too: the CLI keeps it out of what it
  * spawns already, but on a stock install its own environment printed it.
+ * `ANTHROPIC_AUTH_TOKEN` is not, and the descriptor that looks like its pair
+ * is not one: 2.1.319 reads `CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR` only
+ * under `CLAUDE_CODE_USE_GATEWAY`, without which a judge handed the token that
+ * way was not signed in, and that mode sends a different request and refuses
+ * a plain-`http` base URL that is not localhost.
  * `docs/agent/security/assist-read-boundary.md` has what is left.
  */
 const ASSIST_CREDENTIAL_PIPES = [
