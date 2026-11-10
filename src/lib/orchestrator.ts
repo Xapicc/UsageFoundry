@@ -9039,9 +9039,10 @@ export function runIteration(
     // the operator's own bind-mounted `~/.claude` and `/tmp` among them, and a
     // `/tmp/.claude` makes `/tmp` an ancestor every chat turn then fills.
     //
-    // A slot that no longer stands is left out of the list, because
-    // `mkdirSync` and `chownForChild` follow a link and through one would make
-    // and re-own a `.claude/` in whatever directory it points at. Only the
+    // A slot that no longer stands is left out of the list, because the fill
+    // refuses a link only at `.claude` and follows one at the slot itself, so
+    // through one it would make and re-own a `.claude/` in whatever directory
+    // it points at. Only the
     // list: whether the cycle is spawned at all is the run loop's containment
     // check's decision, and this does not revisit it.
     let mountPoints: MountPointResult = { created: [], problems: [] };

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import type { MountPointResult, PlaceholderStats } from "./sandboxMountPoints";
 import {
   SANDBOX_CONFIG_DIR_NAMES,
@@ -64,11 +64,12 @@ describe("sandboxMountPointDirs", () => {
  * It earns a test because the fill runs as root under compose inside a checkout
  * the agent writes, and following a link there is silent: the cycle spawns as
  * it always does, and the only trace is a dozen agent-owned files in a directory
- * the agent could not otherwise write. Driven through one tree rather than
- * `ensureSandboxMountPoints`, which walks every ancestor to `/` and fills the
- * real config directory — on this container `$TMPDIR` itself has a `.claude`,
- * so a scratch tree there would have the test write into a directory other
- * runs share.
+ * the agent could not otherwise write. A link swapped in during the fill is the
+ * same failure through a window instead of a plant. Driven through one tree
+ * rather than `ensureSandboxMountPoints`, which walks every ancestor to `/` and
+ * fills the real config directory — on this container `$TMPDIR` itself has a
+ * `.claude`, so a scratch tree there would have the test write into a
+ * directory other runs share.
  */
 describe("ensureTreeMountPoints", () => {
   const inScratch = (body: (scratch: string) => void): void => {
@@ -89,7 +90,7 @@ describe("ensureTreeMountPoints", () => {
       fs.symlinkSync(elsewhere, path.join(slot, ".claude"));
       const result: MountPointResult = { created: [], problems: [] };
 
-      ensureTreeMountPoints(slot, result);
+      ensureTreeMountPoints(slot, {}, result);
 
       assert.deepEqual(fs.readdirSync(elsewhere), []);
       assert.deepEqual(result.created, []);
@@ -114,7 +115,7 @@ describe("ensureTreeMountPoints", () => {
       fs.symlinkSync(path.join(elsewhere, "gitignore"), path.join(claude, ".gitignore"));
       const result: MountPointResult = { created: [], problems: [] };
 
-      ensureTreeMountPoints(slot, result);
+      ensureTreeMountPoints(slot, {}, result);
 
       assert.deepEqual(fs.readdirSync(elsewhere), ["kept"]);
       assert.equal(fs.readFileSync(kept, "utf8"), "somebody's\n");
@@ -122,6 +123,139 @@ describe("ensureTreeMountPoints", () => {
       // write happen at all.
       assert.equal(result.created.length, SANDBOX_MOUNT_POINT_NAMES.length - 2);
       assert.deepEqual(result.problems, []);
+    });
+  });
+
+  // The three below swap a link in *during* the fill, which is what an
+  // agent-uid process alive while root prepares a spawn can do (board task
+  // `0ed3d009`). The suite runs as one uid, so it hands everything to itself —
+  // every chown is then allowed and changes nothing — and asserts where each
+  // chown landed rather than what it changed. `swap` runs inside the chown
+  // stubs, before the real call: that is the moment between a create and its
+  // chown, and every later create comes after it.
+  const identity = (stats: fs.Stats): string => `${stats.dev}:${stats.ino}`;
+
+  const fillWatchingChowns = (
+    t: TestContext,
+    slot: string,
+    swap: () => void,
+  ): { chowned: Set<string>; result: MountPointResult } => {
+    const chowned = new Set<string>();
+    const { chownSync, fchownSync, lchownSync } = fs;
+    t.mock.method(fs, "chownSync", (target: fs.PathLike, uid: number, gid: number) => {
+      swap();
+      chowned.add(identity(fs.statSync(target)));
+      chownSync(target, uid, gid);
+    });
+    t.mock.method(fs, "lchownSync", (target: fs.PathLike, uid: number, gid: number) => {
+      swap();
+      chowned.add(identity(fs.lstatSync(target)));
+      lchownSync(target, uid, gid);
+    });
+    t.mock.method(fs, "fchownSync", (fd: number, uid: number, gid: number) => {
+      swap();
+      chowned.add(identity(fs.fstatSync(fd)));
+      fchownSync(fd, uid, gid);
+    });
+    const result: MountPointResult = { created: [], problems: [] };
+    ensureTreeMountPoints(slot, { uid: process.getuid!(), gid: process.getgid!() }, result);
+    return { chowned, result };
+  };
+
+  it("re-owns a placeholder through the descriptor that made it, not a link swapped in at its name", (t) => {
+    inScratch((scratch) => {
+      const slot = path.join(scratch, "slot");
+      const claude = path.join(slot, ".claude");
+      const elsewhere = path.join(scratch, "elsewhere");
+      const kept = path.join(elsewhere, "kept");
+      const settings = path.join(claude, "settings.json");
+      fs.mkdirSync(claude, { recursive: true });
+      fs.mkdirSync(elsewhere);
+      fs.writeFileSync(kept, "somebody's\n");
+      let swapped = false;
+
+      const { chowned, result } = fillWatchingChowns(t, slot, () => {
+        if (swapped || fs.lstatSync(settings, { throwIfNoEntry: false }) === undefined) return;
+        fs.unlinkSync(settings);
+        fs.symlinkSync(kept, settings);
+        swapped = true;
+      });
+
+      assert.equal(swapped, true);
+      assert.equal(chowned.has(identity(fs.statSync(kept))), false);
+      assert.equal(fs.readFileSync(kept, "utf8"), "somebody's\n");
+      assert.deepEqual(fs.readdirSync(elsewhere), ["kept"]);
+      assert.equal(fs.lstatSync(settings).isSymbolicLink(), true);
+      // Still handed over, every one: a fix that stopped re-owning would pass
+      // the assertions above.
+      for (const name of [...SANDBOX_MOUNT_POINT_NAMES.slice(1), ".gitignore"]) {
+        assert.equal(chowned.has(identity(fs.lstatSync(path.join(claude, name)))), true, name);
+      }
+      assert.deepEqual(result.problems, []);
+    });
+  });
+
+  it("fills the .claude it opened, not a link swapped in for it after the first create", (t) => {
+    inScratch((scratch) => {
+      const slot = path.join(scratch, "slot");
+      const claude = path.join(slot, ".claude");
+      const moved = path.join(slot, ".claude-moved");
+      const elsewhere = path.join(scratch, "elsewhere");
+      fs.mkdirSync(claude, { recursive: true });
+      fs.mkdirSync(elsewhere);
+      let swapped = false;
+
+      const { chowned, result } = fillWatchingChowns(t, slot, () => {
+        if (swapped || !fs.existsSync(path.join(claude, "settings.json"))) return;
+        fs.renameSync(claude, moved);
+        fs.symlinkSync(elsewhere, claude);
+        swapped = true;
+      });
+
+      assert.equal(swapped, true);
+      assert.deepEqual(fs.readdirSync(elsewhere), []);
+      assert.equal(chowned.has(identity(fs.statSync(elsewhere))), false);
+      assert.deepEqual(
+        fs.readdirSync(moved).sort(),
+        [...SANDBOX_MOUNT_POINT_NAMES, ".gitignore"].sort(),
+      );
+      assert.equal(fs.readFileSync(path.join(moved, ".gitignore"), "utf8").includes("/skills"), true);
+      // Named for the log by the tree's own path, never the descriptor's.
+      assert.deepEqual(
+        result.created,
+        SANDBOX_MOUNT_POINT_NAMES.map((name) => path.join(claude, name)),
+      );
+      assert.deepEqual(result.problems, []);
+    });
+  });
+
+  it("refuses a link swapped in for the .claude it has just made, and hands over nothing", (t) => {
+    inScratch((scratch) => {
+      const slot = path.join(scratch, "slot");
+      const claude = path.join(slot, ".claude");
+      const made = path.join(slot, ".claude-made");
+      const elsewhere = path.join(scratch, "elsewhere");
+      fs.mkdirSync(slot);
+      fs.mkdirSync(elsewhere);
+      const { mkdirSync } = fs;
+      t.mock.method(fs, "mkdirSync", (target: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
+        const answer = mkdirSync(target, options);
+        if (target === claude) {
+          fs.renameSync(claude, made);
+          fs.symlinkSync(elsewhere, claude);
+        }
+        return answer;
+      });
+
+      const { chowned, result } = fillWatchingChowns(t, slot, () => {});
+
+      assert.deepEqual(fs.readdirSync(elsewhere), []);
+      assert.deepEqual(fs.readdirSync(made), []);
+      assert.deepEqual([...chowned], []);
+      assert.deepEqual(result.created, []);
+      assert.deepEqual(result.problems, [
+        `${claude}: is a symbolic link, so no mount points were made in it`,
+      ]);
     });
   });
 });
