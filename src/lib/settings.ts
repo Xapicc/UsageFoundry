@@ -387,36 +387,55 @@ export interface Settings {
    * arithmetic for raising it. `null` is still available and is now what it
    * always read as: an explicit opt-out.
    *
-   * What it does **not** cover is the other three kinds of `claude` child, which
-   * are `maxConcurrentAssists`. Splitting them rather than sharing one number is
-   * what keeps a chat turn from eating a run's slot, and it is why the ceiling
-   * on this container is the *sum* of the two.
+   * What it does **not** cover is the other five kinds of `claude` child — a
+   * review, a merge-conflict resolution, a validation, a chat turn and a
+   * workflow block's deciding turn — which are `maxConcurrentAssists`'s.
+   * Splitting them rather than sharing one number is what keeps a chat turn
+   * from eating a run's slot, and it is why the ceiling on this container is the
+   * *sum* of the two.
    */
   maxConcurrentRuns: number | null;
   /**
    * How many `claude` children that are **not** work cycles may run at once.
    * Null means no limit.
    *
-   * Four callers, one budget: a review, a merge-conflict resolution, an
-   * orchestrator-chat turn and a workflow orchestrator block's deciding turn.
-   * They already share one door — `assistRefusal()` in `review.ts`, which every
-   * one of them passes through — so the count is read there rather than in four
-   * places that would drift.
+   * Five callers, one budget: a review, a merge-conflict resolution, a
+   * validation of a task's completion, an orchestrator-chat turn and a workflow
+   * orchestrator block's deciding turn. The count is one function,
+   * `assistBudgetRefusal` over `liveAssistChildren()` in `review.ts`, so it is
+   * answered the same way wherever it is asked — but it is asked at more than
+   * one place, and not every caller goes through `assistRefusal()`. A review
+   * calls `assistDoor()`, which `assistRefusal()` wraps, because it also needs
+   * to know whether the budget was what refused; a resolution, a validation and
+   * a chat turn call `assistRefusal()`; and a block's deciding turn never does:
+   * `advanceInstanceRound` and `stepPass` ask `assistBudgetFull()` at the claim,
+   * and `startBlockTurn` asks only the window and the install limit, because
+   * its own row is by then `thinking` and already counted.
    *
    * A cap that covered work cycles alone did not bound the host: a fleet of 25
    * runs can carry an orchestrator turn per `thinking` block and a turn per open
    * chat on top of it, each a full Node process. 2 is chosen against the same
    * 9 GiB compose limit at roughly 0.5 GiB each — cheaper than a work cycle
-   * because none of the four builds anything (a review runs `--permission-mode
-   * plan` and cannot write at all).
+   * because none of the five starts builds of its own (a review and a
+   * validation run `--permission-mode plan` and cannot write at all; a
+   * resolution edits files, and runs a check only if `resolveAllowedTools`
+   * grants it one).
    *
-   * The three kinds with a person in front of them are **refused** when it is
-   * full, because they have an error channel and a sentence is what a person
-   * needs. A block's deciding turn is instead left `waiting` for the next
-   * advance, because failing it ends the branch of the graph behind it — and a
-   * transient shortage of memory is not a decision about the work. Whatever
-   * frees a slot wakes it: `settleBlock` already advances, and `review.ts` and
-   * `chat.ts` advance when their own children settle.
+   * A review, a resolution and a chat turn have a person in front of them and
+   * are **refused** when it is full, because they have an error channel and a
+   * sentence is what a person needs. A validation is refused the same way but
+   * nobody is waiting on it: a run asked for it, so it closes the task
+   * unchecked with the sentence as its reason. A block's deciding turn is
+   * instead left `waiting` for the next advance, because failing it ends the
+   * branch of the graph behind it — and a transient shortage of memory is not a
+   * decision about the work. Whatever frees a slot wakes it: `settleBlock`
+   * already advances, and `review.ts` and `chat.ts` advance when their own
+   * children settle.
+   *
+   * `assistBudgetRefusal`'s sentence, the README row and this setting's
+   * description on the Settings page each list four of the five and leave out
+   * the validation; a validation does hold a slot all the same, since
+   * `liveAssistChildren()` counts every `run_reviews` row that is `running`.
    */
   maxConcurrentAssists: number | null;
   /**
