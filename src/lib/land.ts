@@ -5444,6 +5444,20 @@ async function commitClaimedSlot(
   const runId = run.id;
   const branch = run.worktree_branch!;
 
+  // `slotState` proved the slot before its awaited reads, and the claim this
+  // runs under keeps only this app's other doors out: a chat turn or a run
+  // with isolation off on the mount root can still put a link here. Through
+  // one, `add -A` stages the far checkout's whole tree and `commit` puts it on
+  // whatever branch that checkout has out. So the slot is asked again with
+  // nothing awaited before each of the two writes (board task bb9fb6e1).
+  if (!isSlotDirectory(dir)) {
+    return {
+      ok: false,
+      reason:
+        `The checkout at ${dir} is no longer a directory in the checkout store, ` +
+        "so nothing was staged or committed and no git was run through it.",
+    };
+  }
   const staged = await git(dir, ["add", "-A"], NO_CLOCK);
   if (!staged.ok) {
     return {
@@ -5452,6 +5466,15 @@ async function commitClaimedSlot(
     };
   }
 
+  if (!isSlotDirectory(dir)) {
+    return {
+      ok: false,
+      reason:
+        `The checkout at ${dir} stopped being a directory in the checkout store once its ` +
+        "changes were staged, so nothing was committed and no git was run through it. " +
+        "What `git add -A` staged is left staged in the checkout that stood there.",
+    };
+  }
   const commit = await git(
     dir,
     [
