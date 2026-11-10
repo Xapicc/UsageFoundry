@@ -1059,6 +1059,45 @@ describe("a link planted at a repository once seededOnBranch has read its log", 
   const land = require("./land") as typeof import("./land");
   const { repoPathFor } = require("./diff") as typeof import("./diff");
 
+  /**
+   * Run `body`, and call `plant` as the first git child `matches` accepts
+   * exits. Not at its spawn, as `plantedAtGitSpawn` does: git finds its
+   * repository from the path of its working directory, re-read after it starts,
+   * so a link planted then races the child's own setup, which can meet the
+   * repository moved aside and the link not yet made and fail in git rather
+   * than in the check under test. At `exit` the read is whole, and nothing after
+   * it has run, because `spawnGit` settles on `close`, which follows. Returns
+   * that child's argv, or null when none matched.
+   */
+  async function plantedAtGitExit(
+    matches: (cwd: string, args: string[]) => boolean,
+    plant: () => void,
+    body: () => Promise<unknown>,
+  ): Promise<string | null> {
+    const real = childProcess.spawn as (...args: unknown[]) => EventEmitter;
+    let matched = false;
+    let planted: string | null = null;
+    childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
+      const child = real(command, ...rest);
+      const args = (rest[0] as string[] | undefined) ?? [];
+      const cwd = (rest[1] as { cwd?: string } | undefined)?.cwd ?? "";
+      if (!matched && command === config.GIT_BIN && matches(cwd, args)) {
+        matched = true;
+        child.once("exit", () => {
+          planted = `${cwd}: git ${args.filter((arg) => !arg.includes("=")).join(" ")}`;
+          plant();
+        });
+      }
+      return child;
+    };
+    try {
+      await body();
+    } finally {
+      childProcess.spawn = real;
+    }
+    return planted;
+  }
+
   it("is not where the target's files are listed", async () => {
     const tag = "seeded-log";
     const repo = makeRepo(path.join(tmp, "workspace", tag));
@@ -1081,7 +1120,7 @@ describe("a link planted at a repository once seededOnBranch has read its log", 
     let through: string[] = [];
     const reads: Array<Awaited<ReturnType<typeof read>>> = [];
 
-    const planted = await plantedAtGitSpawn(
+    const planted = await plantedAtGitExit(
       (cwd, args) => cwd === repo && args.includes("log") && args.includes("--name-only"),
       () => {
         fs.renameSync(repo, `${repo}-aside`);
