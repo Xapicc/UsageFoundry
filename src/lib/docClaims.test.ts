@@ -591,7 +591,11 @@ function namesTestFile(text: string, name: string): boolean {
 }
 
 describe("docs/agent/testing's \"Also in\" cells", () => {
-  const pages = ["docs/agent/testing.md", "docs/agent/testing-edges-and-pages.md"];
+  const pages = [
+    "docs/agent/testing.md",
+    "docs/agent/testing-git-and-landing.md",
+    "docs/agent/testing-edges-and-pages.md",
+  ];
   const rowPattern = /^\| `([^`]+)` \| ([^|]*) \|$/;
   const labelPattern = /^\[([^\]]+)\]: (testing\/\S+\.md)$/;
 
