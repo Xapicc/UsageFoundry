@@ -657,6 +657,161 @@ describe("a link planted at a run's slot while `addWorktree` makes its checkout"
     });
   }
 
+  /**
+   * A fresh run whose `worktree add` was refused through a link planted as the
+   * add exited: registered, locked "initializing", on the branch the add made,
+   * with the link still at the slot and the checkout moved aside.
+   */
+  async function refusedMidAdd(folder: string): Promise<{ id: string; slot: string; plant: Plant }> {
+    makeRepo(path.join(tmp, "workspace", folder));
+    saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: false });
+    let slot = "";
+    const watch = watchGit((args) =>
+      slot !== "" && args.includes("worktree") && args.includes("add") && args.includes(slot) ? slot : null,
+    );
+    try {
+      const id = orchestrator.createRun({
+        folder,
+        mountId: null,
+        prompt: "write a note",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        isolate: true,
+      }).id;
+      slot = orchestrator.getRun(id)!.worktree_path!;
+      const run = await settled(id);
+      const plant = assertRefusedThrough(run, watch.state, slot, run.worktree_branch!);
+      return { id, slot, plant };
+    } finally {
+      watch.restore();
+    }
+  }
+
+  /**
+   * The checkout put back where the run recorded it, as the refusal asks:
+   * what the next start hands to `finishCutOffCheckout` to finish.
+   */
+  async function refusedAndPutBack(folder: string): Promise<{ id: string; slot: string }> {
+    const { id, slot, plant } = await refusedMidAdd(folder);
+    fs.unlinkSync(slot);
+    fs.renameSync(plant.aside, slot);
+    fs.rmSync(plant.target, { recursive: true });
+    return { id, slot };
+  }
+
+  /** The link taken away and nothing put back: git's record outlives the directory. */
+  async function refusedAndGone(folder: string): Promise<{ id: string; slot: string; repo: string; branch: string }> {
+    const { id, slot, plant } = await refusedMidAdd(folder);
+    fs.unlinkSync(slot);
+    fs.rmSync(plant.aside, { recursive: true });
+    fs.rmSync(plant.target, { recursive: true });
+    const run = orchestrator.getRun(id)!;
+    return { id, slot, repo: run.repo_root!, branch: run.worktree_branch! };
+  }
+
+  for (const step of ["its rev-parse", "its reset"] as const) {
+    it(`runs no git through a link planted as the next start's finish of the checkout reaches ${step}`, async () => {
+      const { id, slot } = await refusedAndPutBack(step === "its rev-parse" ? "restart-rev-parse" : "restart-reset");
+      const agentsBefore = spawned.filter((child) => child.who === "claude").length;
+      // `ensureWorktree`'s `rev-parse --abbrev-ref HEAD` in the slot is what
+      // decides the slot is on the run's branch and hands it on, so as that
+      // exits is the last moment before `finishCutOffCheckout`'s reset; as the
+      // reset exits is the one before its unlock.
+      const watch = watchGit((args, cwd) =>
+        cwd !== slot
+          ? null
+          : step === "its rev-parse"
+            ? args.includes("rev-parse") && args.includes("--abbrev-ref")
+              ? slot
+              : null
+            : args.includes("reset") && args.includes("--hard")
+              ? slot
+              : null,
+      );
+      try {
+        const reopened = orchestrator.reopenRun(id, { maxIterations: 1 });
+        assert.ok(reopened.ok, reopened.ok ? "" : reopened.reason);
+        const run = await settled(id);
+
+        const plant = assertRefusedThrough(run, watch.state, slot, run.worktree_branch!);
+        if (step === "its rev-parse") {
+          assert.deepEqual(fs.readdirSync(plant.target), [".git"], "files were checked out through the link");
+        }
+        assert.equal(
+          spawned.filter((child) => child.who === "claude").length,
+          agentsBefore,
+          "a work cycle was spawned",
+        );
+      } finally {
+        watch.restore();
+      }
+    });
+  }
+
+  it("starts a run again whose refused checkout's directory is gone, on the branch its add made", async () => {
+    const { id, slot, repo, branch } = await refusedAndGone("restart-gone");
+    // The refusal says what to do if the directory does not come back.
+    const firstRefusal = orchestrator.getRun(id)!.stop_reason ?? "";
+    assert.ok(firstRefusal.includes(`\`git worktree unlock ${slot}\``), firstRefusal);
+    assert.ok(firstRefusal.includes(`\`git worktree prune\` in ${repo}`), firstRefusal);
+    const base = orchestrator.getRun(id)!.worktree_base!;
+    assert.equal(sh(repo, "rev-parse", `refs/heads/${branch}`), base, "the refused add should have made the branch");
+    assert.ok(registration(repo, slot).includes("locked initializing"), "git's record should outlive the directory");
+    const agentsBefore = spawned.filter((child) => child.who === "claude").length;
+
+    // While git's lock stands, the start says how to clear it, and runs no
+    // git in a directory that is not there.
+    const first = orchestrator.reopenRun(id, { maxIterations: 1 });
+    assert.ok(first.ok, first.ok ? "" : first.reason);
+    const refused = await settled(id);
+    assert.equal(refused.status, "failed");
+    assert.ok(
+      refused.stop_reason?.includes(`\`git worktree unlock ${slot}\``) &&
+        refused.stop_reason.includes("`git worktree prune`"),
+      `stop reason: ${refused.stop_reason}`,
+    );
+    assert.equal(spawned.filter((child) => child.who === "claude").length, agentsBefore, "a work cycle was spawned");
+
+    // What that sentence names, by hand; then the start after it checks the
+    // branch out again rather than failing to make it a second time.
+    sh(repo, "worktree", "unlock", slot);
+    sh(repo, "worktree", "prune");
+    const second = orchestrator.reopenRun(id, { maxIterations: 1 });
+    assert.ok(second.ok, second.ok ? "" : second.reason);
+    const run = await settled(id);
+    assert.equal(run.status, "completed", run.stop_reason ?? "");
+    assert.equal(run.worktree_branch, branch);
+    assert.equal(sh(slot, "rev-parse", "--abbrev-ref", "HEAD"), branch);
+    assert.equal(fs.readFileSync(path.join(slot, "seed.txt"), "utf8"), "seed\n", "the checkout was not written");
+    assert.equal(fs.readFileSync(path.join(slot, "note.md"), "utf8"), "the run's work\n");
+    assert.equal(registration(repo, slot).some((line) => line.startsWith("locked")), false);
+    const agents = spawned.filter((child) => child.who === "claude");
+    assert.equal(agents.length, agentsBefore + 1);
+    assert.equal(agents.at(-1)!.cwd, slot);
+  });
+
+  it("refuses a fresh start onto a branch that has gained a commit, naming `git branch -D`, and leaves it", async () => {
+    const { id, slot, repo, branch } = await refusedAndGone("restart-gone-commit");
+    sh(repo, "worktree", "unlock", slot);
+    sh(repo, "worktree", "prune");
+    const base = orchestrator.getRun(id)!.worktree_base!;
+    const tip = sh(repo, "commit-tree", `${base}^{tree}`, "-p", base, "-m", "not this run's");
+    sh(repo, "update-ref", `refs/heads/${branch}`, tip);
+    const agentsBefore = spawned.filter((child) => child.who === "claude").length;
+
+    const reopened = orchestrator.reopenRun(id, { maxIterations: 1 });
+    assert.ok(reopened.ok, reopened.ok ? "" : reopened.reason);
+    const run = await settled(id);
+
+    assert.equal(run.status, "failed");
+    assert.ok(run.stop_reason?.includes(`\`git branch -D ${branch}\``), `stop reason: ${run.stop_reason}`);
+    assert.ok(run.stop_reason?.includes("1 commit"), `stop reason: ${run.stop_reason}`);
+    assert.equal(sh(repo, "rev-parse", `refs/heads/${branch}`), tip, "the branch was moved");
+    assert.equal(fs.existsSync(slot), false, "a checkout was made on it");
+    assert.deepEqual(registration(repo, slot), []);
+    assert.equal(spawned.filter((child) => child.who === "claude").length, agentsBefore, "a work cycle was spawned");
+  });
+
   it("runs no git through a link planted as a continuing run's worktree add exits", async () => {
     const repo = makeRepo(path.join(tmp, "workspace", "continue-link"));
     saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: false });

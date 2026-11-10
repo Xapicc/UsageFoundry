@@ -13,6 +13,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - The merge target is recorded, never assumed. (was line 58)
 - Work an agent left uncommitted goes onto its own branch, and nowhere else. (was line 62)
 - A checkout on the run's branch is adopted as it stands only once git is known to have finished writing it.
+- A fresh run whose branch already exists checks it out again only while it still points at the commit the run started from.
 - A null `isolation` means isolated-but-not-yet-planned, and every reader of the column takes it that way.
 - `repo_root` is the repository a checkout was cut from, and is null on a run that was not given one.
 - A slot outlives the run that worked in it, so anything read from one has to prove the slot still holds that run's branch first.

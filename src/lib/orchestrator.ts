@@ -3757,7 +3757,8 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
   // registry read allows, and still a check rather than a guarantee: whatever
   // can write the store can plant one between this and git, which the first
   // cycle's `resolveWorkspaceFolder` then refuses before an agent is spawned.
-  if (fs.lstatSync(slotPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+  const slotEntry = fs.lstatSync(slotPath, { throwIfNoEntry: false });
+  if (slotEntry?.isSymbolicLink()) {
     throw new Error(
       `Refusing to use ${slotPath}: it is a symbolic link, and a checkout is never made or ` +
         "reused through one. Remove the link, then start this run again.",
@@ -3765,7 +3766,8 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
   }
 
   // `addWorktree` asks this before `reset --hard` in the new tree and before
-  // `worktree unlock`, with nothing awaited between the ask and either: the
+  // `worktree unlock`, and `finishCutOffCheckout` before its own pair of them,
+  // with nothing awaited between the ask and either: the
   // `lstat` above came before `worktree add`, and through a link planted at
   // the slot as the add exited, the reset checked the branch out into the
   // link's target, over whatever that checkout had uncommitted
@@ -3781,11 +3783,29 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
       : repoPathFor(repoRoot) !== repoRoot
         ? `the repository at ${repoRoot} is no longer the folder this run recorded inside its workspace mount`
         : null;
-    refused.sentence = moved === null ? null : unfinishedCheckoutRefusal(moved, slotPath, branch);
+    refused.sentence = moved === null ? null : unfinishedCheckoutRefusal(moved, repoRoot, slotPath, branch);
     return refused.sentence;
   };
 
   if (registered.has(slotPath)) {
+    // Registered with nothing on disk is git's lock outliving the directory,
+    // since the `prune` above drops every unlocked registration whose directory
+    // is gone; a refused `addWorktree` with its link since removed leaves it.
+    // No git is run in a directory that is not there — the `status` below did,
+    // and refused over "uncommitted work" nobody could have left — and the lock
+    // is not cleared here: it is git's record that something may yet be made or
+    // moved back there, and `prune` without it forgets where.
+    if (slotEntry === undefined) {
+      const lockReason = registered.get(slotPath) ?? null;
+      throw new Error(
+        `Checkout ${path.basename(slotPath)} is not on disk, but git still holds it as a checkout` +
+          (lockReason === null ? "" : lockReason === "" ? ", locked" : `, locked "${lockReason}"`) +
+          ", so it is neither reused nor made again. If nothing should be at " +
+          `${slotPath}, run ` +
+          (lockReason === null ? "" : `\`git worktree unlock ${slotPath}\` and then `) +
+          `\`git worktree prune\` in ${repoRoot}, and pick this run up again.`,
+      );
+    }
     const head = await git(slotPath, ["rev-parse", "--abbrev-ref", "HEAD"]);
     // The checkout already holds this branch. Adopt it exactly as it stands:
     // `checkout -b` would fail on an existing branch, the dirty check below
@@ -3808,6 +3828,7 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
         branch,
         registered.get(slotPath) ?? null,
         handover,
+        movedRefusal,
       );
       if (!finishedHere && handover) {
         // Whatever the predecessor left uncommitted is in this tree, on this
@@ -3907,9 +3928,16 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
           "this run to carry on from. Start it again as a new run.",
     );
   } else {
+    // `-b` makes the branch before anything can refuse the checkout, and a
+    // refused or failed one leaves it behind (`addWorktree`); a second `-b`
+    // then fails on the name, so a run stopped there could not be started
+    // again until the operator deleted a branch nothing had told them about
+    // (measured, git 2.39.5). One still at the commit this run started from
+    // has nothing on it, and is checked out as a continuing run's is.
+    const reuse = await reusableFreshBranch(repoRoot, run, branch);
     // A full checkout, and a big repository legitimately takes minutes.
-    const add = await addWorktree(repoRoot, slotPath, base, {
-      newBranch: branch,
+    const add = await addWorktree(repoRoot, slotPath, reuse ? branch : base, {
+      ...(reuse ? {} : { newBranch: branch }),
       timeoutMs: CHECKOUT_GIT_TIMEOUT_MS,
       movedRefusal,
     });
@@ -3917,6 +3945,13 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
       throw refused.sentence !== null
         ? new Error(refused.sentence)
         : checkoutFailure(repoRoot, slotPath, gitFailureReason(add, add.cwd, add.args));
+    }
+    if (reuse) {
+      log(
+        run.id,
+        `Branch ${branch} already existed, still at the commit this run started from, so it was checked out rather than made again.`,
+        { worktree: slotPath, branch },
+      );
     }
   }
 
@@ -4023,6 +4058,7 @@ async function finishCutOffCheckout(
   branch: string,
   lockReason: string | null,
   handover: boolean,
+  movedRefusal: () => string | null,
 ): Promise<boolean> {
   const name = path.basename(slotPath);
   const untouched =
@@ -4041,6 +4077,15 @@ async function finishCutOffCheckout(
           `\`git -C ${slotPath} reset --hard\` and \`git worktree unlock ${slotPath}\`, and pick this run up again.`,
       );
     }
+    // The slot and the root asked again before each of the two writes, with
+    // nothing awaited between the ask and the call, as `addWorktree` asks them:
+    // `ensureWorktree`'s `lstat` came before the `rev-parse` that brought this
+    // here, and through a link planted at the slot as that exited, the reset
+    // ran in the link's target, over whatever that checkout had uncommitted,
+    // and the unlock named it (`slotLinkBeforeSpawn.test.ts`). A refusal leaves
+    // the lock, so the next pick-up asks all of this again.
+    const movedBeforeReset = movedRefusal();
+    if (movedBeforeReset !== null) throw new Error(movedBeforeReset);
     // Writes the whole tree, so it is on the add's clock.
     const reset = await checkoutGit(slotPath, ["reset", "--hard", "--quiet"]);
     if (!reset.ok) {
@@ -4048,6 +4093,8 @@ async function finishCutOffCheckout(
     }
     // After the reset and never before it, as git orders them: cut off in
     // between, the lock is still there and the next pick-up finishes it again.
+    const movedBeforeUnlock = movedRefusal();
+    if (movedBeforeUnlock !== null) throw new Error(movedBeforeUnlock);
     const unlock = await git(repoRoot, ["worktree", "unlock", slotPath]);
     if (!unlock.ok) {
       throw new Error(
@@ -4090,14 +4137,51 @@ async function finishCutOffCheckout(
  * wrote the files; so the sentence states that function's rule rather than
  * leaving the operator to wonder whether starting again would adopt it.
  */
-function unfinishedCheckoutRefusal(moved: string, slotPath: string, branch: string): string {
+function unfinishedCheckoutRefusal(moved: string, repoRoot: string, slotPath: string, branch: string): string {
   return (
     `Refusing to finish the checkout at ${slotPath}: ${moved}, so no more git was run there and nothing ` +
     `was copied into it. Git still holds ${path.basename(slotPath)} as a checkout of ${branch}, locked ` +
     `"initializing". The next start of this run reads that lock as a checkout git never finished: with the ` +
     "checkout and the repository back where this run recorded them, it finishes the checkout if this run has " +
     "never had a work cycle and carries on no other run's branch, and otherwise refuses it with the commands " +
-    "to finish it by hand."
+    "to finish it by hand. If the checkout's directory is gone instead, " +
+    `\`git worktree unlock ${slotPath}\` and then \`git worktree prune\` in ${repoRoot} clear git's record ` +
+    `of it, and the next start checks ${branch} out there again; a branch this run made, only while it still ` +
+    "points at the commit the run started from."
+  );
+}
+
+/**
+ * Whether a fresh run's branch already exists and may be checked out as it
+ * stands, rather than made with `worktree add -b`; throws, naming the branch
+ * and `git branch -D`, when it exists and may not.
+ *
+ * At `worktree_base` it holds nothing the run was not created on, which is what
+ * a `-b` add refused or failed after making it leaves. Anywhere else it has
+ * commits this start cannot prove are its own — another start's, the
+ * operator's — and a fresh start neither builds on them nor deletes them, so
+ * the operator decides. A row with no `worktree_base` cannot be compared, and
+ * is refused the same way.
+ */
+async function reusableFreshBranch(repoRoot: string, run: RunRow, branch: string): Promise<boolean> {
+  const tip = await git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+  // Not there, or unreadable: `-b` then makes it, or says why it could not.
+  if (!tip.ok) return false;
+  const base = run.worktree_base;
+  if (base !== null && tip.stdout === base) return true;
+
+  const ahead = base === null ? null : await git(repoRoot, ["rev-list", "--count", `${base}..${tip.stdout}`]);
+  const count = ahead?.ok ? Number(ahead.stdout) : 0;
+  const where =
+    base === null
+      ? "and this run recorded no commit it started from to compare it with"
+      : count > 0
+        ? `with ${count} commit(s) that ${base.slice(0, 12)}, the commit this run started from, does not have`
+        : `but no longer points at ${base.slice(0, 12)}, the commit this run started from`;
+  throw new Error(
+    `Branch ${branch} already exists ${where}, so this run's fresh start neither checks it out nor makes it ` +
+      `again over it. Look at \`git log ${base === null ? "" : `${base.slice(0, 12)}..`}${branch}\`; if nothing ` +
+      `there is worth keeping, run \`git branch -D ${branch}\` in ${repoRoot} and pick this run up again.`,
   );
 }
 
