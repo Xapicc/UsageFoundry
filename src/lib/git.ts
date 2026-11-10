@@ -1567,9 +1567,11 @@ export async function git(
  *
  * A checkout that fails takes the tree with it and leaves a `-b` branch in
  * place, which is what git's own `worktree add` leaves when its checkout fails
- * (measured, 2.39.5), so the caller's next attempt finds the path free. The
- * result is the step that decided it, with that step's `cwd` and `args` for
- * `gitFailureReason`.
+ * (measured, 2.39.5). The caller's next attempt finds the path free and the
+ * name taken, and a second `-b` fails on it, so `ensureWorktree` checks such a
+ * branch out without `newBranch` while it still points at the run's base
+ * (`reusableFreshBranch`). The result is the step that decided it, with that
+ * step's `cwd` and `args` for `gitFailureReason`.
  *
  * `movedRefusal`, when given, is asked before each git after the add, with
  * nothing awaited between the ask and the call. Each of those writes in the
@@ -1577,7 +1579,8 @@ export async function git(
  * planted at the tree meanwhile had `reset --hard` write into its target (board
  * task `9a2648f9`). A refusal runs no more git, and is returned as the failed
  * step with the sentence as its `stderr`; the tree is left registered and
- * locked `initializing`, because removing it is a write through the same link.
+ * locked `initializing`, because removing it is a write through the same link,
+ * and a `-b` branch is left with it, for the next attempt on the same terms.
  */
 export async function addWorktree(
   repoRoot: string,
