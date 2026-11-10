@@ -57,6 +57,38 @@ Kept apart from [security-and-sandboxing-server-git-slots.md](security-and-sandb
   `seededOnBranch`'s own chain of reads once it has started, which Land and
   Deliver share.
 
+- **A link planted at a run's slot between the trailer stamp's own children
+  was written through by the next `commit-tree` at `bd021abd`, and is not
+  with the change, 2026-11-10.** Board task `75076899`, git 2.39.5. Through
+  the real `createRun` and run loop, the stub CLI makes two commits and the
+  link is planted from the spawn of the first `commit-tree` or of the first
+  `interpret-trailers` after the cycle, the slot being moved aside and not
+  deleted so that the child it is planted from keeps a working directory.
+  The link's target is a checkout of another repository that has the run's
+  branch name out and the run's commits fetched into it. At `bd021abd` both
+  cases failed: `cat-file`, `interpret-trailers` and `commit-tree` were
+  spawned through the link, and for the `interpret-trailers` plant the far
+  repository's loose objects went from 9 to 11 (`git count-objects -v`),
+  one re-made commit for each. The first case's `commit-tree` was refused by
+  git itself, its parent being the first commit's re-made self, which only
+  the near repository holds, so that case rests on the spawn and not on a
+  growth. `stampBranchCommits` now asks `refuseWrite` before each commit's
+  `cat-file` and again immediately before each `commit-tree`, and returns
+  `{ ok: false, reason }` as the `update-ref` refusal does; both cases end
+  with no git child through the link, the far object count where it was and
+  the run's log naming the checkout. Each of the two guards fails its own
+  case when removed alone (compiled build edited in place). Without the
+  fetch the far repository does not hold the sha `cat-file` is asked for,
+  which fails and stops the stamp before any `commit-tree`: measured in the
+  first run of the test, which spawned only a `cat-file` through the link. So
+  the write needs a far checkout of a repository that holds the run's
+  commits, such as a second clone the operator pulled the branch into.
+  `slotLinkStampChain.test.ts`; drive it with `npx tsc -p tsconfig.test.json
+  --outDir .test-build/<tag> && node --test
+  .test-build/<tag>/lib/slotLinkStampChain.test.js`. Caveat: planted by the
+  test from a wrapped `spawn`, as in the entry above, and a plant in the
+  synchronous lines between a check and the child it guards is not driven.
+
 ## Not yet verified by hand
 
 - **Whether the location fingerprint alone refuses a probed call whose
