@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { Writable } from "node:stream";
 import { CLAUDE_BIN, WORKSPACE_SLOT_PATHS, spawnCommand } from "./config";
 import { db } from "./db";
 import { headBranchOf, isSlotDirectory } from "./git";
@@ -1297,15 +1298,30 @@ async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
     // No shell, as everywhere else here: the prompt carries a diff, which is
     // arbitrary repository content full of quotes and backticks.
     const cli = spawnCommand(CLAUDE_BIN, args);
+    const credentials = assistCredentialPipes(env);
     const child = spawn(cli.command, cli.args, {
       cwd,
-      env,
+      env: credentials.env,
       // Dropped like every other child. A reviewer cannot write, but it reads a
       // diff out of a repository and is no more trusted than the run it reviews.
       ...childCredentials(),
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "pipe", ...credentials.values.map((): "pipe" => "pipe")],
       detached: getSettings().killProcessGroup && process.platform !== "win32",
     });
+    credentials.values.forEach((value, index) => {
+      const pipe = child.stdio[ASSIST_FIRST_CREDENTIAL_FD + index];
+      if (!(pipe instanceof Writable)) return;
+      // A child that dies before reading makes this write fail with EPIPE, and
+      // an unhandled stream error would take the server down. Its exit already
+      // settles the assist as failed, with its stderr.
+      pipe.on("error", () => {});
+      pipe.end(value);
+    });
+    // Asked for as pipes above. The credential pipes cost `spawn` the overload
+    // whose type knew that, so it is checked rather than asserted.
+    if (!child.stdout || !child.stderr) {
+      throw new Error(`assist ${id} was spawned without the stdout and stderr pipes it asked for`);
+    }
 
     // A worse OOM victim than the server, like every other long-lived child: a
     // review that dies is a review, and this one is refusable and re-runnable.
@@ -1701,6 +1717,60 @@ export function reviewEnv(): NodeJS.ProcessEnv {
   // Peer messaging off, for the reason over `childEnv`. A reviewer runs `plan`,
   // and a `plan` session can still ask an `acceptEdits` run to write.
   return { ...env, CLAUDE_CODE_HARBOR_KITE: "0" };
+}
+
+/**
+ * Each credential an assist is handed on a pipe rather than in its
+ * environment, beside the CLI variable that names the pipe's descriptor.
+ *
+ * Because a reviewer's or validator's `Bash` reads what a link in its checkout
+ * points at, and a branch can commit `envlnk -> /proc/self/environ`. Measured
+ * on 2.1.319 through `startAssist`, under this container's managed sandbox and
+ * on a stock install: a validator's `grep -R` over links to
+ * `/proc/self/environ`, `/proc/thread-self/environ` and `/proc/self`, and over
+ * a link to `/proc` itself, printed the key it bills against, out of its own
+ * environment, its shell's, the sandbox's `bwrap` and `socat`, and on stock the
+ * CLI's. The verdict is stored and shown, and a validation's is relayed to the
+ * run. A sandbox `denyRead` of `/proc/self/environ` refused none of it: the CLI
+ * resolves the path in its own process and binds over its own pid's file.
+ * `sandbox.credentials.envVars` left it in `bwrap`'s environment, which it
+ * clears with `--unsetenv` only for the command. Handed over a pipe, the key
+ * was in no environment the command could reach, and every request still
+ * carried it. The OAuth token is here too: the CLI keeps it out of what it
+ * spawns already, but on a stock install its own environment printed it.
+ * `docs/agent/security/assist-read-boundary.md` has what is left.
+ */
+const ASSIST_CREDENTIAL_PIPES = [
+  ["ANTHROPIC_API_KEY", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"],
+  ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"],
+] as const;
+
+/** stdin, stdout and stderr come first, so the first credential pipe is fd 3. */
+const ASSIST_FIRST_CREDENTIAL_FD = 3;
+
+export interface AssistCredentialPipes {
+  /** What the child is spawned with: each credential taken out, its descriptor variable put in. */
+  env: NodeJS.ProcessEnv;
+  /** What to write to fd 3, 4, …, in that order. */
+  values: string[];
+}
+
+/**
+ * `env` with every `ASSIST_CREDENTIAL_PIPES` credential it carries moved onto
+ * a pipe. An empty one is left where it is, so an install that bills against
+ * a stored login, with `ANTHROPIC_API_KEY=""`, spawns exactly as it did.
+ */
+export function assistCredentialPipes(env: NodeJS.ProcessEnv): AssistCredentialPipes {
+  const spawnEnv: NodeJS.ProcessEnv = { ...env };
+  const values: string[] = [];
+  for (const [name, descriptorName] of ASSIST_CREDENTIAL_PIPES) {
+    const value = env[name];
+    if (!value) continue;
+    delete spawnEnv[name];
+    spawnEnv[descriptorName] = String(ASSIST_FIRST_CREDENTIAL_FD + values.length);
+    values.push(value);
+  }
+  return { env: spawnEnv, values };
 }
 
 export interface AssistResult {

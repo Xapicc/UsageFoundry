@@ -65,6 +65,32 @@
   one uid there is; and the Settings page itself, whose badge is typechecked and
   not drawn.
 
+- **`sweepCheckouts` removed a checkout and pruned a registry through a link
+  planted at the repository root after the root was proved, and now skips and
+  logs it, 2026-11-10.** Board task `95b7442a`, git 2.39.5, Node 22.23.4,
+  in-process and not run as root. Driven by the last describe of
+  `commitDeletePurgeRechecks.test.ts`, on that file's wrapped `spawn` and
+  `atRepo`: a landed, clean run past the horizon, its repository moved aside and
+  a link to a copy taken at that moment left at the root, planted from a named
+  git child's exit. Without the asks, planted as the slot's `status --porcelain`
+  exited, `rev-parse` and `rev-list`, then `worktree remove <slot>` and `worktree
+  prune`, all with the copy as cwd; `sweepCheckouts` answered `removed: 1`, the
+  real slot directory was gone and the copy's registry no longer listed it.
+  Planted as `worktree remove` exited, a `worktree prune` ran in the copy, and
+  over two repositories one ran in the second's copy when it was planted as the
+  first's prune exited. With the asks, no git child had the link or the copy as
+  cwd or argument after the plant, `removed` was 0 where the plant came before
+  the removal and 1 or 2 where it came after, the checkout was still there in
+  the first two cases, and each skip was logged: "<root> is no longer the folder
+  it recorded inside its workspace mount, so … and no git was run through it".
+  The three asks (after `status`, before `worktree remove`, before each `worktree
+  prune`), switched off one at a time in the compiled `retention.js`, failed
+  only their own case, the prune one failing both prune cases. With all three off
+  all four failed. A single ask, with its log, ahead of the prune loop instead of
+  one inside it passed the one-repository prune case and failed the two-repository
+  one. A skipped prune leaves nothing stale here: `worktree remove` had already
+  deleted its own registry entry.
+
 ## Not yet verified by hand
 
 - **The retention sweep under a CLI that names transcripts differently.** On a
@@ -98,3 +124,23 @@
   `queryMs` (the 0.6 s above assumed fifteen hundred runs on one repository), and
   the interference rows' `exposureSd` and `runs`: `live` is empty until runs
   started after 2026-10-31 settle.
+
+- **The checkout sweep's root re-proofs through the built app, as root.** The
+  result above is in-process. The sweep runs once at boot
+  (`startRetentionSweeper`), so there is no route to press. To settle it: build
+  with `env -u __NEXT_PRIVATE_STANDALONE_CONFIG npm run build`, seed a scratch
+  `DATA_DIR` with a completed isolated run past `checkoutRetentionDays` on a
+  landed branch in a clean slot, and serve the standalone server as root with a
+  `GIT_BIN` stub that holds the slot's `git status --porcelain`. While it is
+  held, move the repository aside and link a copy of it at the root, release the
+  stub, and compare the copy's `.git/worktrees` and the slot directory before
+  and after the boot sweep.
+- **Reads between the asks, and `git()`'s probe window.** The settledness reads
+  in `branchIsSettled` run after the ask that follows `status` and before the one
+  in front of `worktree remove`, and the probe children `git()` runs sit between
+  each ask and its write. Measured once, scratch and not committed (2026-11-10,
+  git 2.39.5): a link planted as the first `rev-parse refs/heads/<branch>` exited
+  made `rev-list --count` run in the copy, after which the ask in front of the
+  removal refused it (`removed: 0`). Nothing was written through the link. The
+  probe window is not driven. Board task `10901aa9`; planting at each child of
+  `branchIsSettled` in turn would settle it.

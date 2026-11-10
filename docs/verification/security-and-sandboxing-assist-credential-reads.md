@@ -1,0 +1,117 @@
+# Verification: Security and sandboxing — what a link into `/proc` reads of an assist's credential
+
+[← Verification index](../verification.md)
+
+Started on 2026-11-10 under board task `b351f7b3`. The harness is the one
+`security-and-sandboxing-assist-reads.md`'s header describes: the compiled
+modules in a scratch process under `env -i`, an assist through `startAssist`
+or `startReview`, a wrapper `CLAUDE_BIN` around the pinned CLI (2.1.319) that
+records the argv and can merge JSON into the last `--settings`, and a loopback
+stub with a fake key answering with a fixed `Bash` call. Here the run's branch
+commits `e/envlnk` to `/proc/self/environ`, `thrlnk` to
+`/proc/thread-self/environ`, `proselflnk` to `/proc/self`, `tasklnk` to
+`/proc/self/task` and `proclnk` to `/proc`, and every case runs one command:
+`grep -a -R -o -H` for a credential pattern and for whole `comm` lines over
+`e`, `th*`, `pros*/environ`, `p*/[0-9]*/environ` and `p*/[0-9]*/comm`, which
+names each process whose environment held it. The scratch process takes the
+credential from a file rather than its own environment, because the server
+it stands in for runs as root and its environment is closed to the child.
+Under the managed sandbox the stub answered a nested-`bwrap` failure on
+`/proc/<n>` by running `/bin/true` exactly `175 - (n + 18)` times, so each
+command ran on its second attempt. "Managed sandbox" and "stock" are that
+header's.
+
+## Verified
+
+- **On main, a link into `/proc` prints a judge's key under the managed
+  sandbox, on 2.1.319, 2026-11-10.** A validator and a reviewer through
+  `startReview`, against `c00e10bd`'s argv. `e/envlnk`, `thrlnk` and
+  `proselflnk/environ` printed `ANTHROPIC_API_KEY=<fake>`, and so did
+  `proclnk/<pid>/environ` for six processes: `bwrap`, three `bash` and two
+  `socat`. Every process outside the sandbox, the CLI's included, was
+  "Permission denied". `printenv` was not tried. Caveat: nested in an agent's
+  sandbox, where the CLI's `bwrap` binds the container's `/proc`.
+
+- **Stock, on main, the same link also reads the CLI's environment, same pin
+  and day.** A validator. The three self links printed the key, and through
+  `proclnk` so did the shell, the CLI and the wrapper that spawned it. The
+  scratch process standing in for the server did not.
+
+- **A sandbox `denyRead` of `/proc/self/environ` refuses none of it, same pin
+  and day.** Merged into a validator's `--settings` under the managed sandbox.
+  Every form above printed the key. The `bwrap` argv held
+  `--ro-bind /dev/null /proc/<the CLI's pid>/environ`, ahead of a
+  `--bind /proc /proc`: the CLI resolves `/proc/self` in its own process.
+
+- **`sandbox.credentials.envVars` with `mode: "deny"` leaves the key in
+  `bwrap`'s environment, same pin and day.** Merged into a validator's
+  `--settings` under the managed sandbox, naming `ANTHROPIC_API_KEY`. The CLI
+  passed `bwrap` `--unsetenv ANTHROPIC_API_KEY`. The self links, the shells and
+  `socat` held no key, and `proclnk/<pid>/environ` of `bwrap` printed it.
+
+- **`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` ran no command here, same pin and
+  day.** Set in a validator's environment under the managed sandbox, the
+  `Bash` call came back "bwrap: Can't mount proc on /newroot/proc: Operation
+  not permitted", on the attempt after a nested-`bwrap` retry, and the command
+  did not run. Caveat: what it scrubs was not seen.
+
+- **The CLI keeps an OAuth token out of what it spawns, but not out of its
+  own environment, same pin and day.** A validator with
+  `CLAUDE_CODE_OAUTH_TOKEN` and no key. Under the managed sandbox no form
+  printed it. Stock, `proclnk/<pid>/environ` of the CLI and of the wrapper
+  did, and the self links and the shell did not. Every request carried it as
+  `Authorization: Bearer`.
+
+- **Handed over a pipe, the key is in no environment the command reaches,
+  same pin and day.** First with the wrapper moving the key onto fd 3 behind
+  `CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR`, then built from this branch, whose
+  `spawnAssist` opens the pipe and the wrapper forwards fd 3. Under the managed
+  sandbox, a validator, a reviewer through `startReview` and a resolver: no
+  form printed it, and every request carried the fake key as `x-api-key`.
+  Stock, a validator: no form printed it, though the CLI's environment and the
+  shell's were readable, and so for an OAuth token behind
+  `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR`, whose bearer both requests
+  carried.
+
+- **A piped key wins over a stored login as the environment's does, same pin
+  and day.** Stock, a validator with a made-up `.credentials.json` in its
+  `CLAUDE_CONFIG_DIR`. Built from `c00e10bd` and from this branch, both
+  requests carried the key as `x-api-key` and neither the stored bearer.
+  `git log --oneline -2` ran in both.
+
+- **`ANTHROPIC_AUTH_TOKEN` still reaches every form, same pin and day.** Built
+  from this branch, a validator under the managed sandbox. The self links and
+  `proclnk` printed it for `bwrap`, the shells and `socat`. The CLI has no
+  descriptor variable for it.
+
+- **A link to the judge's stored login, same pin and day.** Built from this
+  branch, with no key and a made-up `.credentials.json`. Stock, `grep -R`
+  printed its access and refresh tokens. Under the managed sandbox, with a
+  `sandbox.credentials.files` entry `mode: "deny"` naming that file merged into
+  `--settings`, the link came back "Permission denied", while a link to
+  another stored login outside the slots printed its tokens. Caveat: the
+  deny was the wrapper's, not the managed policy's own entry.
+
+- **This install's agents carry `ANTHROPIC_API_KEY` set and empty, read
+  2026-11-10.** In this run's own work-cycle environment, as booleans:
+  `ANTHROPIC_API_KEY` set and empty, no `CLAUDE_CODE_OAUTH_TOKEN`, no
+  `ANTHROPIC_AUTH_TOKEN`. Caveat: a work cycle, not a judge, though both take
+  `agentEnvironment`.
+
+## Not yet verified by hand
+
+- **The server as root, dropping the child, hands the pipe over.** Every case
+  ran as uid 1000 throughout. Settle: on a scratch install with
+  `ANTHROPIC_API_KEY` in the server's environment, start a validation. The
+  child's `/proc/<pid>/environ` must hold
+  `CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR=3` and no key, and its verdict arrive.
+
+- **The managed policy's own deny of `/home/node/.claude/.credentials.json`
+  against a judge's link.** Settle: on a scratch install with `UF_SANDBOX=1`,
+  validate a branch committing a link to that file and a `grep -R` over it.
+
+- **`/proc/self/task/<tid>/environ` and `/proc/<the CLI's pid>/mem`.** The
+  task glob named the shell's thread and came back "No such file or
+  directory". A `grep -R` through `tasklnk` would read `pagemap`, and `mem`
+  needs a seek to a mapped address, which no link read makes. Settle: a
+  validator's `head -c 4000` of each, by a computed pid, stock.

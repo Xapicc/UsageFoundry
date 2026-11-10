@@ -318,7 +318,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | Test file | Also in |
 |---|---|
 | `landResolverRechecks.test.ts` |  |
-| `commitDeletePurgeRechecks.test.ts` |  |
+| `commitDeletePurgeRechecks.test.ts` | [data-dir] |
 | `slotLinkAfterCycle.test.ts` | [slots], [land-verify] |
 
 ## [Deleting a landed branch, a squashed chain's second land and a reused slot](testing/branch-deletion-and-slot-reuse.md)

@@ -3757,7 +3757,8 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
   // registry read allows, and still a check rather than a guarantee: whatever
   // can write the store can plant one between this and git, which the first
   // cycle's `resolveWorkspaceFolder` then refuses before an agent is spawned.
-  if (fs.lstatSync(slotPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+  const slotEntry = fs.lstatSync(slotPath, { throwIfNoEntry: false });
+  if (slotEntry?.isSymbolicLink()) {
     throw new Error(
       `Refusing to use ${slotPath}: it is a symbolic link, and a checkout is never made or ` +
         "reused through one. Remove the link, then start this run again.",
@@ -3765,7 +3766,8 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
   }
 
   // `addWorktree` asks this before `reset --hard` in the new tree and before
-  // `worktree unlock`, with nothing awaited between the ask and either: the
+  // `worktree unlock`, and `finishCutOffCheckout` before its own pair of them,
+  // with nothing awaited between the ask and either: the
   // `lstat` above came before `worktree add`, and through a link planted at
   // the slot as the add exited, the reset checked the branch out into the
   // link's target, over whatever that checkout had uncommitted
@@ -3781,11 +3783,29 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
       : repoPathFor(repoRoot) !== repoRoot
         ? `the repository at ${repoRoot} is no longer the folder this run recorded inside its workspace mount`
         : null;
-    refused.sentence = moved === null ? null : unfinishedCheckoutRefusal(moved, slotPath, branch);
+    refused.sentence = moved === null ? null : unfinishedCheckoutRefusal(moved, repoRoot, slotPath, branch);
     return refused.sentence;
   };
 
   if (registered.has(slotPath)) {
+    // Registered with nothing on disk is git's lock outliving the directory,
+    // since the `prune` above drops every unlocked registration whose directory
+    // is gone; a refused `addWorktree` with its link since removed leaves it.
+    // No git is run in a directory that is not there — the `status` below did,
+    // and refused over "uncommitted work" nobody could have left — and the lock
+    // is not cleared here: it is git's record that something may yet be made or
+    // moved back there, and `prune` without it forgets where.
+    if (slotEntry === undefined) {
+      const lockReason = registered.get(slotPath) ?? null;
+      throw new Error(
+        `Checkout ${path.basename(slotPath)} is not on disk, but git still holds it as a checkout` +
+          (lockReason === null ? "" : lockReason === "" ? ", locked" : `, locked "${lockReason}"`) +
+          ", so it is neither reused nor made again. If nothing should be at " +
+          `${slotPath}, run ` +
+          (lockReason === null ? "" : `\`git worktree unlock ${slotPath}\` and then `) +
+          `\`git worktree prune\` in ${repoRoot}, and pick this run up again.`,
+      );
+    }
     const head = await git(slotPath, ["rev-parse", "--abbrev-ref", "HEAD"]);
     // The checkout already holds this branch. Adopt it exactly as it stands:
     // `checkout -b` would fail on an existing branch, the dirty check below
@@ -3808,6 +3828,7 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
         branch,
         registered.get(slotPath) ?? null,
         handover,
+        movedRefusal,
       );
       if (!finishedHere && handover) {
         // Whatever the predecessor left uncommitted is in this tree, on this
@@ -3907,9 +3928,16 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
           "this run to carry on from. Start it again as a new run.",
     );
   } else {
+    // `-b` makes the branch before anything can refuse the checkout, and a
+    // refused or failed one leaves it behind (`addWorktree`); a second `-b`
+    // then fails on the name, so a run stopped there could not be started
+    // again until the operator deleted a branch nothing had told them about
+    // (measured, git 2.39.5). One still at the commit this run started from
+    // has nothing on it, and is checked out as a continuing run's is.
+    const reuse = await reusableFreshBranch(repoRoot, run, branch);
     // A full checkout, and a big repository legitimately takes minutes.
-    const add = await addWorktree(repoRoot, slotPath, base, {
-      newBranch: branch,
+    const add = await addWorktree(repoRoot, slotPath, reuse ? branch : base, {
+      ...(reuse ? {} : { newBranch: branch }),
       timeoutMs: CHECKOUT_GIT_TIMEOUT_MS,
       movedRefusal,
     });
@@ -3917,6 +3945,13 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
       throw refused.sentence !== null
         ? new Error(refused.sentence)
         : checkoutFailure(repoRoot, slotPath, gitFailureReason(add, add.cwd, add.args));
+    }
+    if (reuse) {
+      log(
+        run.id,
+        `Branch ${branch} already existed, still at the commit this run started from, so it was checked out rather than made again.`,
+        { worktree: slotPath, branch },
+      );
     }
   }
 
@@ -3945,17 +3980,18 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
     settings.isolationCopyGlobsByRepo,
     WORKSPACE_MOUNTS,
   );
-  const { copied, throughLink } = seedWorktree(repoRoot, slotPath, seeding.globs);
+  const { copied, throughLink, throughRepositoryLink, failed } = seedWorktree(repoRoot, slotPath, seeding.globs);
+  const leftOut = [...throughLink, ...throughRepositoryLink, ...failed.map(({ file }) => file)];
   // Only asked when nothing was copied: it is a git spawn, and the question it
   // answers — "did this repository have something to seed?" — has no reader
   // once something was seeded.
-  const unseeded = copied.length === 0 ? await unseededIgnoredFiles(repoRoot) : [];
+  const unseeded = copied.length === 0 ? withoutLeftOut(await unseededIgnoredFiles(repoRoot), leftOut) : [];
   log(
     run.id,
     (continuing
       ? `Working in an isolated checkout, carrying on run ${shortId(run.continues_run!)}'s branch ${branch}`
       : `Working in an isolated checkout on branch ${branch}`) +
-      seedReport(copied, unseeded, seeding.globs),
+      seedReport(copied, unseeded, seeding.globs, leftOut.length),
     {
       worktree: slotPath,
       branch,
@@ -3969,6 +4005,22 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
       `Not seeded, because a symbolic link stands at or above it in the checkout: ${throughLink.join(", ")}. ` +
         "A seed file is never copied through one.",
       { worktree: slotPath, notSeeded: throughLink },
+    );
+  }
+  if (throughRepositoryLink.length > 0) {
+    log(
+      run.id,
+      `Not seeded, because a symbolic link stands at or above it in the repository: ${throughRepositoryLink.join(", ")}. ` +
+        "A seed file is never read through one.",
+      { worktree: slotPath, repo: repoRoot, notSeeded: throughRepositoryLink },
+    );
+  }
+  if (failed.length > 0) {
+    log(
+      run.id,
+      `Not seeded, because copying it failed: ${failed.map(({ file, reason }) => `${file} (${reason})`).join(", ")}. ` +
+        "The run carries on without it.",
+      { worktree: slotPath, notSeeded: failed.map(({ file }) => file) },
     );
   }
 
@@ -4023,6 +4075,7 @@ async function finishCutOffCheckout(
   branch: string,
   lockReason: string | null,
   handover: boolean,
+  movedRefusal: () => string | null,
 ): Promise<boolean> {
   const name = path.basename(slotPath);
   const untouched =
@@ -4041,6 +4094,15 @@ async function finishCutOffCheckout(
           `\`git -C ${slotPath} reset --hard\` and \`git worktree unlock ${slotPath}\`, and pick this run up again.`,
       );
     }
+    // The slot and the root asked again before each of the two writes, with
+    // nothing awaited between the ask and the call, as `addWorktree` asks them:
+    // `ensureWorktree`'s `lstat` came before the `rev-parse` that brought this
+    // here, and through a link planted at the slot as that exited, the reset
+    // ran in the link's target, over whatever that checkout had uncommitted,
+    // and the unlock named it (`slotLinkBeforeSpawn.test.ts`). A refusal leaves
+    // the lock, so the next pick-up asks all of this again.
+    const movedBeforeReset = movedRefusal();
+    if (movedBeforeReset !== null) throw new Error(movedBeforeReset);
     // Writes the whole tree, so it is on the add's clock.
     const reset = await checkoutGit(slotPath, ["reset", "--hard", "--quiet"]);
     if (!reset.ok) {
@@ -4048,6 +4110,8 @@ async function finishCutOffCheckout(
     }
     // After the reset and never before it, as git orders them: cut off in
     // between, the lock is still there and the next pick-up finishes it again.
+    const movedBeforeUnlock = movedRefusal();
+    if (movedBeforeUnlock !== null) throw new Error(movedBeforeUnlock);
     const unlock = await git(repoRoot, ["worktree", "unlock", slotPath]);
     if (!unlock.ok) {
       throw new Error(
@@ -4090,14 +4154,51 @@ async function finishCutOffCheckout(
  * wrote the files; so the sentence states that function's rule rather than
  * leaving the operator to wonder whether starting again would adopt it.
  */
-function unfinishedCheckoutRefusal(moved: string, slotPath: string, branch: string): string {
+function unfinishedCheckoutRefusal(moved: string, repoRoot: string, slotPath: string, branch: string): string {
   return (
     `Refusing to finish the checkout at ${slotPath}: ${moved}, so no more git was run there and nothing ` +
     `was copied into it. Git still holds ${path.basename(slotPath)} as a checkout of ${branch}, locked ` +
     `"initializing". The next start of this run reads that lock as a checkout git never finished: with the ` +
     "checkout and the repository back where this run recorded them, it finishes the checkout if this run has " +
     "never had a work cycle and carries on no other run's branch, and otherwise refuses it with the commands " +
-    "to finish it by hand."
+    "to finish it by hand. If the checkout's directory is gone instead, " +
+    `\`git worktree unlock ${slotPath}\` and then \`git worktree prune\` in ${repoRoot} clear git's record ` +
+    `of it, and the next start checks ${branch} out there again; a branch this run made, only while it still ` +
+    "points at the commit the run started from."
+  );
+}
+
+/**
+ * Whether a fresh run's branch already exists and may be checked out as it
+ * stands, rather than made with `worktree add -b`; throws, naming the branch
+ * and `git branch -D`, when it exists and may not.
+ *
+ * At `worktree_base` it holds nothing the run was not created on, which is what
+ * a `-b` add refused or failed after making it leaves. Anywhere else it has
+ * commits this start cannot prove are its own — another start's, the
+ * operator's — and a fresh start neither builds on them nor deletes them, so
+ * the operator decides. A row with no `worktree_base` cannot be compared, and
+ * is refused the same way.
+ */
+async function reusableFreshBranch(repoRoot: string, run: RunRow, branch: string): Promise<boolean> {
+  const tip = await git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+  // Not there, or unreadable: `-b` then makes it, or says why it could not.
+  if (!tip.ok) return false;
+  const base = run.worktree_base;
+  if (base !== null && tip.stdout === base) return true;
+
+  const ahead = base === null ? null : await git(repoRoot, ["rev-list", "--count", `${base}..${tip.stdout}`]);
+  const count = ahead?.ok ? Number(ahead.stdout) : 0;
+  const where =
+    base === null
+      ? "and this run recorded no commit it started from to compare it with"
+      : count > 0
+        ? `with ${count} commit(s) that ${base.slice(0, 12)}, the commit this run started from, does not have`
+        : `but no longer points at ${base.slice(0, 12)}, the commit this run started from`;
+  throw new Error(
+    `Branch ${branch} already exists ${where}, so this run's fresh start neither checks it out nor makes it ` +
+      `again over it. Look at \`git log ${base === null ? "" : `${base.slice(0, 12)}..`}${branch}\`; if nothing ` +
+      `there is worth keeping, run \`git branch -D ${branch}\` in ${repoRoot} and pick this run up again.`,
   );
 }
 
@@ -4303,18 +4404,38 @@ export function copyGlobsFor(
  * as root and the checkout is the branch's: a branch that tracks `config` as a
  * link to `/somewhere` had `mkdirSync` and `copyFileSync` write `config/.env`
  * there, and `chownForChild` hand it to the agent uid (`slotLinkAfterCycle.test.ts`).
+ *
+ * Nor read through one in the repository, above the file, and those are
+ * returned as `throughRepositoryLink`: a directory there swapped for a link
+ * after the walk listed it had root read `<link target>/.env` and hand the copy
+ * to the agent. `repoRoot` is its own realpath, which `repoPathFor` proved just
+ * before, so it is what each directory's realpath is compared against.
+ *
+ * A file whose copy fails — a chown that took the copy back out, a source that
+ * is no longer a regular file, a directory that is not one — does not fail the
+ * run, and is returned as `failed` with what the failure said, for the same
+ * reason the links are: its absence from the `(copied …)` clause was the only
+ * trace, and the run then spends a billed cycle on a checkout the operator
+ * believes is configured.
  */
 function seedWorktree(
   repoRoot: string,
   slotPath: string,
   globs: string[],
-): { copied: string[]; throughLink: string[] } {
+): { copied: string[]; throughLink: string[]; throughRepositoryLink: string[]; failed: SeedFailure[] } {
   const copied: string[] = [];
   const throughLink: string[] = [];
+  const throughRepositoryLink: string[] = [];
+  const failed: SeedFailure[] = [];
   const realSlot = fs.realpathSync(slotPath);
 
   const planned = planSeedCopies(globs, (relDir) => {
     try {
+      // Named as a directory, because what was in it was never read.
+      if (!isRepositoryDirectory(repoRoot, relDir)) {
+        throughRepositoryLink.push(`${relDir || "."}/`);
+        return [];
+      }
       return fs
         .readdirSync(path.join(repoRoot, relDir), { withFileTypes: true })
         .map((e) => ({ name: e.name, isFile: e.isFile(), isDirectory: e.isDirectory() }));
@@ -4326,6 +4447,12 @@ function seedWorktree(
   for (const rel of planned) {
     const target = path.join(slotPath, rel);
     try {
+      // Before the checkout side, so a file refused here leaves no directory
+      // made for it in the slot.
+      if (!isRepositoryDirectory(repoRoot, path.posix.dirname(rel))) {
+        throughRepositoryLink.push(rel);
+        continue;
+      }
       // `lstat` and not `existsSync`, which follows a link: a dangling one at
       // the file read as nothing there, and the copy then wrote its target.
       const dir = seedDirectory(slotPath, realSlot, path.posix.dirname(rel));
@@ -4337,11 +4464,45 @@ function seedWorktree(
       if (leaf !== undefined) continue;
       copySeedFile(path.join(repoRoot, rel), target);
       copied.push(rel);
-    } catch {
-      /* a file we cannot read is not worth failing the run over */
+    } catch (err) {
+      // Not worth failing the run over, and not worth dropping unnamed either.
+      failed.push({ file: rel, reason: seedFailureReason(err) });
     }
   }
-  return { copied, throughLink };
+  return { copied, throughLink, throughRepositoryLink, failed };
+}
+
+/** A seed file the copy gave up on, and what the failure said. */
+interface SeedFailure {
+  file: string;
+  reason: string;
+}
+
+/**
+ * What a failed seed copy says, led by its errno code when the message does not
+ * already: Node's own messages start with it ("EPERM: operation not permitted,
+ * fchown"), and the ones this module throws — "is not a directory", "is not a
+ * regular file" — carry none.
+ */
+function seedFailureReason(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  // Node attaches `code` to its system errors, and `Error` does not declare it.
+  const code = (err as NodeJS.ErrnoException).code;
+  return code !== undefined && !err.message.startsWith(code) ? `${code}: ${err.message}` : err.message;
+}
+
+/**
+ * Whether a directory of the repository is where its path says, with no
+ * symbolic link at it or above it.
+ *
+ * The realpath compared with the root's plus the relative directory, which
+ * catches a link at any component at once; `readdir` follows one, and the
+ * source's `O_NOFOLLOW` governs only the file's own name. A check and not a
+ * guarantee, as on the checkout side: a link swapped in between this and the
+ * `readdir` or the `open` after it is followed.
+ */
+function isRepositoryDirectory(repoRoot: string, relDir: string): boolean {
+  return fs.realpathSync(path.join(repoRoot, relDir)) === path.join(repoRoot, relDir);
 }
 
 /**
@@ -4353,12 +4514,26 @@ function seedWorktree(
  * well, for a component swapped between its `lstat` and the next. Still a
  * check and not a guarantee: a link planted between the comparison and the
  * copy's `open` is followed at every component but the file's own.
+ *
+ * A component it makes is handed to the agent uid, as everything git checked
+ * out here already is: made root's 0755, it let the agent rewrite the seed file
+ * in it but not create, rename or delete one beside it, which is
+ * `copySeedFile`'s unwritable `.env` one level up, and taken back out for that
+ * reason when the chown fails. One that was already there is left alone.
  */
 function seedDirectory(slotPath: string, realSlot: string, relDir: string): string | null {
   let dir = slotPath;
   for (const name of relDir === "." ? [] : relDir.split("/")) {
     dir = path.join(dir, name);
-    if (fs.lstatSync(dir, { throwIfNoEntry: false }) === undefined) fs.mkdirSync(dir);
+    if (fs.lstatSync(dir, { throwIfNoEntry: false }) === undefined) {
+      fs.mkdirSync(dir);
+      try {
+        handDirectoryToChild(dir);
+      } catch (err) {
+        fs.rmdirSync(dir);
+        throw err;
+      }
+    }
     const stat = fs.lstatSync(dir);
     if (stat.isSymbolicLink()) return null;
     if (!stat.isDirectory()) throw new Error(`${dir} is not a directory`);
@@ -4448,28 +4623,55 @@ async function unseededIgnoredFiles(repoRoot: string): Promise<string[]> {
 }
 
 /**
+ * `ignored` without the files the seed matched and then left out — refused for a
+ * link or failed to copy — each of which the log names in a line of its own.
+ *
+ * A directory the seed refused is an entry ending in `/` (`"./"` for the
+ * repository root itself), and takes every file under it, because the walk
+ * never listed them.
+ */
+export function withoutLeftOut(ignored: string[], leftOut: string[]): string[] {
+  return ignored.filter(
+    (file) =>
+      !leftOut.some(
+        (entry) => entry === file || (entry.endsWith("/") && file.startsWith(entry === "./" ? "" : entry)),
+      ),
+  );
+}
+
+/**
  * The clause the checkout's log line ends with.
  *
- * Three outcomes, and the distinction between the last two is the whole point —
+ * Four outcomes, and the distinction between the last three is the whole point —
  * it is the same one `regionsRead: false` makes in `land.ts` and `notShown`
  * makes on the branch inventory. "Nothing to seed" is a fact about the
  * repository; "nothing matched" is a fact about the list, and only one of them
- * is something the operator can fix.
+ * is something the operator can fix. A third thing is true of a file the list
+ * did match and the seed then left out, for a link or a failed copy: neither of
+ * those, and the lines after this one name it. `leftOut` is how many such
+ * entries there are, and `unseeded` must not contain them, or the clause tells
+ * the operator their list is wrong when it matched.
  */
 export function seedReport(
   copied: string[],
   unseeded: string[],
   globs: string[],
+  leftOut: number,
 ): string {
   if (copied.length > 0) return ` (copied ${copied.join(", ")})`;
-  if (unseeded.length === 0) return " (nothing to seed)";
+  if (unseeded.length === 0 && leftOut === 0) return " (nothing to seed)";
 
-  const named = unseeded.slice(0, SEED_REPORT_NAMED).join(", ");
-  const rest = unseeded.length - SEED_REPORT_NAMED;
-  return (
-    ` (nothing seeded: ${unseeded.length} gitignored file${unseeded.length === 1 ? "" : "s"} here — ` +
-    `${named}${rest > 0 ? ` and ${rest} more` : ""} — matched none of ${globs.join(", ")})`
-  );
+  const parts: string[] = [];
+  if (leftOut > 0) parts.push(`${leftOut} left out, named below`);
+  if (unseeded.length > 0) {
+    const named = unseeded.slice(0, SEED_REPORT_NAMED).join(", ");
+    const rest = unseeded.length - SEED_REPORT_NAMED;
+    parts.push(
+      `${unseeded.length} gitignored file${unseeded.length === 1 ? "" : "s"} here — ` +
+        `${named}${rest > 0 ? ` and ${rest} more` : ""} — matched none of ${globs.join(", ")}`,
+    );
+  }
+  return ` (nothing seeded: ${parts.join("; ")})`;
 }
 
 /**
@@ -8843,13 +9045,14 @@ function clearLastMessageFile(args: readonly string[]): void {
 }
 
 /**
- * `chownForChild` for a directory inside the agents' own home, which is the one
- * place a root chown must not follow a link.
+ * `chownForChild` for a directory where a root chown must not follow a link:
+ * inside the agents' own home, and in a checkout the seed makes one in.
  *
  * `$CODEX_HOME` is the agent uid's, so an agent can replace `last-message` with
  * a symlink to anything, and `chownSync` follows it: the next Codex cycle would
  * have root hand that target to the agent uid. Opened with `O_NOFOLLOW` and
- * re-owned through the descriptor, so a link fails the open instead.
+ * re-owned through the descriptor, so a link fails the open instead. A checkout
+ * is the branch's, and `seedDirectory`'s link at a component is the same case.
  */
 function handDirectoryToChild(dir: string): void {
   const { uid, gid } = childCredentials();

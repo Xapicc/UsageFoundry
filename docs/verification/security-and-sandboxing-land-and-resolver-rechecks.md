@@ -161,6 +161,29 @@
     separation git children run as the agent uid, so the reset could only
     have overwritten what that uid can write.
 
+- **The next start's finish of a checkout git never finished had `reset
+  --hard` and `worktree unlock` run through a link planted at its slot after
+  `ensureWorktree`'s `rev-parse`, and now `finishCutOffCheckout` asks the
+  slot and the root before each, 2026-11-10.** Board task `2f39aecf`, git
+  2.39.5, Node 22.23.4, branch off `c00e10bd`. `slotLinkBeforeSpawn.test.ts`'
+  last describe block, its two "next start's finish of the checkout" cases:
+  a fresh run refused inside `addWorktree` through a link planted as its
+  `worktree add` exited, the link then removed and the slot put back, which
+  leaves it registered, `locked initializing` and empty; then `reopenRun`,
+  with a link to a copy of the slot planted as the slot's `rev-parse
+  --abbrev-ref HEAD` exits, or as the finish's `reset --hard` exits.
+  - Without the fix, each new ask turned into a no-op in `orchestrator.ts`
+    alone: planted at the `rev-parse`, the probe's `rev-parse`, `config` and
+    `ls-files` and then `reset --hard --quiet` ran in the copy; planted at
+    the reset, `worktree unlock <slot>` ran from the repository naming the
+    link. Each failed only its own case.
+  - With the fix: no git child reached the link or the copy, the copy held
+    only `.git` when planted at the `rev-parse`, no work cycle was spawned,
+    and the run failed uncharged with "Refusing to finish the checkout at
+    <slot>: …", the slot still `locked initializing` on the run's branch.
+  - Caveat: in-process harness, one uid, not run as root; the link's target
+    is a copy of the slot, so a link to another checkout was not driven.
+
 - **Land past a squash re-proves the operator's checkout before each of
   `applyMergedTree`'s writes, 2026-11-10.** Board task `fe005b2d`, git
   2.39.5, Node 22.23.4. `landResolverRechecks.test.ts`, its describe "Land

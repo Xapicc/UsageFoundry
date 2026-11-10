@@ -24,9 +24,12 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 ## [What seeding a fresh checkout may write, and through what](security/worktree-seeding.md)
 
 - The slot and the repository root are proved again after the checkout and before the seed, with no `await` between those proofs and the copy.
-- Inside `addWorktree`, the same two are asked before `reset --hard` and before `worktree unlock`.
+- Inside `addWorktree`, and in `finishCutOffCheckout` on the next start, the same two are asked before `reset --hard` and before `worktree unlock`.
 - The seed never writes through a symbolic link in the checkout, at the file or at any directory above it.
+- The seed never reads through a symbolic link in the repository, at any directory above the file.
 - A seed file is created exclusively and re-owned through the descriptor that created it.
+- A directory the seed makes is handed to the agent uid through a descriptor, and one already there is left alone.
+- A seed file the seed leaves out is named, and the checkout's own line never calls it unmatched.
 - What is still open.
 
 ## [What the run loop asks again immediately before a cycle's spawn](security/pre-spawn-rechecks.md)
@@ -191,6 +194,8 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - The resolver is granted the operator's commands and none of the stacks', and keeps their denials, so its prompt names everything it may run.
 - Every assist's `Bash` is denied the workspace slots, and reads back its checkout and its repository's `.git`, through a work cycle's read lists beside its write set.
 - What a granted command can still read is accepted: the paths outside the slots, and on a stock install whatever its processes open.
+- A judge's own key reaches its child on a pipe and never in its environment, because a link in its checkout reads `/proc`.
+- What a judge can still read of a credential is left open, and on a stock install that includes the login this install bills against.
 - What it does not cover.
 
 ## [What a reviewer or validator may run](security/assist-bash-writes.md)
