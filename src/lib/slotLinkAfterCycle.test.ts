@@ -1094,3 +1094,89 @@ describe("a checkout's seed sources", () => {
     );
   });
 });
+
+describe("a checkout's seed directories", () => {
+  const privsep = require("./privsep") as Record<string, unknown>;
+  const fsModule = require("node:fs") as Record<string, unknown>;
+  // No test runs as root, so the agent is given this process's own ids: the
+  // chown changes nothing on disk, and what each call was handed is read off
+  // its descriptor instead.
+  const agent = { uid: process.getuid!(), gid: process.getgid!() };
+
+  /**
+   * An isolated run of a repository whose seed names a file in a directory it
+   * ignores whole, and one in a directory the checkout has, with
+   * `childCredentials` answering `agent` and every `fchownSync` passed to
+   * `fchown` instead. Returns the run's slot.
+   */
+  async function seeded(
+    folder: string,
+    fchown: (fd: number, uid: number, gid: number, real: (fd: number, uid: number, gid: number) => void) => void,
+  ): Promise<string> {
+    const repo = makeRepo(path.join(tmp, "workspace", folder));
+    fs.mkdirSync(path.join(repo, "config"));
+    fs.writeFileSync(path.join(repo, "config", "app.json"), "{}\n");
+    fs.writeFileSync(path.join(repo, ".gitignore"), "secrets/\nconfig/local.json\n");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "config");
+    fs.mkdirSync(path.join(repo, "secrets", "dev"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "secrets", "dev", "app.json"), "SECRET=operator\n");
+    fs.writeFileSync(path.join(repo, "config", "local.json"), "SECRET=operator\n");
+    saveSettings({ isolationCopyGlobsByRepo: { [repo]: ["secrets/dev/app.json", "config/local.json"] } });
+
+    const realCredentials = privsep.childCredentials;
+    const realFchown = fsModule.fchownSync as (fd: number, uid: number, gid: number) => void;
+    privsep.childCredentials = () => agent;
+    fsModule.fchownSync = (fd: number, uid: number, gid: number) => fchown(fd, uid, gid, realFchown);
+    let id = "";
+    try {
+      id = orchestrator.createRun({
+        folder,
+        mountId: null,
+        prompt: "seed",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        isolate: true,
+      }).id;
+      await settled(id);
+    } finally {
+      privsep.childCredentials = realCredentials;
+      fsModule.fchownSync = realFchown;
+    }
+    const run = orchestrator.getRun(id)!;
+    assert.equal(run.isolation, "worktree");
+    return run.worktree_path!;
+  }
+
+  it("are handed to the agent uid when the seed makes them, and only then", async () => {
+    const handed: Array<{ dev: number; ino: number; uid: number; gid: number }> = [];
+    const slot = await seeded("seed-dirs", (fd, uid, gid, real) => {
+      const { dev, ino } = fs.fstatSync(fd);
+      handed.push({ dev, ino, uid, gid });
+      real(fd, uid, gid);
+    });
+    const handedTo = (rel: string) => {
+      const { dev, ino } = fs.lstatSync(path.join(slot, rel));
+      return handed.filter((call) => call.dev === dev && call.ino === ino).map(({ uid, gid }) => ({ uid, gid }));
+    };
+
+    assert.equal(fs.readFileSync(path.join(slot, "secrets", "dev", "app.json"), "utf8"), "SECRET=operator\n");
+    assert.equal(fs.readFileSync(path.join(slot, "config", "local.json"), "utf8"), "SECRET=operator\n");
+    assert.deepEqual(handedTo("secrets/dev/app.json"), [agent], "the seed file was not handed to the agent");
+    assert.deepEqual(handedTo("secrets"), [agent], "a directory the seed made was not handed to the agent");
+    assert.deepEqual(handedTo("secrets/dev"), [agent], "a directory the seed made was not handed to the agent");
+    assert.deepEqual(handedTo("config"), [], "a directory the checkout already had was re-owned");
+  });
+
+  it("are taken back out, with the file, when the agent cannot be handed them", async () => {
+    const slot = await seeded("seed-dirs-unowned", (fd, uid, gid, real) => {
+      if (fs.fstatSync(fd).isDirectory()) {
+        throw Object.assign(new Error("EPERM: operation not permitted, fchown"), { code: "EPERM" });
+      }
+      real(fd, uid, gid);
+    });
+
+    assert.equal(fs.existsSync(path.join(slot, "secrets")), false, "a directory the agent cannot write was left");
+    assert.equal(fs.readFileSync(path.join(slot, "config", "local.json"), "utf8"), "SECRET=operator\n");
+  });
+});

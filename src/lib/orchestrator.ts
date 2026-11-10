@@ -4339,12 +4339,26 @@ function isRepositoryDirectory(repoRoot: string, relDir: string): boolean {
  * well, for a component swapped between its `lstat` and the next. Still a
  * check and not a guarantee: a link planted between the comparison and the
  * copy's `open` is followed at every component but the file's own.
+ *
+ * A component it makes is handed to the agent uid, as everything git checked
+ * out here already is: made root's 0755, it let the agent rewrite the seed file
+ * in it but not create, rename or delete one beside it, which is
+ * `copySeedFile`'s unwritable `.env` one level up, and taken back out for that
+ * reason when the chown fails. One that was already there is left alone.
  */
 function seedDirectory(slotPath: string, realSlot: string, relDir: string): string | null {
   let dir = slotPath;
   for (const name of relDir === "." ? [] : relDir.split("/")) {
     dir = path.join(dir, name);
-    if (fs.lstatSync(dir, { throwIfNoEntry: false }) === undefined) fs.mkdirSync(dir);
+    if (fs.lstatSync(dir, { throwIfNoEntry: false }) === undefined) {
+      fs.mkdirSync(dir);
+      try {
+        handDirectoryToChild(dir);
+      } catch (err) {
+        fs.rmdirSync(dir);
+        throw err;
+      }
+    }
     const stat = fs.lstatSync(dir);
     if (stat.isSymbolicLink()) return null;
     if (!stat.isDirectory()) throw new Error(`${dir} is not a directory`);
@@ -8826,13 +8840,14 @@ function clearLastMessageFile(args: readonly string[]): void {
 }
 
 /**
- * `chownForChild` for a directory inside the agents' own home, which is the one
- * place a root chown must not follow a link.
+ * `chownForChild` for a directory where a root chown must not follow a link:
+ * inside the agents' own home, and in a checkout the seed makes one in.
  *
  * `$CODEX_HOME` is the agent uid's, so an agent can replace `last-message` with
  * a symlink to anything, and `chownSync` follows it: the next Codex cycle would
  * have root hand that target to the agent uid. Opened with `O_NOFOLLOW` and
- * re-owned through the descriptor, so a link fails the open instead.
+ * re-owned through the descriptor, so a link fails the open instead. A checkout
+ * is the branch's, and `seedDirectory`'s link at a component is the same case.
  */
 function handDirectoryToChild(dir: string): void {
   const { uid, gid } = childCredentials();
