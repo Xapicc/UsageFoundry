@@ -110,6 +110,27 @@
   it is kept so the function does not depend on its caller's ordering, and no case
   can make it load-bearing while that holds.
 
+- **The sweep's removal and prune ran probe steps in a copy through a link at
+  the root planted between them, and handed git a link at the slot planted
+  while the root was probed; both now ask before every child, 2026-11-10.**
+  Board task `3a361500`, git 2.39.5, Node 22.23.4, in-process, uid 1000, on
+  `commitDeletePurgeRechecks.test.ts`' wrapped `spawn`, a landed clean run past
+  the horizon, planting at the exit of each child `git()` spawned for `worktree
+  remove <slot>` (three probe steps in the root, three in the slot, the call)
+  and for `worktree prune` (three, the call) in turn. Before: a root link to a
+  copy at any probe step ran no write in the copy, as the probe's location watch
+  refused the call, but at the first step its `config` read ran there, at the
+  second its `ls-files`, and nothing was logged. A slot link to a directory
+  holding a copy of the slot's `.git` file, at any of the root's three steps,
+  had the slot's three steps run in that directory and `worktree remove` handed
+  the link; git declined it, and the directory survived. With `stands`, planted
+  at the first step: no git child had the link or its target after the plant,
+  `removed` 0 and the copy's registry intact for the removal, `removed` 1 for
+  the prune, and each root skip logged. Switched off in the compiled output,
+  `git()`'s ask after each step failed all six new cases here and in Delete
+  and Purge, its ask before the first child the seven earlier cases whose
+  explicit asks it replaced, and the slot half only the slot case.
+
 ## Not yet verified by hand
 
 - **The retention sweep under a CLI that names transcripts differently.** On a
@@ -154,10 +175,8 @@
   held, move the repository aside and link a copy of it at the root, release the
   stub, and compare the copy's `.git/worktrees` and the slot directory before
   and after the boot sweep.
-- **`git()`'s probe window.** The probe children `git()` runs for a content
-  subcommand sit between each of the sweep's asks and the `worktree remove` or
-  `worktree prune` it guards, so a link planted as a probe child exits is not
-  asked about. Not driven. Planting `atRepo` at the exit of each probe child of
-  `worktree remove <slot>` in turn, on `commitDeletePurgeRechecks.test.ts`'
-  wrapped `spawn`, and checking `through` would settle it. The settledness reads
-  are no longer in this window (*Verified*, board task `10901aa9`).
+- **What follows the last ask.** `stands` closes the probe's children
+  (*Verified*, board task `3a361500`); left are the synchronous stretch from
+  the last ask to `spawn` and the slot path the child git resolves after it
+  starts. A `GIT_BIN` stub that swaps the link in before exec-ing git for
+  `worktree remove`, comparing the target before and after, would measure it.

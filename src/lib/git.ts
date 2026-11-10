@@ -1511,8 +1511,35 @@ export async function git(
      * still cannot wait on it.
      */
     input?: string;
+    /**
+     * The caller's proof of where this call runs, asked again with nothing
+     * awaited before every child it spawns — each probe step and the call —
+     * and a call it answers false for is not run: `ok: false`, `code: null`.
+     *
+     * A caller's own ask before `git()` comes ahead of the probe's children,
+     * and each of those is an await in which a link can be planted at the
+     * root or at an operand. The probe watches the location of each site it
+     * reads, which refused the call through a link at the root, but the steps
+     * after the plant ran in the link's target first; and a `worktree remove`
+     * operand is a site only when the remove is not `--force`, and only from
+     * when the probe reaches it, so a link planted while the root was probed
+     * was handed to git, and Purge's `--force` emptied what it named
+     * (board task 3a361500, measured, 2.39.5).
+     */
+    stands?: () => boolean;
   } = {},
 ): Promise<GitResult & { overflowed: boolean; timedOutAfterMs: number | null }> {
+  const refused = () => ({
+    ok: false,
+    stdout: "",
+    stderr:
+      `git ${args[leadingOptions(args).at]} was not run in ${cwd}: ` +
+      "what the caller proved about where it runs no longer held",
+    code: null,
+    overflowed: false,
+    timedOutAfterMs: null,
+  });
+  if (opts.stands && !opts.stands()) return refused();
   let call = { cwd, args, extra: [] as string[], mergeDrivers: [] as string[] };
   if (needsProbe(args)) {
     const steps = prepareContentCall(cwd, args);
@@ -1529,6 +1556,9 @@ export async function git(
         trim: false,
         maxBytes: STEP_MAX_BYTES,
       });
+      // Ahead of the probe's own checks, so that a refusal says what moved
+      // rather than which fingerprint did.
+      if (opts.stands && !opts.stands()) return refused();
       step = steps.next(ending);
     }
     if (!step.value.ok) {

@@ -21,7 +21,9 @@ import { after, afterEach, beforeEach, describe, it } from "node:test";
  * a `worktree prune` per repository: the same window, driven in the last describe.
  *
  * Each case plants the link from a wrapped `spawn`, as the last git child
- * before the write exits. Real git and a real database. Its own file because
+ * before the write exits or as the first of the write's own probe steps does,
+ * since `git()` spawns those after the caller's ask. Real git and a real
+ * database. Its own file because
  * `config.ts` reads the environment at load; `landResolverRechecks.test.ts` is
  * the same harness for Land, Deliver and a conflict resolution.
  */
@@ -269,6 +271,36 @@ function landedScene(name: string): Scene {
   return s;
 }
 
+/**
+ * The first probe step `git()` spawns in `cwd` once `after` has been spawned:
+ * the read that opens the filter probe of the next content call there, and so
+ * the first child between the caller's last ask and that call.
+ */
+function theFirstProbeStepIn(cwd: string, after: (args: string[], cwd: string) => boolean) {
+  let armed = false;
+  return (args: string[], at: string) => {
+    if (!armed) {
+      armed = after(args, at);
+      return false;
+    }
+    return at === cwd && args.includes("--show-cdup");
+  };
+}
+
+/**
+ * A link at the run's slot to a directory outside the mount holding a copy of
+ * the slot's `.git` file, which is all git asks of a registered checkout before
+ * it removes one, and a file that is nobody's here (`deleteBranch.test.ts`'
+ * `slotLinkedOut`, planted late).
+ */
+function atSlotToOutside(s: Scene, name: string): Plant {
+  const target = path.join(root, `outside-${name}`);
+  fs.mkdirSync(target);
+  fs.copyFileSync(path.join(s.slot, ".git"), path.join(target, ".git"));
+  fs.writeFileSync(path.join(target, "precious.txt"), "not this app's\n");
+  return { link: s.slot, target, aside: path.join(ws, `${path.basename(s.slot)}-aside`), copy: false };
+}
+
 describe("Delete and Purge re-prove the repository root before each write", () => {
   it("Delete removes and deletes nothing through a link planted as the checkout's status read exits", async () => {
     const s = landedScene("delete-at-status");
@@ -352,6 +384,62 @@ describe("Delete and Purge re-prove the repository root before each write", () =
     assert.equal(outcome.ok, false);
     assert.match(outcome.ok ? "" : outcome.reason, /no longer the folder it recorded/);
     assert.match(outcome.ok ? "" : outcome.reason, /had already been removed, .* and uf\/purge-at-remove was not deleted/);
+    assert.deepEqual(through, []);
+    assert.ok(branchIn(p.target, s.branch), "the copy's branch still exists");
+    assert.ok(branchIn(p.aside, s.branch), "the real repository's branch still exists");
+  });
+
+  it("Purge empties nothing through a link planted at the slot as the removal's first probe step exits", async () => {
+    const s = scene("purge-slot-at-probe");
+    const p = atSlotToOutside(s, "purge-slot-at-probe");
+    // `--force` makes the root the probe's only site, so nothing in the probe
+    // looks at the slot again before git resolves it.
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.repo, theStatusIn(s.slot, true)) };
+
+    const outcome = await land.purgeBranch(s.runId, s.branch);
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.ok(fs.existsSync(path.join(p.target, "precious.txt")), "the directory the link named was emptied");
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.reason, /is not a directory standing at that path/);
+    assert.deepEqual(through, []);
+    assert.ok(branchIn(s.repo, s.branch), "the branch was deleted");
+  });
+
+  it("Delete deletes nothing through a link planted at the root as the branch deletion's first probe step exits", async () => {
+    const s = landedScene("delete-at-delete-probe");
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.repo, theRemovalIn(s.repo)) };
+
+    const outcome = await land.deleteBranch(s.runId);
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.reason, /no longer the folder it recorded/);
+    assert.match(
+      outcome.ok ? "" : outcome.reason,
+      /had already been removed, and uf\/delete-at-delete-probe was not deleted/,
+    );
+    // The probe's `config` read ran in the copy before the call was refused.
+    assert.deepEqual(through, []);
+    assert.ok(branchIn(p.target, s.branch), "the copy's branch still exists");
+    assert.ok(branchIn(p.aside, s.branch), "the real repository's branch still exists");
+  });
+
+  it("Purge deletes nothing through a link planted at the root as the branch deletion's first probe step exits", async () => {
+    const s = scene("purge-at-delete-probe");
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.repo, theRemovalIn(s.repo)) };
+
+    const outcome = await land.purgeBranch(s.runId, s.branch);
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.reason, /no longer the folder it recorded/);
+    assert.match(
+      outcome.ok ? "" : outcome.reason,
+      /had already been removed, .* and uf\/purge-at-delete-probe was not deleted/,
+    );
     assert.deepEqual(through, []);
     assert.ok(branchIn(p.target, s.branch), "the copy's branch still exists");
     assert.ok(branchIn(p.aside, s.branch), "the real repository's branch still exists");
@@ -494,5 +582,53 @@ describe("The checkout sweep re-proves the repository root before it reads, remo
     assert.equal(swept.removed, 2);
     assert.deepEqual(through, []);
     assert.match(warnings.join("\n"), /sweep-second is no longer the folder it recorded.*registry was not pruned/);
+  });
+
+  const theLastReadIn = (s: Scene) => (args: string[], cwd: string) => cwd === s.repo && args.includes("rev-list");
+
+  it("runs no probe step or removal through a link planted at the root as the removal's first probe step exits", async () => {
+    const s = landedScene("sweep-at-remove-probe");
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.repo, theLastReadIn(s)) };
+
+    const swept = await retention.sweepCheckouts(sweptAt());
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(swept.removed, 0);
+    // The probe's `config` read ran in the copy, and the refusal that followed
+    // was the probe's own and said nothing.
+    assert.deepEqual(through, []);
+    assert.ok(fs.existsSync(path.join(s.slot, "shared.txt")), "the checkout was removed");
+    assert.ok(slotListedBy(p.target, s.slot), "the copy's registry lost the checkout");
+    assert.match(warnings.join("\n"), /no longer the folder it recorded.*was not removed/);
+  });
+
+  it("runs no probe step or prune through a link planted at the root as the prune's first probe step exits", async () => {
+    const s = landedScene("sweep-at-prune-probe");
+    const p = atRepo(s);
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.repo, theRemovalIn(s.repo)) };
+
+    const swept = await retention.sweepCheckouts(sweptAt());
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(swept.removed, 1, "the removal ran in the real repository, before the link");
+    assert.deepEqual(through, []);
+    assert.match(warnings.join("\n"), /no longer the folder it recorded.*registry was not pruned/);
+  });
+
+  it("hands git no link planted at the slot as the removal's first probe step exits", async () => {
+    const s = landedScene("sweep-slot-at-probe");
+    const p = atSlotToOutside(s, "sweep-slot-at-probe");
+    // The slot is the probe's second site, and its location is first read when
+    // the probe reaches it, which is after this plant.
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.repo, theLastReadIn(s)) };
+
+    const swept = await retention.sweepCheckouts(sweptAt());
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.ok(fs.existsSync(path.join(p.target, "precious.txt")), "the directory the link named was emptied");
+    assert.equal(swept.removed, 0);
+    assert.deepEqual(through, []);
+    assert.ok(slotListedBy(s.repo, s.slot), "the checkout's registration was removed");
   });
 });
