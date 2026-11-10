@@ -190,6 +190,8 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - The resolver is granted the operator's commands and none of the stacks', and keeps their denials, so its prompt names everything it may run.
 - Every assist's `Bash` is denied the workspace slots, and reads back its checkout and its repository's `.git`, through a work cycle's read lists beside its write set.
 - What a granted command can still read is accepted: the paths outside the slots, and on a stock install whatever its processes open.
+- A judge's own key reaches its child on a pipe and never in its environment, because a link in its checkout reads `/proc`.
+- What a judge can still read of a credential is left open, and on a stock install that includes the login this install bills against.
 - What it does not cover.
 
 ## [What a reviewer or validator may run](security/assist-bash-writes.md)
