@@ -781,6 +781,7 @@ export async function landState(
     run.worktree_base,
     seedGlobsOf(run),
     "land",
+    () => repoPathFor(repoRoot) === repoRoot,
   );
 
   const counts = await git(
@@ -993,6 +994,12 @@ export function verifyCommandOf(run: RunRow): string {
  * where failing would leave a run whose base was collected unable to leave at
  * all.
  *
+ * `stands` is the caller's proof of `repo`, asked again before each child:
+ * every caller proved it once and then awaited, and each read here is a child
+ * of its own, so a link planted at the repository after the `log` had the
+ * `ls-tree`s list another repository's files, and a seeded file that one
+ * tracks dropped out of `paths`. Required, so that no caller can leave it out.
+ *
  * Exported for `emitHandoff`, the third door, which reaches it by a dynamic
  * import.
  */
@@ -1003,12 +1010,20 @@ export async function seededOnBranch(
   base: string | null,
   globs: string[],
   exit: "land" | "deliver",
+  stands: () => boolean,
 ): Promise<SeededRead> {
   if (globs.length === 0) return { ok: true, paths: [] };
   const known = [
     exit === "deliver" ? `refs/remotes/${DELIVER_REMOTE}/${target}` : `refs/heads/${target}`,
     ...(base ? [base] : []),
   ];
+  const moved: SeededRead = {
+    ok: false,
+    error:
+      `${repo} is no longer the folder this run recorded inside its workspace mount — something ` +
+      `moved or replaced it — so no git was run through it`,
+  };
+  if (!stands()) return moved;
   const log = await git(
     repo,
     [
@@ -1026,6 +1041,7 @@ export async function seededOnBranch(
 
   const tracked = new Set<string>();
   for (const ref of known) {
+    if (!stands()) return moved;
     const listed = await git(
       repo,
       ["ls-tree", "-r", "-z", "--full-tree", "--name-only", ref, "--", ...named.map((p) => `:(top,literal)${p}`)],
@@ -2117,7 +2133,9 @@ export async function landRun(
     // read before the check, and the card's Commit button can put a seeded
     // file on the branch while it runs.
     const seeded = seededRefusal(
-      await seededOnBranch(folder, tip, target, run.worktree_base, seedGlobsOf(run), "land"),
+      await seededOnBranch(folder, tip, target, run.worktree_base, seedGlobsOf(run), "land", () =>
+        !checkoutMoved(run, folder),
+      ),
       { branch, target, exit: "land" },
     );
     if (seeded) return { ok: false, reason: seeded };
@@ -5163,6 +5181,13 @@ function inTheWayLine(first: string, inTheWay: readonly string[]): string {
   );
 }
 
+/**
+ * Why a borrowed slot is not switched, or not switched back, once
+ * `isSlotDirectory` turns it down: one clause for both, so they cannot drift.
+ */
+const SLOT_LINKED_WHY =
+  "the checkout is no longer a directory standing at its own path inside a workspace mount";
+
 /** The switch, the command and the switch back, in a slot already borrowed. */
 async function runOnSwitchedBranch(
   taken: TakenOverSlot,
@@ -5173,6 +5198,10 @@ async function runOnSwitchedBranch(
   const { path: slot, branch, holds } = taken;
   const blocker = await switchBlocker(taken);
   if (blocker) return notRun(unswitchedReason(taken, blocker, asker));
+  // `slotState` proved the slot ahead of `switchBlocker`'s reads, each a child
+  // of its own: a link planted while they ran would have the `checkout` below
+  // switch the far checkout's branch, and the command then run there.
+  if (!isSlotDirectory(slot)) return notRun(unswitchedReason(taken, SLOT_LINKED_WHY, asker));
 
   // `--no-overwrite-ignore` because git's default replaces an ignored file, and
   // a seeded `.env` or `local.settings.json` the later run holds at a path this
@@ -5208,16 +5237,15 @@ async function switchBack(slot: string, branch: string, holds: string): Promise<
   // Asked before each of the three, because this runs after the whole command
   // and a link planted at the slot since would have the `checkout` below switch
   // the far checkout's branch rather than this one's.
-  const linked = "the checkout is no longer a directory standing at its own path inside a workspace mount";
-  if (!isSlotDirectory(slot)) return left(linked);
+  if (!isSlotDirectory(slot)) return left(SLOT_LINKED_WHY);
   const head = await headBranchOf(slot, NO_CLOCK);
   if (head.branch !== branch) return left("its HEAD was moved while the command ran");
-  if (!isSlotDirectory(slot)) return left(linked);
+  if (!isSlotDirectory(slot)) return left(SLOT_LINKED_WHY);
   const status = await git(slot, ["status", "--porcelain", "-z"], { ...NO_CLOCK, trim: false });
   if (!status.ok || status.stdout !== "") {
     return left("the command left uncommitted paths in it, or git could not read them");
   }
-  if (!isSlotDirectory(slot)) return left(linked);
+  if (!isSlotDirectory(slot)) return left(SLOT_LINKED_WHY);
   const back = await git(slot, ["checkout", "-q", "--no-overwrite-ignore", holds, "--"], NO_CLOCK);
   if (!back.ok) left(`git would not switch it back: ${checkoutRefusalLine(back.stderr)}`);
 }
@@ -5444,6 +5472,20 @@ async function commitClaimedSlot(
   const runId = run.id;
   const branch = run.worktree_branch!;
 
+  // `slotState` proved the slot before its awaited reads, and the claim this
+  // runs under keeps only this app's other doors out: a chat turn or a run
+  // with isolation off on the mount root can still put a link here. Through
+  // one, `add -A` stages the far checkout's whole tree and `commit` puts it on
+  // whatever branch that checkout has out. So the slot is asked again with
+  // nothing awaited before each of the two writes (board task bb9fb6e1).
+  if (!isSlotDirectory(dir)) {
+    return {
+      ok: false,
+      reason:
+        `The checkout at ${dir} is no longer a directory in the checkout store, ` +
+        "so nothing was staged or committed and no git was run through it.",
+    };
+  }
   const staged = await git(dir, ["add", "-A"], NO_CLOCK);
   if (!staged.ok) {
     return {
@@ -5452,6 +5494,15 @@ async function commitClaimedSlot(
     };
   }
 
+  if (!isSlotDirectory(dir)) {
+    return {
+      ok: false,
+      reason:
+        `The checkout at ${dir} stopped being a directory in the checkout store once its ` +
+        "changes were staged, so nothing was committed and no git was run through it. " +
+        "What `git add -A` staged is left staged in the checkout that stood there.",
+    };
+  }
   const commit = await git(
     dir,
     [
@@ -5667,8 +5718,11 @@ export async function deleteBranch(runId: string): Promise<LandOutcome> {
         // Asked again immediately before the path is handed to git, for
         // `sweepCheckouts`' reason: the status read is an await in which the
         // directory read clean can be swapped for a link. `git()`'s probe still
-        // runs between the two, so the window is narrowed, not closed.
-        const swapped = heldCheckoutRefusal(held, repoRoot);
+        // runs between the two, so the window is narrowed, not closed. The root
+        // as well, for `repoRootMovedRefusal`'s reason.
+        const swapped =
+          heldCheckoutRefusal(held, repoRoot) ??
+          repoRootMovedRefusal(repoRoot, "Nothing was deleted.");
         if (swapped) return { ok: false, reason: swapped };
         // Load-bearing, not tidiness: `update-ref` below deletes a ref a
         // checkout is standing on without a word, where `git branch` refused.
@@ -5683,6 +5737,15 @@ export async function deleteBranch(runId: string): Promise<LandOutcome> {
         }
       }
 
+      // After the removal's await, or the registry reads' when no checkout held
+      // the branch.
+      const movedBeforeDelete = repoRootMovedRefusal(
+        repoRoot,
+        held
+          ? `Its checkout at ${held} had already been removed, and ${state.branch} was not deleted.`
+          : "Nothing was deleted.",
+      );
+      if (movedBeforeDelete) return { ok: false, reason: movedBeforeDelete };
       // Compare-and-delete: refused unless the ref still points at the tip just
       // proved, so a commit made since the proof keeps the branch.
       const del = await git(repoRoot, ["update-ref", "-d", "--no-deref", ref, tip]);
@@ -5737,6 +5800,12 @@ async function dropBranchConfig(repoRoot: string, branch: string): Promise<strin
     .split("\n")
     .some((key) => key.startsWith(prefix) && !key.slice(prefix.length).includes("."));
   if (!tracked) return null;
+  // After the deletion's await and the read above, for `repoRootMovedRefusal`'s
+  // reason: through a link, this strips the section from the far repository's
+  // `.git/config`. The branch is already gone by now, so this is a leftover to
+  // report rather than a refusal.
+  const moved = repositoryMoved(repoRoot);
+  if (moved) return `${moved}, so the section was not removed and no git was run through it.`;
   const removed = await git(repoRoot, [
     "config",
     "--local",
@@ -5822,6 +5891,23 @@ function heldCheckoutRefusal(held: string, repoRoot: string): string | null {
     "mount (a symbolic link there or above it is not), so this app will not read or remove it. " +
     "Nothing was deleted."
   );
+}
+
+/**
+ * Why Delete or Purge may not write in the repository root now, or null when
+ * it may, with `left` saying what had already been removed.
+ *
+ * Each proves the root once with `repoPathFor` and then awaits the registry,
+ * the holding checkout's status and its removal before the next write, all
+ * with the root as cwd. A link planted at the root in any of those awaits had
+ * `worktree remove`, `update-ref -d` and `branch -D` run in the far repository,
+ * deleting its same-named branch (board task c2688346). So this is asked with
+ * nothing awaited before each of those writes; the registry string checks in
+ * `heldCheckoutRefusal` say nothing about the root itself.
+ */
+function repoRootMovedRefusal(repoRoot: string, left: string): string | null {
+  const moved = repositoryMoved(repoRoot);
+  return moved ? `${moved}, so no git was run through it. ${left}` : null;
 }
 
 /**
@@ -6162,7 +6248,9 @@ async function purgeClaimedBranch(
         if (underCheck) return { ok: false, reason: underCheck };
         // Again immediately before the removal, for `deleteBranch`'s reason;
         // here a link swapped in costs the far directory's whole contents.
-        const swapped = heldCheckoutRefusal(held, repoRoot);
+        const swapped =
+          heldCheckoutRefusal(held, repoRoot) ??
+          repoRootMovedRefusal(repoRoot, "Nothing was deleted.");
         if (swapped) return { ok: false, reason: swapped };
 
         // `--force` is the whole difference from `deleteBranch`, which leaves a
@@ -6179,6 +6267,16 @@ async function purgeClaimedBranch(
         forgetSlotVerdict(held);
       }
 
+      // After the removal's await, or the registry reads' when no checkout held
+      // the branch.
+      const movedBeforeDelete = repoRootMovedRefusal(
+        repoRoot,
+        held
+          ? `Its checkout at ${held} had already been removed, with anything uncommitted ` +
+            `in it, and ${branch} was not deleted.`
+          : "Nothing was deleted.",
+      );
+      if (movedBeforeDelete) return { ok: false, reason: movedBeforeDelete };
       const del = await git(repoRoot, ["branch", "-D", branch]);
       if (!del.ok) {
         return {
@@ -7369,6 +7467,7 @@ async function seededForDeliver(
     run.worktree_base,
     seedGlobsOf(run),
     "deliver",
+    () => !checkoutMoved(run, folder),
   );
 }
 
@@ -7615,7 +7714,9 @@ async function pushAndOpen(a: {
   const sha = leaving.sha;
 
   const seeded = seededRefusal(
-    await seededOnBranch(folder, sha, plan.base, run.worktree_base, seedGlobsOf(run), "deliver"),
+    await seededOnBranch(folder, sha, plan.base, run.worktree_base, seedGlobsOf(run), "deliver", () =>
+      !checkoutMoved(run, folder),
+    ),
     { branch: plan.head, target: plan.base, exit: "deliver" },
   );
   if (seeded) return { ok: false, reason: seeded };

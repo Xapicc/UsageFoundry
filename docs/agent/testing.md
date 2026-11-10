@@ -44,7 +44,7 @@ Nineteen are renderings rather than functions — every `*.test.tsx` in the tree
 | `mountRootIsolation.test.ts` |  |
 | `repoRootLink.test.ts` |  |
 | `slotLeafLink.test.ts` |  |
-| `slotLinkAfterCycle.test.ts` |  |
+| `slotLinkAfterCycle.test.ts` | [land-verify], [landing] |
 | `slotLinkBeforeSpawn.test.ts` |  |
 | `slotLinkStampChain.test.ts` |  |
 | `slotProbes.test.ts` |  |
@@ -310,9 +310,11 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | `landAfterVerify.test.ts` | [contention] |
 | `landMovedBranch.test.ts` |  |
 | `landResolverRechecks.test.ts` |  |
+| `commitDeletePurgeRechecks.test.ts` |  |
 | `landUnwind.test.ts` | [contention] |
 | `landView.test.ts` | [cards] |
 | `repoLock.test.ts` |  |
+| `slotLinkAfterCycle.test.ts` | [slots], [land-verify] |
 
 ## [Deleting a landed branch, a squashed chain's second land and a reused slot](testing/branch-deletion-and-slot-reuse.md)
 
@@ -327,6 +329,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | Test file | Also in |
 |---|---|
 | `landGate.test.ts` |  |
+| `slotLinkAfterCycle.test.ts` | [slots], [landing] |
 
 ## [Deliver, and Push of the operator's branch](testing/delivery.md)
 
@@ -498,3 +501,4 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [local]: testing/local-provider.md
 [bodies]: testing/request-bodies-settings-and-run-streams.md
 [gates]: testing/workflow-gates.md
+[land-verify]: testing/land-verify-gate.md

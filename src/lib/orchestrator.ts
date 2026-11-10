@@ -4491,10 +4491,11 @@ async function handoffSeededRefusal(
   run: RunRow,
   branch: string,
   folder: string,
-  // `repoPathFor`'s proof of `folder`, asked again before each read below: the
-  // caller proved it ahead of its own status read, and every await since — that
-  // read, the import, the branch read — is a stretch in which a link planted at
-  // the operator's checkout is followed by the next child.
+  // `repoPathFor`'s proof of `folder`, asked again before each read below and
+  // handed to `seededOnBranch` for each of its own: the caller proved it ahead
+  // of its own status read, and every await since — that read, the import, each
+  // git child — is a stretch in which a link planted at the operator's checkout
+  // is followed by the next child.
   folderStands: () => boolean,
 ): Promise<string | null> {
   const { seedGlobsOf, seededOnBranch, seededRefusal } = await import("./land");
@@ -4514,7 +4515,7 @@ async function handoffSeededRefusal(
   }
   if (!folderStands()) return moved;
   return seededRefusal(
-    await seededOnBranch(folder, `refs/heads/${branch}`, target, run.worktree_base, globs, "land"),
+    await seededOnBranch(folder, `refs/heads/${branch}`, target, run.worktree_base, globs, "land", folderStands),
     { branch, target, exit: "land" },
   );
 }

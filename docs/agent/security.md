@@ -47,8 +47,12 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 ## [What Land, Deliver and a conflict resolution prove again before they write](security/land-and-resolver-rechecks.md)
 
 - Land and Deliver prove the operator's checkout again after the verify command, and again where nothing awaits before the merge or the push.
+- The verify command's switch of a slot a later run took over proves the slot again immediately before its `checkout`.
+- The seeded-file read proves its repository again before each of its git children.
 - A conflict resolution proves its repository root and its checkout again immediately before it spawns the resolver, and again at the top of `after`.
 - A refusal rolls nothing back, and says so.
+- Commit proves the run's slot again immediately before `git add -A`, and again before `git commit`.
+- Delete and Purge prove the repository root again immediately before each write in it.
 - These are checks and not guarantees, and they cover the first write in each door only.
 
 ## [Agent definitions](security/agent-definitions.md)
