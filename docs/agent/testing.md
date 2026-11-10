@@ -44,7 +44,7 @@ Nineteen are renderings rather than functions — every `*.test.tsx` in the tree
 | `mountRootIsolation.test.ts` |  |
 | `repoRootLink.test.ts` |  |
 | `slotLeafLink.test.ts` |  |
-| `slotLinkAfterCycle.test.ts` | [land-verify] |
+| `slotLinkAfterCycle.test.ts` | [land-verify], [landing] |
 | `slotLinkBeforeSpawn.test.ts` |  |
 | `slotLinkStampChain.test.ts` |  |
 | `slotProbes.test.ts` |  |
@@ -313,6 +313,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | `landUnwind.test.ts` | [contention] |
 | `landView.test.ts` | [cards] |
 | `repoLock.test.ts` |  |
+| `slotLinkAfterCycle.test.ts` | [slots], [land-verify] |
 
 ## [Deleting a landed branch, a squashed chain's second land and a reused slot](testing/branch-deletion-and-slot-reuse.md)
 
@@ -327,7 +328,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 | Test file | Also in |
 |---|---|
 | `landGate.test.ts` |  |
-| `slotLinkAfterCycle.test.ts` | [slots] |
+| `slotLinkAfterCycle.test.ts` | [slots], [landing] |
 
 ## [Deliver, and Push of the operator's branch](testing/delivery.md)
 

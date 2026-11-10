@@ -1047,3 +1047,55 @@ describe("a link planted at a switched slot once switchBlocker has read it", () 
     );
   });
 });
+
+describe("a link planted at a repository once seededOnBranch has read its log", () => {
+  const land = require("./land") as typeof import("./land");
+  const { repoPathFor } = require("./diff") as typeof import("./diff");
+
+  it("is not where the target's files are listed", async () => {
+    const tag = "seeded-log";
+    const repo = makeRepo(path.join(tmp, "workspace", tag));
+    const base = sh(repo, "rev-parse", "main");
+    const branch = `uf/${tag}`;
+    sh(repo, "switch", "-q", "-c", branch);
+    fs.writeFileSync(path.join(repo, ".env"), "SECRET=operator\n");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "carry .env");
+    sh(repo, "switch", "-q", "main");
+    const stands = () => repoPathFor(repo) === repo;
+    const read = () => land.seededOnBranch(repo, `refs/heads/${branch}`, "main", base, [".env"], "land", stands);
+    assert.deepEqual(await read(), { ok: true, paths: [".env"] }, "the branch's seeded file was not found before any link");
+    // Another repository whose target tracks the file, so that a listing read
+    // there takes it out of what the branch is said to carry.
+    const far = makeRepo(path.join(tmp, `elsewhere-${tag}`));
+    fs.writeFileSync(path.join(far, ".env"), "SECRET=someone else\n");
+    sh(far, "add", "-A");
+    sh(far, "commit", "-q", "-m", "track .env");
+    let through: string[] = [];
+    const reads: Array<Awaited<ReturnType<typeof read>>> = [];
+
+    const planted = await plantedAtGitSpawn(
+      (cwd, args) => cwd === repo && args.includes("log") && args.includes("--name-only"),
+      () => {
+        fs.renameSync(repo, `${repo}-aside`);
+        fs.symlinkSync(far, repo);
+      },
+      async () => {
+        through = await gitSpawnedThrough(repo, far, async () => {
+          reads.push(await read());
+        });
+      },
+    );
+
+    assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+    assert.deepEqual(
+      through.filter((call) => call.includes(" ls-tree ")),
+      [],
+      "the target's files were listed through the link",
+    );
+    assert.deepEqual(through, [], "git was run through the link after it was planted");
+    const [after] = reads;
+    assert.equal(after.ok, false, `the read answered through the link: ${JSON.stringify(after)}`);
+    assert.match(after.ok ? "" : after.error, /is no longer the folder this run recorded inside its workspace mount/);
+  });
+});

@@ -133,6 +133,24 @@
     `undoFastForward`'s, and Deliver's before the upstream.
   - Caveat: in-process harness, not run as root.
 
+- **`seededOnBranch` listed another repository's files through a link
+  planted at its repository after its `log` without the new asks, and does
+  not with them, 2026-11-10.** Board task `7ab324e1`, git 2.39.5, on
+  `9ac4db3e`. Driven by calling `seededOnBranch` with `repoPathFor` as its
+  `stands`, over a branch carrying `.env`, with the link planted from
+  inside `spawn` just after the `log` started, to another repository whose
+  `main` tracks `.env`. With both asks turned into `if (false)` in the
+  compiled build, or only the one before each `ls-tree`, both `ls-tree`s
+  (the target and the base) were spawned through the link and the read
+  returned `{ ok: true, paths: [] }`: the branch's `.env` dropped out, so
+  `seededRefusal` would have passed it. With the asks it returned `ok:
+  false` with no git child through the link. `slotLinkAfterCycle.test.ts`'
+  describe "a link planted at a repository once seededOnBranch has read its
+  log". Caveat: the function was driven directly, not through Land,
+  Deliver, the Land card or the handoff, so each caller's `stands` is read
+  in code and not driven; the source was not run without the change, only
+  the compiled build with the asks removed.
+
 ## Not yet verified by hand
 
 - **Through the built app and a real press, as root, with the verify command
@@ -160,3 +178,10 @@
   no case, because no scene lands past a squash. The scene that would settle
   it lands a chain with the `squash` strategy, commits on the branch again,
   and plants the link as `update-ref ORIG_HEAD` exits.
+- **Each door's `stands` for `seededOnBranch`.** Land, Deliver, the Land
+  card and the handoff each pass one, read in code and held by the type; the
+  test drives the function with `repoPathFor` as its `stands`, and no door
+  was driven with a link planted after its `log`. To settle it: in
+  `landResolverRechecks.test.ts`' Land and Deliver scenes, plant the link
+  at the operator's checkout from the spawn of `seededOnBranch`'s `log`,
+  and read that no `ls-tree` was spawned through it and the press refused.

@@ -781,6 +781,7 @@ export async function landState(
     run.worktree_base,
     seedGlobsOf(run),
     "land",
+    () => repoPathFor(repoRoot) === repoRoot,
   );
 
   const counts = await git(
@@ -993,6 +994,12 @@ export function verifyCommandOf(run: RunRow): string {
  * where failing would leave a run whose base was collected unable to leave at
  * all.
  *
+ * `stands` is the caller's proof of `repo`, asked again before each child:
+ * every caller proved it once and then awaited, and each read here is a child
+ * of its own, so a link planted at the repository after the `log` had the
+ * `ls-tree`s list another repository's files, and a seeded file that one
+ * tracks dropped out of `paths`. Required, so that no caller can leave it out.
+ *
  * Exported for `emitHandoff`, the third door, which reaches it by a dynamic
  * import.
  */
@@ -1003,12 +1010,20 @@ export async function seededOnBranch(
   base: string | null,
   globs: string[],
   exit: "land" | "deliver",
+  stands: () => boolean,
 ): Promise<SeededRead> {
   if (globs.length === 0) return { ok: true, paths: [] };
   const known = [
     exit === "deliver" ? `refs/remotes/${DELIVER_REMOTE}/${target}` : `refs/heads/${target}`,
     ...(base ? [base] : []),
   ];
+  const moved: SeededRead = {
+    ok: false,
+    error:
+      `${repo} is no longer the folder this run recorded inside its workspace mount — something ` +
+      `moved or replaced it — so no git was run through it`,
+  };
+  if (!stands()) return moved;
   const log = await git(
     repo,
     [
@@ -1026,6 +1041,7 @@ export async function seededOnBranch(
 
   const tracked = new Set<string>();
   for (const ref of known) {
+    if (!stands()) return moved;
     const listed = await git(
       repo,
       ["ls-tree", "-r", "-z", "--full-tree", "--name-only", ref, "--", ...named.map((p) => `:(top,literal)${p}`)],
@@ -2117,7 +2133,9 @@ export async function landRun(
     // read before the check, and the card's Commit button can put a seeded
     // file on the branch while it runs.
     const seeded = seededRefusal(
-      await seededOnBranch(folder, tip, target, run.worktree_base, seedGlobsOf(run), "land"),
+      await seededOnBranch(folder, tip, target, run.worktree_base, seedGlobsOf(run), "land", () =>
+        !checkoutMoved(run, folder),
+      ),
       { branch, target, exit: "land" },
     );
     if (seeded) return { ok: false, reason: seeded };
@@ -7379,6 +7397,7 @@ async function seededForDeliver(
     run.worktree_base,
     seedGlobsOf(run),
     "deliver",
+    () => !checkoutMoved(run, folder),
   );
 }
 
@@ -7625,7 +7644,9 @@ async function pushAndOpen(a: {
   const sha = leaving.sha;
 
   const seeded = seededRefusal(
-    await seededOnBranch(folder, sha, plan.base, run.worktree_base, seedGlobsOf(run), "deliver"),
+    await seededOnBranch(folder, sha, plan.base, run.worktree_base, seedGlobsOf(run), "deliver", () =>
+      !checkoutMoved(run, folder),
+    ),
     { branch: plan.head, target: plan.base, exit: "deliver" },
   );
   if (seeded) return { ok: false, reason: seeded };
