@@ -378,11 +378,29 @@ function repoPathFor(dir: string): string | null {
  * link's target — a copy, or another repository the operator owns — and write
  * its registry (board task 95b7442a; `land.ts`' `repositoryMoved` is the same
  * question). So this is asked synchronously, with nothing awaited between the
- * ask and the git it guards: before each of those two writes, and before each
- * of the settledness reads that precede them (`branchIsSettled`).
+ * ask and the git it guards: before each of the settledness reads that precede
+ * those two writes (`branchIsSettled`), and, through `rootStandsFor`, before
+ * every child `git()` spawns for each write, its probe's steps included.
  */
 function rootMoved(repoRoot: string): boolean {
   return repoPathFor(repoRoot) !== repoRoot;
+}
+
+/**
+ * `rootMoved` as `git()`'s `stands`, which asks it before every child a call
+ * spawns: the first time the root reads moved it logs what was therefore not
+ * done, and from then on it answers moved without asking again, so one guarded
+ * stretch logs once and never acts on a root that came back.
+ */
+function rootStandsFor(repoRoot: string, notDone: string): () => boolean {
+  let moved = false;
+  return () => {
+    if (!moved && rootMoved(repoRoot)) {
+      moved = true;
+      warnRootMoved(repoRoot, notDone);
+    }
+    return !moved;
+  };
 }
 
 /** The log line for a root `rootMoved` turned down, saying what was therefore not done. */
@@ -569,20 +587,18 @@ export async function sweepCheckouts(now = Date.now()): Promise<{
       cutoff,
     );
     if (verdict.action !== "remove") continue;
-    // Asked again just before the removal is handed to git: the git calls above
-    // are seconds of awaits in which the directory read clean can be swapped for
-    // a link, and `status` would not have seen it. `git()`'s own probe of the
-    // tree still runs between this and the removal, so the window is narrowed,
-    // not closed.
-    if (!isSlotDirectory(row.worktree_path)) continue;
-    // The root as well, for the same reason and with nothing awaited between:
-    // the awaits above are why the proof taken before them cannot be relied on.
-    if (rootMoved(repoRoot)) {
-      warnRootMoved(repoRoot, `the checkout at ${row.worktree_path} was not removed`);
-      continue;
-    }
-
-    const gone = await git(repoRoot, ["worktree", "remove", row.worktree_path]);
+    // The slot and the root asked again by `git()` before each child it spawns
+    // for the removal, the first of them before anything else: the git calls
+    // above are seconds of awaits in which the directory read clean can be
+    // swapped for a link, which `status` would not have seen, and so are the
+    // probe's own children. The probe watches where the root and the slot
+    // resolve, but the slot only from when it reaches it, so a link planted
+    // there while the root was probed was handed to git, and the probe steps
+    // after a link at the root ran in its target (driven, board task 3a361500).
+    const rootStands = rootStandsFor(repoRoot, `the checkout at ${row.worktree_path} was not removed`);
+    const gone = await git(repoRoot, ["worktree", "remove", row.worktree_path], {
+      stands: () => isSlotDirectory(row.worktree_path) && rootStands(),
+    });
     if (!gone.ok) continue;
     pruned.add(repoRoot);
     removed++;
@@ -605,14 +621,14 @@ export async function sweepCheckouts(now = Date.now()): Promise<{
 
   // One prune per repository that lost a checkout, so a stale registration
   // cannot make the next `worktree add` refuse a path that is now free. The root
-  // is asked before each rather than once ahead of the loop: every prune awaits,
-  // so a link can be planted at a later root while an earlier one is pruned.
+  // is asked before each rather than once ahead of the loop, since every prune
+  // awaits and a link can be planted at a later root while an earlier one is
+  // pruned; and before each of the prune's own probe steps, for the removal's
+  // reason.
   for (const repoRoot of pruned) {
-    if (rootMoved(repoRoot)) {
-      warnRootMoved(repoRoot, "its registry was not pruned");
-      continue;
-    }
-    await git(repoRoot, ["worktree", "prune"]);
+    await git(repoRoot, ["worktree", "prune"], {
+      stands: rootStandsFor(repoRoot, "its registry was not pruned"),
+    });
   }
 
   return { removed, bytesUnknown: probes >= MAX_RECLAIM_PROBES };
@@ -656,14 +672,10 @@ async function branchIsSettled(
   const branch = row.worktree_branch;
   if (!branch) return true; // no branch of its own: nothing to lose
 
-  let moved = false;
-  const rootStands = (): boolean => {
-    if (!moved && rootMoved(repoRoot)) {
-      moved = true;
-      warnRootMoved(repoRoot, `the checkout at ${row.worktree_path} was kept with its branch's reads unfinished`);
-    }
-    return !moved;
-  };
+  const rootStands = rootStandsFor(
+    repoRoot,
+    `the checkout at ${row.worktree_path} was kept with its branch's reads unfinished`,
+  );
 
   const run = getRun(row.id);
   if (run) {

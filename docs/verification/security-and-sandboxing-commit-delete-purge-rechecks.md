@@ -55,6 +55,29 @@
     the two Commit cases passed.
   - Caveat: in-process harness, not run as root.
 
+- **Purge emptied a directory named by a link at its slot, planted as the
+  removal's first probe step exited, and Delete and Purge ran a probe step in
+  a copy through a link at the root planted before the branch deletion; both
+  now refuse before any child, 2026-11-10.** Board task `3a361500`, git
+  2.39.5, Node 22.23.4.
+  - Harness: as above. The slot's link names a directory outside the mount
+    holding a copy of the slot's `.git` file and `precious.txt`
+    (`atSlotToOutside`); `theFirstProbeStepIn` plants at the first probe step
+    in the root after a named child.
+  - Without the change: `--force` leaves the slot out of the probe's sites, so
+    `worktree remove --force` was handed the link, `precious.txt` was gone, and
+    Purge answered "Could not remove its checkout: error: failed to delete
+    '…-1': Not a directory". At the root, `update-ref -d` and `branch -D` were
+    refused by the probe ("did not read <root>/.git") after its `config` read
+    ran in the copy, and the outcome read "git refused to delete the branch".
+  - With `stands`: each refuses with `heldCheckoutRefusal`'s or
+    `repoRootMovedRefusal`'s sentence, no git child had the link or its target
+    after the plant, `precious.txt` survived and both branches stood.
+  - Switched off alone in the compiled `land.js`, Delete's removal `stands`
+    failed only the status-read case above; each of the other three failed
+    one case above and its own new one.
+  - Caveat: in-process harness, not run as root.
+
 ## Not yet verified by hand
 
 - **Through the built app and a real press, as root.** Every result above is
@@ -66,11 +89,11 @@
   before and after `POST /api/runs/<id>/land` with `action: "commit"`. The
   same with the link at the repository root and `action: "delete"` or
   `"purge"`, comparing the copy's branch, settles Delete and Purge.
-- **A link planted inside `git()`'s probe window.** That window is the
-  awaited `rev-parse`, `config` and `ls-files` children between each ask and
-  the write's own spawn, and a link planted there still gets through. It has
-  not been driven. `deliverMovedBranch.test.ts`' `GIT_BIN` stub, holding the
-  probe's `ls-files` step in the slot, is the shape that would settle it.
+- **A link planted inside `git()`'s probe window, for Commit.** Delete's and
+  Purge's writes ask before each probe step (*Verified*, board task
+  `3a361500`). Commit's `add -A` and `commit` ask `isSlotDirectory` only
+  before `git()` is called. Planting `atSlotTo` at the first probe step in
+  the slot after `slotState`'s reads (`theFirstProbeStepIn`) would settle it.
 - **Delete's `config --list` through a link planted during `update-ref -d`.**
   It is a read and is left unguarded, so it runs through such a link before
   the ask in front of `--remove-section` refuses. Inferred from the code, not
