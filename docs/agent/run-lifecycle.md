@@ -6,7 +6,7 @@
 > **Read before editing src/lib/orchestrator.ts, fleet.ts, requestLog.ts,
 > notify.ts, stackRequests.ts.**
 
-This file is an index. Each line below is the lead claim of one paragraph, and the paragraph itself is in the topic file its heading links to.
+This file is an index. Each line below is the lead claim of one paragraph, and the paragraph itself is in the topic file its heading links to. A paragraph that only goes on with the rule above it (its figures, its limits, the tests that pin it) has no line of its own.
 
 ## [Origin, queue order and the request log](run-lifecycle/origin-queue-and-request-log.md)
 
@@ -77,6 +77,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - The first cycle of a resumed segment is the one that can fail without doing anything.
 - A session whose transcript is gone is restarted before the cycle, not discovered by failing one.
 - A cycle the CLI refused to start is not a refused resume, and its stderr sentence is the stop reason.
+- A startup failure the CLI writes as a `result` is told by `startup_failure_reason`, and the session id on that result is not the run's.
 - A `result` that says `is_error: true` keeps its sentence in `IterationResult.errorText`, which is not `apiError`.
 - A refused resume's sentence is in `errors`, not `result`, and is quoted after the hand command, never in place of it.
 - The frames a resumed deferred call writes around its `result` are dropped by name, and only the measured ones.
@@ -155,7 +156,6 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - Which guards bind while the CLI sits idle waiting, under `between-cycles`, and which do not — measured where the table says so, otherwise read from code.
 - While a background sub-agent is running, the silence deadline is the larger of the configured one and the default 120 minutes, because a sub-agent inside one tool call prints nothing and a deadline set for the main thread cannot tell that from a hang.
 - When a cycle ends with background tasks the CLI stopped, the next cycle's prompt says so, names them, and gives their output files.
-- A foreground delegation is not a background task and is not named.
 - What this does not do.
 
 ## [Outbound notifications](run-lifecycle/notifications.md)

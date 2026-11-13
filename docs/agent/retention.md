@@ -36,3 +36,4 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 
 - The transcript sweep is the one whose protection cannot come from a file's age, so it comes from the database: `expiredTranscripts` takes a horizon and a `keepSessions` set built from every …
 - The checkout sweep is the one whose store is somebody else's directory, so what it may touch is narrower than the other two and is worth stating outright.
+- The repository root is proved once per candidate and asked again, synchronously, before every git that has it as cwd.

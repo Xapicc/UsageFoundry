@@ -16,8 +16,8 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - `LIVE_ENFORCEABLE_CODES` is the whitelist.
 - Every one of those three bounds is a bound on a count of cycles, so the run's own spending limit is enforced somewhere else as well — inside the CLI.
 - `run_cost`/`run_tokens` are live only because telemetry makes them live — this is the one place OTLP feeds a budget decision.
-- A Codex run's `run_tokens` is live off its session rollout, and its `run_cost` is never live because there is no cost.
 - A guard whose input is optional is not a guard, so the input stops being optional.
+- A Codex run's `run_tokens` is live off its session rollout, and its `run_cost` is never live because there is no cost.
 
 ## [A cycle's silence deadline, the refund when a pause cuts it and the wait on background sub-agents](budgets-and-guards/silence-refunds-and-background-waits.md)
 
@@ -53,4 +53,6 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 
 ## [The doors that ask `windowGuardRefusal`, and the ones that do not](budgets-and-guards/window-guard-doors.md)
 
-- Six doors ask `windowGuardRefusal` — `POST /api/runs`, the reopen route, per run the fleet pick-up and the restart notice's, the chat approval's click, and a workflow's press of Run (every block it can create) — and the later creators of workflow members (`advanceInstanceRound`, `stepPass`, `settleBlock`'s emitted runs and `driveReviewItem`'s review fix round) and the dreaming pass do not, on purpose.
+- Six doors ask `windowGuardRefusal`, and every other way a run is made or put back does not.
+- A workflow's press of Run (`POST /api/workflows/[id]/run`, and a schedule's fire, through `startWorkflow`) is the sixth, and asks of every block the graph can create.
+- The later creators of workflow members do not ask, on purpose, and record instead.

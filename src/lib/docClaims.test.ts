@@ -6,10 +6,11 @@ import { describe, it } from "node:test";
 /**
  * The completeness claims in `CLAUDE.md` and `docs/agent/`, held against the
  * code they are about — the sentences that say "there are 22 tables", "the list
- * is closed at ten", "all five", "which is the whole of that class" — and two
- * tables outside them, `docs/verification.md`'s index of per-area files, held
- * against the directory it indexes, and the testing index's "Also in" cells,
- * held against the topic files they cite.
+ * is closed at ten", "all five", "which is the whole of that class" — and three
+ * indexes outside them, `docs/verification.md`'s index of per-area files, held
+ * against the directory it indexes, the testing index's "Also in" cells, held
+ * against the topic files they cite, and the `docs/agent/<area>.md` indexes,
+ * held against the leads of the topic files they list.
  *
  * Not pure functions, and they earn a place here on the grounds the rest of
  * this suite exists for: the failure is silent. A claim decays the moment
@@ -705,6 +706,93 @@ describe("docs/verification.md's index", () => {
       missing,
       [],
       `${doc} says each entry is filed under "Verified" or "Not yet verified by hand" in its area's file:\n  ${missing.join("\n  ")}`,
+    );
+  });
+});
+
+describe("docs/agent's indexes", () => {
+  // CLAUDE.md says of every `docs/agent/<area>.md` that has a directory beside
+  // it that it "lists every rule in the area by its lead claim". A topic file
+  // gains a rule in whichever run needed it, and nothing makes that run add the
+  // line to the index. Swept by hand on 2026-11-13, 21 sections in 12 of the 13
+  // indexes not yet checked had lost a line, kept one the file no longer holds
+  // or listed two rules in the order the file had since swapped, and this case
+  // alone fails 27 leads in 14 of them against the indexes as they stood. A rule
+  // with no line is found only by an agent that already knew to open its file.
+  //
+  // What is pinned is the half that is mechanical: every top-level paragraph or
+  // list item of a topic file that opens with a bolded sentence opens a bullet
+  // of that file's section, in the file's order. Bullets are allowed to be
+  // longer than the lead, and a nested bolded step is allowed to have no line.
+  // What is not pinned: a bullet whose rule the file no longer holds, and the
+  // plain paragraphs that open with no bold, which `docs/agent/<area>.md`'s
+  // preamble says are listed only where they state a rule of their own.
+  const agentDir = path.join(root, "docs", "agent");
+  const PREFIX = 30;
+  const MIN_LEAD = 20;
+  // The one index built as a table of test files rather than a list of rules.
+  const TABLE_INDEXES = new Set(["testing"]);
+
+  const normalise = (text: string): string =>
+    text
+      .replace(/\(was lines? [^)]*\)/g, "")
+      .replace(/[*`…]/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+
+  function leadsOf(topicFile: string): string[] {
+    const text = fs.readFileSync(topicFile, "utf8").replace(/```[\s\S]*?```/g, "");
+    const leads: string[] = [];
+    for (const block of text.split(/\n\s*\n/)) {
+      for (const item of block.trim().split(/\n(?=- )/)) {
+        const bold = /^(?:- )?\*\*([\s\S]+?)\*\*/.exec(item);
+        const lead = bold ? normalise(bold[1]) : "";
+        if (lead.length >= MIN_LEAD) leads.push(lead.slice(0, PREFIX));
+      }
+    }
+    return leads;
+  }
+
+  const areas = fs
+    .readdirSync(agentDir)
+    .filter((name) => name.endsWith(".md"))
+    .map((name) => name.slice(0, -".md".length))
+    .filter((area) => !TABLE_INDEXES.has(area) && fs.existsSync(path.join(agentDir, area)));
+
+  it("opens a bullet for every bold lead of the topic file under it, in the file's order", () => {
+    const sectionPattern = /^## \[[^\]]*\]\(([^)]+)\)[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/gm;
+    let checked = 0;
+    const problems: string[] = [];
+
+    for (const area of areas) {
+      const index = fs.readFileSync(path.join(agentDir, `${area}.md`), "utf8");
+      for (const section of index.matchAll(sectionPattern)) {
+        const link = section[1];
+        // A section that points into another area's file is a cross-reference,
+        // and that area's own index is the one that lists the file's rules.
+        if (!link.startsWith(`${area}/`)) continue;
+        const bullets = section[2]
+          .split("\n")
+          .filter((line) => /^\s*- /.test(line))
+          .map((line) => normalise(line.trim().slice(2)));
+
+        let last = -1;
+        for (const lead of leadsOf(path.join(agentDir, link))) {
+          checked += 1;
+          const at = bullets.findIndex((bullet) => bullet.startsWith(lead));
+          if (at === -1) problems.push(`${area}.md has no bullet for ${link}'s "${lead}…"`);
+          else if (at < last) problems.push(`${area}.md lists ${link}'s "${lead}…" before a rule the file puts above it`);
+          else last = at;
+        }
+      }
+    }
+
+    assert.ok(areas.length > 0 && checked > 0, unpinned("docs/agent/", sectionPattern));
+    assert.deepEqual(
+      problems,
+      [],
+      `docs/agent/<area>.md is an index that lists every rule in the area by its lead claim (CLAUDE.md):\n  ${problems.join("\n  ")}\n  Add the line to the section, opening it with the lead as the topic file words it, in the file's order.\n  This case reads the leads out of the topic files, so editing the assertion instead fixes nothing.`,
     );
   });
 });

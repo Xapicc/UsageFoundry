@@ -5,7 +5,7 @@
 > whose violation is silent — nothing throws, nothing fails to typecheck.
 > **Read before editing docker-compose.yml, .env, Dockerfile, src/lib/config.ts.**
 
-Each paragraph now lives in the topic file its heading links to: find the rule by its claim below and open that one file. A line number cited elsewhere as `docs/agent/environment.md:N` counts lines of this file before it was split on 2026-09-27; each entry ends with the line its paragraph started on at the split, and a citation older than that may be off by a few lines.
+Each paragraph now lives in the topic file its heading links to: find the rule by its claim below and open that one file. A line number cited elsewhere as `docs/agent/environment.md:N` counts lines of this file before it was split on 2026-09-27; each entry ends with the line its paragraph started on at the split, and a citation older than that may be off by a few lines. A paragraph that only goes on with the rule above it (its figures, its limits, the tests that pin it) has no line of its own, and a bolded step or sub-claim under a lead is listed beneath it.
 
 ## [Workspace mounts, bind mounts and the agent uid](environment/workspace-and-bind-mounts.md)
 
@@ -27,6 +27,10 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - `UF_TRUSTED_PROXY_HOPS` (default 0) has to describe what is actually in front, and nothing here can check it.
 - `UF_GITHUB_TOKEN` blank means runs cannot use GitHub at all, and the Settings header says so — the failure otherwise arrives mid-run, inside a tool call nothing here reads. (was line 16)
 - Rotating any of these is a container restart, and *which* of them a restart is the only answer for is the part worth knowing. (was lines 18–23)
+  - Issued here, so a restart is the only revocation there is.
+  - Issued elsewhere, so the leak closes without this container and the restart only re-arms the install.
+  - Not credentials, and on this footing only because they are read the same way.
+  - What would make one genuinely rotatable, and why none of it is here.
 
 ## [Memory, heap and process limits](environment/memory-and-process-limits.md)
 
