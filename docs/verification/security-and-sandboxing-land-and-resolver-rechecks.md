@@ -327,12 +327,6 @@
   isolated run, with `landVerifyCommand` set to the test's `plantingCommand`
   script. Then `POST /api/runs/<id>/land`, and compare `git rev-parse main` in
   the copy and in the moved-aside checkout.
-- **A link planted inside `git()`'s probe window, for the two slot switches.**
-  `runOnSwitchedBranch`'s `checkout` and `switchBack`'s ask `isSlotDirectory`
-  ahead of `git()` only. Every other write named here, and in [the
-  continuation](security-and-sandboxing-land-and-resolver-probe-steps.md),
-  asks before every child. Inferred from the code, not driven. Planting at the
-  first probe step in the slot after the child before each would settle it.
 - **Each door's `stands` between its `log` and its `ls-tree`.** Only the
   handoff's was driven there. Land, Deliver and the two cards were driven
   at the callee's first ask, and the callee's per-`ls-tree` ask is driven
