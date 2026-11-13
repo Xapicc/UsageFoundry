@@ -1226,3 +1226,144 @@ describe("a conflict resolution re-proves what it removes after waiting its turn
     });
   }
 });
+
+/**
+ * `seededOnBranch` asks the `stands` it is handed before its `log` and before
+ * each `ls-tree`, and each of its five callers hands it a proof of its own. The
+ * callee's per-`ls-tree` ask is pinned where it is read directly
+ * (`slotLinkAfterCycle.test.ts`); what is pinned here is the argument, which a
+ * caller left as `() => true` would never show anywhere else. Each case plants
+ * a link to a copy, so that anything read through it answers as the real one
+ * would, where the caller has awaited since its own proof and the read has not
+ * begun, and asserts that the read's own children were never spawned through it
+ * and that the caller's own refusal comes back. The handoff's is planted as the
+ * `log` exits instead: its caller asks its own proof right before the call, with
+ * nothing awaited between, so no window is left ahead of the callee's first ask.
+ */
+describe("each caller of seededOnBranch hands it a proof that refuses a link", () => {
+  /** What a read of the branch's files is made of: `seededOnBranch`'s own children. */
+  const seededReadsThrough = () => through.filter((call) => / (log|ls-tree) /.test(call));
+
+  /** `seededRefusal`'s sentence for a read that was refused because the folder was no longer the one recorded. */
+  const unreadBecauseMoved = (exit: "landing" | "delivering") =>
+    new RegExp(
+      `^Could not read which files uf/\\S+ carries, so whether it holds one copied in from your checkout is ` +
+        `unknown, and ${exit} it waits until that can be read: .* is no longer the folder this run recorded ` +
+        `inside its workspace mount — something moved or replaced it — so no git was run through it$`,
+    );
+
+  it("is the Land card poll's, asked after the reads between its proof and its own", async () => {
+    const s = scene("stands-card");
+    const p = atRepo(s);
+    // The last read `landState` makes before `seededOnBranch`, which is where
+    // its proof of the checkout was last awaited on.
+    watch = {
+      ...p,
+      atExitOf: (args, cwd) => cwd === s.repo && args.includes("rev-parse") && args.includes("refs/heads/main"),
+    };
+
+    const state = await land.landState(s.runId);
+
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    // Not `through` whole: the card's `rev-list` and `merge-base` follow the
+    // seeded-file read and read through the link, which this ask was never for.
+    assert.deepEqual(seededReadsThrough(), [], "the seeded-file read ran git through the link");
+    assert.equal(state?.seeded?.ok, false, `the card read the branch's files through the link: ${JSON.stringify(state?.seeded)}`);
+    assert.match(state?.blocked ?? "", unreadBecauseMoved("landing"));
+  });
+
+  it("is Land's own, asked of the tip it takes after the check has run", async () => {
+    const s = scene("stands-land");
+    const p = atRepo(s);
+    // The second read of the branch: `landState`'s is the first, and the one
+    // after it is `commitToLeave`'s, the last child before `landRun`'s own.
+    watch = {
+      ...p,
+      atExitOf: (args, cwd) =>
+        cwd === s.repo && args.includes("rev-parse") && args.includes("--verify") && args.includes(`refs/heads/${s.branch}`),
+      exits: 2,
+    };
+    const mainBefore = git(s.repo, "rev-parse", "main");
+
+    const landed = await land.landRun(s.runId, "merge");
+
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    assert.deepEqual(through, [], "git ran through the link after the last read");
+    assert.equal(git(p.target, "rev-parse", "main"), mainBefore, "the copy's main moved");
+    assert.equal(landed.ok, false);
+    assert.match(landed.ok ? "" : landed.reason, unreadBecauseMoved("landing"));
+    assert.equal(landedAt(s.runId), null);
+  });
+
+  it("is the Deliver card's, asked once the route has read the Land card", async () => {
+    const s = scene("stands-delivery");
+    const p = atRepo(s);
+    const state = await land.landState(s.runId);
+    assert.equal(
+      (await land.deliveryState(s.runId, state))?.possible,
+      true,
+      "the card did not offer Deliver before any link, so this proves nothing",
+    );
+    // The route awaits between `landState` and `deliveryState`, with nothing
+    // there for a git child to be planted from: it is planted between the two.
+    watch = p;
+    plant(p);
+
+    const delivery = await land.deliveryState(s.runId, state);
+
+    assert.deepEqual(through, [], "git ran through the link");
+    assert.equal(delivery.possible, false, "the card offered Deliver off a repository it did not read");
+    assert.match(delivery.reason ?? "", unreadBecauseMoved("delivering"));
+  });
+
+  it("is Deliver's own, asked of the commit it pushes after the reads before it", async () => {
+    const s = scene("stands-deliver");
+    const p = atRepo(s);
+    // The second read of the branch, as for Land: `commitToLeave`'s, after the
+    // second `originPushUrls` and ahead of `pushAndOpen`'s own `log`.
+    watch = {
+      ...p,
+      atExitOf: (args, cwd) =>
+        cwd === s.repo && args.includes("rev-parse") && args.includes("--verify") && args.includes(`refs/heads/${s.branch}`),
+      exits: 2,
+    };
+
+    const delivered = await land.deliverRun(s.runId);
+
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    assert.deepEqual(through, [], "git ran through the link after the last read");
+    assert.equal(remoteHas(s), false, "the branch was pushed from the link's target");
+    assert.deepEqual(opened, []);
+    assert.equal(delivered.ok, false);
+    assert.match(delivered.ok ? "" : delivered.reason, unreadBecauseMoved("delivering"));
+  });
+
+  it("is the handoff card's, asked before the target's tree is listed", async () => {
+    const s = scene("stands-handoff");
+    // A seeded file on the branch, so that the read lists the target's tree
+    // once its `log` has named it. Planted as that `log` exits: the caller's own
+    // asks sit right beside the callee's first, with nothing awaited between,
+    // so this is the one window the argument alone covers.
+    fs.writeFileSync(path.join(s.slot, ".env"), "SECRET=operator\n");
+    git(s.slot, "add", ".env");
+    git(s.slot, "commit", "-qm", "the run carries .env");
+    const p = atRepo(s);
+    watch = {
+      ...p,
+      atExitOf: (args, cwd) => cwd === s.repo && args.includes("log") && args.includes("--name-only"),
+    };
+
+    await orchestrator.emitHandoff(s.runId, orchestrator.getRun(s.runId)!, s.slot);
+
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    assert.deepEqual(through, [], "git ran through the link after the log");
+    const cards = dbMod
+      .db()
+      .prepare("SELECT payload FROM run_events WHERE run_id = ? AND kind = 'handoff' ORDER BY id")
+      .all(s.runId) as Array<{ payload: string }>;
+    assert.equal(cards.length, 1, "the handoff wrote no card");
+    const card = JSON.parse(cards[0].payload) as { merge: string | null; mergeBlocked: string | null };
+    assert.equal(card.merge, null, "a merge command was offered off a repository that was not read");
+    assert.match(card.mergeBlocked ?? "", unreadBecauseMoved("landing"));
+  });
+});

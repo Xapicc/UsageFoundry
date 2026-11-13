@@ -238,6 +238,48 @@
   stayed at 0, and the preview read "git could not set up a merge…" rather
   than naming the moved root.
 
+- **Each caller's `stands` for `seededOnBranch` is now held by a case of its
+  own, and the callee's first ask is load-bearing for four of its five
+  callers, 2026-11-13.** Board task `ab8ff82c`, git 2.39.5, on `b956f007`.
+  The bug hunt behind the task had measured (2026-11-10) that replacing the
+  argument at all five call sites with `() => true` left the whole suite as
+  it was, including the 29 cases that fail in a sandbox without a Linux
+  `better-sqlite3`.
+  - Harness: `landResolverRechecks.test.ts`' last describe. A link to a copy
+    of the operator's checkout is planted as a git child exits, after the
+    caller's own proof and before `seededOnBranch`'s first child. For
+    `landState`, as the target's `rev-parse` exits; for `landRun` and
+    `pushAndOpen`, as `commitToLeave`'s read of the branch exits; for
+    `seededForDeliver`, between a `landState` poll and the `deliveryState`
+    handed it. The handoff plants as the `log` exits, on a branch carrying
+    `.env`, because `handoffSeededRefusal` asks its own proof with nothing
+    awaited before the call.
+  - Without the argument: each of the five call sites turned into `() => true`
+    in the compiled `land.js` or `orchestrator.js`, one at a time, failed
+    exactly its own case and none of the other four. The `log` (or, for the
+    handoff, the `ls-tree`) was spawned in the copy.
+  - With it: no `log` or `ls-tree` ran through the link, and the caller's own
+    refusal came back: `blocked` on the Land card, "Could not read which
+    files ... carries" from Land and Deliver, `possible: false` on the
+    Deliver card, `mergeBlocked` on the handoff card.
+  - The callee's first ask: removed from the compiled `land.js`, the cases
+    for `landState`, `landRun`, `deliveryState` and `deliverRun` failed, the
+    `log` having run in the copy, and the handoff's passed. Across
+    `landResolverRechecks.test.ts` and `slotLinkAfterCycle.test.ts` that was
+    4 failures in 77. So the ask is not redundant, except for
+    `handoffSeededRefusal`, which repeats its own; `seededOnBranch`'s comment
+    says so.
+  - Stable: 18 runs of the describe alone, six and then twelve at a time, all
+    five passing every time. Planted at an exit and not at the `log`'s spawn,
+    which the task's brief suggested for the Land card poll, because board
+    task `fc5a11ed` measured git failing in itself in 8 of 2000 runs planted
+    at the spawn, against 0 of 6000 at the exit.
+  - Caveat: in-process, mutations made in the compiled build and not in the
+    source, and run against these two files rather than the whole suite. For
+    the four planted before the `log`, the argument is driven at the first
+    ask only; a link between a caller's `log` and its `ls-tree` was driven
+    for the handoff alone.
+
 ## Not yet verified by hand
 
 - **Through the built app and a real press, as root, with the verify command
@@ -252,10 +294,11 @@
   write's own spawn. The docs say a link planted there still gets through, and
   that has not been driven. `deliverMovedBranch.test.ts`' `GIT_BIN` stub, holding
   the probe's `ls-files` step in the folder, is the shape that would settle it.
-- **Each door's `stands` for `seededOnBranch`.** Land, Deliver, the Land
-  card and the handoff each pass one, read in code and held by the type; the
-  test drives the function with `repoPathFor` as its `stands`, and no door
-  was driven with a link planted after its `log`. To settle it: in
-  `landResolverRechecks.test.ts`' Land and Deliver scenes, plant the link
-  at the operator's checkout from the spawn of `seededOnBranch`'s `log`,
-  and read that no `ls-tree` was spawned through it and the press refused.
+- **Each door's `stands` between its `log` and its `ls-tree`.** Only the
+  handoff's was driven there. Land, Deliver and the two cards were driven
+  at the callee's first ask, and the callee's per-`ls-tree` ask is driven
+  directly, so a caller's argument that held for the first ask and not the
+  second would pass both. To settle it: plant the link as `seededOnBranch`'s
+  `log` exits in `landResolverRechecks.test.ts`' Land and Deliver scenes, on
+  a branch whose `.env` arrived after `landState`'s read, and read that no
+  `ls-tree` was spawned through it and the press refused.

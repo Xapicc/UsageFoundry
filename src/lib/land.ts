@@ -1027,6 +1027,13 @@ export async function seededOnBranch(
       `${repo} is no longer the folder this run recorded inside its workspace mount — something ` +
       `moved or replaced it — so no git was run through it`,
   };
+  // Not redundant with the callers' own proofs: `landState`, `landRun`,
+  // `seededForDeliver` and `pushAndOpen` have each awaited git since theirs, and
+  // a link planted in that stretch had the `log` run through it with this ask
+  // removed (`landResolverRechecks.test.ts`). Only `handoffSeededRefusal` asks
+  // its own right before calling, with nothing awaited between, so for that
+  // caller this one repeats it and the `ls-tree` asks below are what its
+  // argument is held to.
   if (!stands()) return moved;
   const log = await git(
     repo,
