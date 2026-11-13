@@ -353,7 +353,7 @@ the tree now contradicts itself about it.** `src/components/shell/panes.ts:14-20
 says *"**Nine is the ceiling** — ⌘1…⌘9 is nine digits and the list is eleven
 rows — so the last **two** rows have no digit at all"*, and names them: API account and
 Settings, *"because Taskboard went in under Runs and pushed everything below it
-down one."* `docs/agent/ui-density-audit.md:159-163` still bans **an eleventh**
+down one."* `docs/agent/ui-density-audit/vocabulary.md` §1.2 item 1 (`ui-density-audit.md:159-163` before the 2026-11-13 split, in the wording quoted here) still bans **an eleventh**
 pane on the ground that it would be *"the second row you cannot reach from the
 keyboard"*, and gives the alternative: *"New destinations are sub-routes under
 an existing pane."*

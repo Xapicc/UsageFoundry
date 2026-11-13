@@ -283,9 +283,9 @@ There is no room on the left menu, and this is not a style preference.
 that `AppShell.tsx:248` dispatches with `PANES.find(p => p.shortcut === e.key)` —
 a single-character match — and that `Sidebar.tsx:176` announces as
 `aria-keyshortcuts={\`Meta+${pane.shortcut}\`}`. A tenth row announces a chord
-nothing can send. `docs/agent/ui-density-audit.md:159` puts *"A tenth pane"* on
-the may-never-be-used list, `:166-167` says *"Ten is where it stops, and there it
-stops for the reason it always gave"*, and `:160-161` gives the prescribed
+nothing can send. `docs/agent/ui-density-audit/vocabulary.md` §1.2 item 1 (`ui-density-audit.md:159`, `:166-167` and `:160-161` before the 2026-11-13 split, in the wording of 2026-08-27, `7b158e4b`, quoted here) puts *"A tenth pane"* on
+the may-never-be-used list, says *"Ten is where it stops, and there it
+stops for the reason it always gave"*, and gives the prescribed
 alternative: **"New destinations are sub-routes under an existing pane."**
 
 So the surface, if it is built, is `/settings/terminal` or `/account/terminal` or
@@ -296,7 +296,7 @@ file below assumes that and none of them re-argues it.
 `docs/`, which run 2 may not edit): `docs/agent/conventions/design-language-and-grouping.md`'s *"grouping has a closed vocabulary"* paragraph still says the
 list is *"closed at eight, because ⌘1…⌘8 has eight digits"* and forbids *"a ninth
 pane"*, while `docs/agent/conventions/component-kit.md`'s `SegmentedControl` paragraph says *"The set covers the nine
-panes"* and `panes.ts:15` says nine. `ui-density-audit.md:115` also still says
+panes"* and `panes.ts:15` says nine. `ui-density-audit/vocabulary.md` §1.1's pane row (`ui-density-audit.md:115` before the 2026-11-13 split) also still said
 *"Eight."* The ban is right and the number is one behind in two places.
 
 ### Against the seven affordances

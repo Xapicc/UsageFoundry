@@ -59,7 +59,7 @@ which is what [21-implementation-sketch.md](21-implementation-sketch.md) phase 1
 does with it.
 
 **There is no tenth pane and the ban's own sentence names the replacement.**
-`docs/agent/ui-density-audit.md:159-162` bans an eleventh row on the ground that
+`docs/agent/ui-density-audit/vocabulary.md` §1.2 item 1 (`ui-density-audit.md:159-162` before the 2026-11-13 split, in the wording quoted here) bans an eleventh row on the ground that
 it would be *"the second row you cannot reach from the keyboard"*, and ends:
 *"New destinations are sub-routes under an existing pane."* That sentence has
 been applied here before and shipped - `git show a74a1bb:"proposals/implemented - SessionFlow/"`
