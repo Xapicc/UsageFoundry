@@ -1521,7 +1521,7 @@ export interface AssistPlace {
  * `Bash` reads under the managed sandbox, whose auto-allow approved them first.
  * That auto-allow is now off for the resolver too (below), which closes the
  * plain reads without the setting's cost
- * (`docs/agent/security/assist-read-boundary.md`).
+ * (`docs/agent/security/assist-resolver-reach.md`).
  *
  * And, for the same two, no `Bash` command but what the CLI reads as read-only,
  * because `plan` refuses none. Measured on 2.1.319: under `plan` a write into

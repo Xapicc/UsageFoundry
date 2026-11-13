@@ -74,14 +74,18 @@ This page is the second part of the index at [security.md](security.md), which s
 - A reviewer or validator refuses a file-tool read outside its checkout, through `permissions.blockReadsOutsideWorkingDirectories` in the assist's one `--settings`, because `plan` refuses no read.
 - A sandbox `denyRead` would not have done it, and neither would a deny rule.
 - What it costs is a judge's reads of anything but its own checkout, and on this install that is almost nothing.
-- The resolver is left without it, and its `Grep` and `Glob` are granted for its checkout instead.
-- The resolver's sandbox approves none of its `Bash` commands for being sandboxed, through `autoAllowBashIfSandboxed: false` beside its write set.
-- The resolver is granted the operator's commands and none of the stacks', and keeps their denials, so its prompt names everything it may run.
 - Every assist's `Bash` is denied the workspace slots, and reads back its checkout and its repository's `.git`, through a work cycle's read lists beside its write set.
 - What a granted command can still read is accepted: the paths outside the slots, and on a stock install whatever its processes open.
 - A judge's own key reaches its child on a pipe and never in its environment, because a link in its checkout reads `/proc`.
+- A judge is spawned with no provider credential its switch does not sign it in with, and with no AWS keys at all, because the same link reads them.
 - What a judge can still read of a credential is left open, and on a stock install that includes the login this install bills against.
 - What it does not cover.
+
+## [What a conflict resolver may search and run](security/assist-resolver-reach.md)
+
+- The resolver is left without `blockReadsOutsideWorkingDirectories`, and its `Grep` and `Glob` are granted for its checkout instead.
+- The resolver's sandbox approves none of its `Bash` commands for being sandboxed, through `autoAllowBashIfSandboxed: false` beside its write set.
+- The resolver is granted the operator's commands and none of the stacks', and keeps their denials, so its prompt names everything it may run.
 
 ## [What a reviewer or validator may run](security/assist-bash-writes.md)
 
