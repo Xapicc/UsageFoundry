@@ -10,6 +10,7 @@ import {
   assistAllowedTools,
   assistConfigRootArgs,
   assistCredentialPipes,
+  assistMcpArgs,
   assistModel,
   assistProviderCredentials,
   assistSettingsArgs,
@@ -274,7 +275,7 @@ describe("settleOnExit", () => {
  * agents' `PATH` arrives, in the position it was put at.
  *
  * `reviewEnv()` is the whole of what the spawn site passes — the one `env` it
- * builds, with nothing taken from it but the provider credentials
+ * builds, with nothing taken from it but the credentials
  * `assistProviderCredentials` scopes, and nothing merged over it but an AWS
  * key endpoint's address and the credentials `assistCredentialPipes` moves
  * onto pipes, whose cases below pin that they touch no other variable — so
@@ -432,6 +433,98 @@ describe("assistProviderCredentials — the provider credentials a judge is spaw
     for (const google of [{ CLAUDE_CODE_USE_VERTEX: "1" }, { CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: "1" }]) {
       const { env } = assistProviderCredentials({ NODE_ENV: "test", ...google, ...OTHERS });
       assert.deepEqual(env, { NODE_ENV: "test", ...google }, `switch ${JSON.stringify(google)}`);
+    }
+  });
+
+  // Each of these made a Bedrock judge sign in with something other than the
+  // keys it was served, so it never asked the endpoint, and its `Bash` fetched
+  // them there with the URL and token in its own environment (measured on
+  // 2.1.319 against a loopback Bedrock stub, on stock; the entry is in
+  // `docs/verification/security-and-sandboxing-assist-aws-endpoint.md`). Served
+  // nothing, there is nothing to fetch, and the judge signs in as the server's
+  // own cycles do.
+  it("serves no keys to a judge the server's own environment signs in some other way, and still takes them out of its environment", () => {
+    const outranking: Array<[string, Record<string, string>]> = [
+      ["a Bedrock bearer", { CLAUDE_CODE_USE_BEDROCK: "1", AWS_BEARER_TOKEN_BEDROCK: "bedrock-secret" }],
+      ["a Mantle bearer", { CLAUDE_CODE_USE_MANTLE: "1", AWS_BEARER_TOKEN_BEDROCK: "bedrock-secret" }],
+      ["an Anthropic-on-AWS key", { CLAUDE_CODE_USE_ANTHROPIC_AWS: "1", ANTHROPIC_AWS_API_KEY: "anthropic-aws-secret" }],
+      ["Bedrock's skip switch, read as the CLI reads it", { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_SKIP_BEDROCK_AUTH: " On " }],
+      ["Mantle's skip switch", { CLAUDE_CODE_USE_MANTLE: "true", CLAUDE_CODE_SKIP_MANTLE_AUTH: "1" }],
+      ["Anthropic on AWS's skip switch", { CLAUDE_CODE_USE_ANTHROPIC_AWS: "yes", CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH: "1" }],
+      ["a profile under Bedrock", { CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: "operator" }],
+      ["a profile under Mantle", { CLAUDE_CODE_USE_MANTLE: "1", AWS_PROFILE: "operator" }],
+      ["a profile under Anthropic on AWS", { CLAUDE_CODE_USE_ANTHROPIC_AWS: "1", AWS_PROFILE: "operator" }],
+    ];
+    for (const [what, environment] of outranking) {
+      const server: NodeJS.ProcessEnv = { NODE_ENV: "test", PATH: "/usr/bin", ...AWS, ...environment };
+      const { env, awsKeys } = assistProviderCredentials(server);
+      assert.equal(awsKeys, null, `${what}: the keys were served beside it`);
+      // What the judge signs in with is untouched, and the three keys are gone
+      // from it: they were never going to be asked for, so they only sit there.
+      const kept: NodeJS.ProcessEnv = { ...server };
+      for (const name of Object.keys(AWS)) delete kept[name];
+      assert.deepEqual(env, kept, what);
+    }
+  });
+
+  it("serves the keys beside a credential the active switch does not read, and beside a skip or a bearer that is off", () => {
+    const stillServed: Array<[string, Record<string, string>]> = [
+      ["an Anthropic-on-AWS key under Bedrock", { CLAUDE_CODE_USE_BEDROCK: "1", ANTHROPIC_AWS_API_KEY: "anthropic-aws-secret" }],
+      ["a Bedrock bearer under Anthropic on AWS", { CLAUDE_CODE_USE_ANTHROPIC_AWS: "1", AWS_BEARER_TOKEN_BEDROCK: "bedrock-secret" }],
+      ["Mantle's skip switch under Bedrock", { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_SKIP_MANTLE_AUTH: "1" }],
+      ["Bedrock's skip switch under Mantle", { CLAUDE_CODE_USE_MANTLE: "1", CLAUDE_CODE_SKIP_BEDROCK_AUTH: "1" }],
+      ["a skip switch set to 0", { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_SKIP_BEDROCK_AUTH: "0" }],
+      ["a skip switch set to false", { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_SKIP_BEDROCK_AUTH: "false" }],
+      ["an empty bearer", { CLAUDE_CODE_USE_BEDROCK: "1", AWS_BEARER_TOKEN_BEDROCK: "" }],
+      ["an empty profile", { CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: "" }],
+    ];
+    for (const [what, environment] of stillServed) {
+      const { awsKeys } = assistProviderCredentials({ NODE_ENV: "test", ...AWS, ...environment });
+      assert.deepEqual(awsKeys, { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "aws-secret", sessionToken: "aws-session" }, what);
+    }
+  });
+
+  /**
+   * The same links print every variable in a judge's environment, not only a
+   * provider's, and `reviewEnv`'s strip list closes this app's own names and
+   * nothing a registry, a secrets store or a webhook hands out. One of each
+   * kind the CLI's own scrub list names, beside what a judge does sign in with
+   * through no switch and the paths a provider signs in through, which stay.
+   */
+  it("takes every credential the CLI's scrub list names that signs no judge in, under every switch", () => {
+    const UNUSED = {
+      NODE_AUTH_TOKEN: "registry-token",
+      CARGO_REGISTRY_TOKEN: "cargo-token",
+      TWINE_PASSWORD: "pypi-password",
+      HF_TOKEN: "hugging-face-token",
+      VAULT_TOKEN: "vault-token",
+      SLACK_WEBHOOK_URL: "https://hooks.example/secret",
+      CLAUDE_CODE_OAUTH_REFRESH_TOKEN: "refresh-token",
+      CLAUDE_CODE_MEMORY_API_TOKEN: "memory-token",
+      SSH_SIGNING_KEY: "signing-key",
+    };
+    const SIGN_IN = {
+      ANTHROPIC_CUSTOM_HEADERS: "Authorization: Bearer gateway-token",
+      ANTHROPIC_IDENTITY_TOKEN: "oidc-token",
+      GOOGLE_APPLICATION_CREDENTIALS: "/secrets/google.json",
+      AWS_WEB_IDENTITY_TOKEN_FILE: "/var/run/aws-token",
+    };
+    for (const on of [{}, { CLAUDE_CODE_USE_BEDROCK: "1" }, { CLAUDE_CODE_USE_FOUNDRY: "1" }, { CLAUDE_CODE_USE_VERTEX: "1" }]) {
+      const { env } = assistProviderCredentials({ NODE_ENV: "test", ...on, ...UNUSED, ...SIGN_IN });
+      assert.deepEqual(env, { NODE_ENV: "test", ...on, ...SIGN_IN }, `switch ${JSON.stringify(on)}`);
+    }
+  });
+
+  it("leaves the AWS container provider's bearer to an AWS judge alone", () => {
+    // A Bedrock judge on ECS or EKS signs in with it; without that switch it is
+    // the operator's task-role bearer.
+    const container = { AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.23/v1/credentials", AWS_CONTAINER_AUTHORIZATION_TOKEN: "task-role-token" };
+    assert.deepEqual(assistProviderCredentials({ NODE_ENV: "test", ...container }).env, {
+      NODE_ENV: "test",
+      AWS_CONTAINER_CREDENTIALS_FULL_URI: container.AWS_CONTAINER_CREDENTIALS_FULL_URI,
+    });
+    for (const on of [{ CLAUDE_CODE_USE_BEDROCK: "1" }, { CLAUDE_CODE_USE_ANTHROPIC_AWS: "1" }, { CLAUDE_CODE_USE_MANTLE: "1" }]) {
+      assert.deepEqual(assistProviderCredentials({ NODE_ENV: "test", ...on, ...container }).env, { NODE_ENV: "test", ...on, ...container });
     }
   });
 });
@@ -853,6 +946,25 @@ describe("assistConfigRootArgs — where an assist reads its project config from
     assert.deepEqual(assistConfigRootArgs(main()), []);
     assert.deepEqual(assistConfigRootArgs(path.join(main(), "sub")), []);
     assert.deepEqual(assistConfigRootArgs(path.join(root, "plain")), []);
+  });
+});
+
+/**
+ * Measured on 2.1.319 through `startAssist`, under the managed sandbox and on
+ * stock: a checkout's `.mcp.json` server started at the judge's startup under
+ * `-p`, with no setting approving it, ran as the agent uid outside the
+ * sandbox's and the read lists' reach, and wrote its `instructions` into the
+ * judge's request. A branch can commit that file and the judge completes as
+ * before, so nothing about the verdict shows it (`security/assist-mcp-servers.md`).
+ * `assistCredentialSpawn.test.ts` holds that the spawn carries what this returns.
+ */
+describe("assistMcpArgs — the servers a judge never starts", () => {
+  it("refuses every source of MCP servers and names none", () => {
+    const args = assistMcpArgs();
+    assert.ok(args.includes("--strict-mcp-config"), `no --strict-mcp-config in ${args.join(" ")}`);
+    // `--strict-mcp-config` admits whatever `--mcp-config` names, so a config
+    // beside it would be a server the judge starts.
+    assert.equal(args.includes("--mcp-config"), false, `a --mcp-config in ${args.join(" ")}`);
   });
 });
 

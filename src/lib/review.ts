@@ -1245,6 +1245,7 @@ async function spawnAssistWith(id: string, req: SpawnedAssist, env: NodeJS.Proce
       // the path that had none.
       args.push("--max-budget-usd", String(req.maxBudgetUSD));
     }
+    args.push(...assistMcpArgs());
     // One encoder for all four spawn sites — every way of getting this shape
     // wrong is silent, so there is one place that knows it.
     args.push(...agentsArgs(req.agents ?? []));
@@ -1453,6 +1454,39 @@ async function spawnAssistWith(id: string, req: SpawnedAssist, env: NodeJS.Proce
   });
 }
 
+/**
+ * What keeps a judge from starting any MCP server: `--strict-mcp-config` and no
+ * `--mcp-config`, so no source of servers is read and none is named.
+ *
+ * Because the CLI starts a checkout's `.mcp.json` servers at startup under
+ * `-p`, with no trust prompt and no approving setting: a bare `.mcp.json`, in
+ * the diff or not, was enough. Measured on 2.1.319 through `startAssist` under
+ * this container's managed sandbox and on stock, in a plain folder and in a
+ * linked worktree, the server ran as the agent uid in the checkout before the
+ * first request, outside the sandbox and the read lists: it read a file in
+ * another repository and one beside the mount, and wrote both beside and
+ * outside the checkout. Its `instructions` reached the judge's system prompt,
+ * so a branch could write its judge's brief, and a server in the user's
+ * `.claude.json`, at either scope, started the same way. Under an AWS switch
+ * its environment held the key endpoint's URL and token; the CLI had asked for
+ * the keys some 40 to 70 ms before the server started, in every run, so the one
+ * answer was spent. That ordering is the CLI's, and nothing here decides it. A
+ * resolver also ran the server's tool where the checkout's own
+ * `settings.local.json` allowed it.
+ *
+ * With the flag none started, in any of those places, the judge's request
+ * carried none of their text, and an assist that wants no MCP completed,
+ * signed with the served keys under Bedrock. No settings key was driven: the
+ * approving ones are not what starts a server, which started with none, and
+ * this flag is the chat's and the vault gate's (`chat.ts`, `vaultPointer.ts`).
+ * The operator's own user-scope and plugin servers stop joining a judge too,
+ * and no assist prompt names a tool of theirs.
+ * `docs/agent/security/assist-mcp-servers.md`.
+ */
+export function assistMcpArgs(): string[] {
+  return ["--strict-mcp-config"];
+}
+
 /** Where an assist runs, which is what its sandbox's read lists are cut from (`cycleReadBoundary`). */
 export interface AssistPlace {
   /** The checkout the child is spawned in. */
@@ -1521,7 +1555,7 @@ export interface AssistPlace {
  * `Bash` reads under the managed sandbox, whose auto-allow approved them first.
  * That auto-allow is now off for the resolver too (below), which closes the
  * plain reads without the setting's cost
- * (`docs/agent/security/assist-read-boundary.md`).
+ * (`docs/agent/security/assist-resolver-reach.md`).
  *
  * And, for the same two, no `Bash` command but what the CLI reads as read-only,
  * because `plan` refuses none. Measured on 2.1.319: under `plan` a write into
@@ -1782,6 +1816,9 @@ export function assistConfigRootArgs(cwd: string): string[] {
  * take the toolbox away from the reviewer and from nothing else, which no page
  * and no log in this app reports. The list moves by hand in six places
  * (`docs/agent/security.md`); the export is what stops it moving here unseen.
+ * What a judge must not carry beyond it is taken after it, by
+ * `assistProviderCredentials`, rather than added here: the six copies stay
+ * byte-identical, and a work cycle can need a registry token a judge never does.
  */
 export function reviewEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...agentEnvironment(), FORCE_COLOR: "0" };
@@ -1932,7 +1969,124 @@ const ENV_ONLY_PROVIDER_CREDENTIALS = [
   ["MSI_SECRET", ["CLAUDE_CODE_USE_FOUNDRY"]],
   ["CLOUDSDK_AUTH_ACCESS_TOKEN", []],
   ["GOOGLE_OAUTH_ACCESS_TOKEN", []],
+  // The AWS SDK's container provider sends it to the endpoint it names, and
+  // that is how a Bedrock judge on ECS or EKS signs in. Under no AWS switch it
+  // is the operator's task-role bearer and nothing else.
+  ["AWS_CONTAINER_AUTHORIZATION_TOKEN", AWS_KEY_SWITCHES],
 ] as const;
+
+/**
+ * Each credential the pinned CLI's own subprocess scrub list names that signs
+ * no judge in under any switch, so it is taken from every judge.
+ *
+ * Because the link in a checkout reads whatever a judge is spawned with, and
+ * the strip list `reviewEnv` shares with five other builders closes only this
+ * app's own names. Read out of 2.1.319's `ci` array, ninety-six names, less
+ * the thirty-one that are not this list's: the provider credentials, which
+ * `ASSIST_CREDENTIAL_PIPES` and the list above scope or which are left open
+ * (`docs/agent/security/assist-read-boundary.md`), `ANTHROPIC_CUSTOM_HEADERS`
+ * and `ANTHROPIC_IDENTITY_TOKEN` among the open ones because each signs a judge
+ * in under no switch; the AWS keys, served instead; and the names whose value is
+ * a path or an endpoint a provider signs in through, such as
+ * `GOOGLE_APPLICATION_CREDENTIALS` or `AWS_WEB_IDENTITY_TOKEN_FILE`, which
+ * print a path and not a secret. The four Claude feature tokens authorise a
+ * hosted session's sessions, artifacts, memory store and Slack tagging rather
+ * than a model request, and the refresh token is spent by the one login that
+ * reads it, so none of the five is a judge's sign-in (read, not driven).
+ *
+ * Here rather than on the shared strip list because a work cycle, the verify
+ * command in front of Land and this app's git can need a registry token, and
+ * a judge never does. What it costs is a resolver's granted command that
+ * wanted one, such as an `npm publish` or an install from a private registry
+ * (`docs/agent/security/assist-read-boundary.md`). A name the CLI does not
+ * list, such as `NPM_TOKEN`, still reaches a judge; a pin bump re-reads `ci`.
+ */
+const CREDENTIALS_NO_JUDGE_SIGNS_IN_WITH = [
+  "CLAUDE_CODE_SESSIONS_OAUTH_TOKEN",
+  "CLAUDE_CODE_ARTIFACTS_API_TOKEN",
+  "CLAUDE_CODE_MEMORY_API_TOKEN",
+  "CLAUDE_CODE_SLACK_TAG_TOKEN",
+  "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+  "HF_TOKEN",
+  "HUGGING_FACE_HUB_TOKEN",
+  "HUGGINGFACEHUB_API_TOKEN",
+  "NODE_AUTH_TOKEN",
+  "NUGET_AUTH_TOKEN",
+  "CARGO_REGISTRY_TOKEN",
+  "TWINE_PASSWORD",
+  "TWINE_USERNAME",
+  "PYPI_TOKEN",
+  "PYPI_API_TOKEN",
+  "UV_PUBLISH_TOKEN",
+  "UV_PUBLISH_PASSWORD",
+  "UV_PUBLISH_USERNAME",
+  "FLIT_PASSWORD",
+  "FLIT_USERNAME",
+  "HATCH_INDEX_AUTH",
+  "HATCH_INDEX_USER",
+  "GEM_HOST_API_KEY",
+  "MATURIN_PYPI_TOKEN",
+  "MATURIN_PASSWORD",
+  "MATURIN_USERNAME",
+  "CONAN_LOGIN_USERNAME",
+  "CONAN_PASSWORD",
+  "ANACONDA_API_TOKEN",
+  "BINSTAR_API_TOKEN",
+  "VAULT_TOKEN",
+  "VAULT_AUTH_TOKEN",
+  "VAULT_ROLE_ID",
+  "VAULT_SECRET_ID",
+  "CONSUL_HTTP_TOKEN",
+  "CONSUL_HTTP_AUTH",
+  "NOMAD_TOKEN",
+  "NOMAD_HTTP_AUTH",
+  "CI_REGISTRY_USER",
+  "CI_DEPLOY_USER",
+  "JF_USER",
+  "FASTLANE_SESSION",
+  "MATCH_GIT_BASIC_AUTHORIZATION",
+  "SONAR_TOKEN",
+  "SONARQUBE_SCANNER_PARAMS",
+  "SONAR_SCANNER_JSON_PARAMS",
+  "SLACK_WEBHOOK_URL",
+  "SLACK_WEBHOOK",
+  "DISCORD_WEBHOOK",
+  "DISCORD_WEBHOOK_URL",
+  "TEAMS_WEBHOOK_URL",
+  "MS_TEAMS_WEBHOOK_URI",
+  "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  "ACTIONS_ID_TOKEN_REQUEST_URL",
+  "ACTIONS_RUNTIME_TOKEN",
+  "ACTIONS_RUNTIME_URL",
+  "ALL_INPUTS",
+  "VSS_NUGET_EXTERNAL_FEED_ENDPOINTS",
+  "ARTIFACTS_CREDENTIALPROVIDER_EXTERNAL_FEED_ENDPOINTS",
+  "VSS_NUGET_ACCESSTOKEN",
+  "ARTIFACTS_CREDENTIALPROVIDER_ACCESSTOKEN",
+  "COMPOSER_AUTH",
+  "OVERRIDE_GITHUB_TOKEN",
+  "DEFAULT_WORKFLOW_TOKEN",
+  "SSH_SIGNING_KEY",
+] as const;
+
+/**
+ * What 2.1.319 signs a judge in with instead of the AWS SDK chain's environment
+ * keys, and the switches under which it does. Read out of the binary and
+ * driven on Bedrock only (`docs/verification/security-and-sandboxing-assist-aws-endpoint.md`):
+ * the bearer outranks the chain for Bedrock and Mantle, the Anthropic-on-AWS
+ * key for that provider, a skip switch takes the chain out of the request
+ * altogether, and a named profile makes the SDK skip its environment source.
+ * A switch is read as the CLI reads one (`providerSwitchOn`), everything else
+ * as set when it is not empty, as the CLI and the SDK read a variable.
+ */
+const AWS_SIGN_INS_OUTRANKING_KEYS: ReadonlyArray<{ name: string; isSwitch: boolean; underSwitches: readonly string[] }> = [
+  { name: "AWS_BEARER_TOKEN_BEDROCK", isSwitch: false, underSwitches: ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_MANTLE"] },
+  { name: "ANTHROPIC_AWS_API_KEY", isSwitch: false, underSwitches: ["CLAUDE_CODE_USE_ANTHROPIC_AWS"] },
+  { name: "CLAUDE_CODE_SKIP_BEDROCK_AUTH", isSwitch: true, underSwitches: ["CLAUDE_CODE_USE_BEDROCK"] },
+  { name: "CLAUDE_CODE_SKIP_MANTLE_AUTH", isSwitch: true, underSwitches: ["CLAUDE_CODE_USE_MANTLE"] },
+  { name: "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH", isSwitch: true, underSwitches: ["CLAUDE_CODE_USE_ANTHROPIC_AWS"] },
+  { name: "AWS_PROFILE", isSwitch: false, underSwitches: AWS_KEY_SWITCHES },
+];
 
 /**
  * What the AWS SDK's container provider would read ahead of the endpoint's
@@ -1951,6 +2105,14 @@ function providerSwitchOn(env: NodeJS.ProcessEnv, name: string): boolean {
   return ["1", "true", "yes", "on"].includes((env[name] ?? "").trim().toLowerCase());
 }
 
+/** Whether `env` already signs a judge in with something the served keys would not be asked for beside. */
+function awsSignInOutranksKeys(env: NodeJS.ProcessEnv): boolean {
+  return AWS_SIGN_INS_OUTRANKING_KEYS.some(
+    ({ name, isSwitch, underSwitches }) =>
+      underSwitches.some((switchName) => providerSwitchOn(env, switchName)) && (isSwitch ? providerSwitchOn(env, name) : Boolean(env[name])),
+  );
+}
+
 export interface AwsKeys {
   accessKeyId: string;
   secretAccessKey: string;
@@ -1959,7 +2121,7 @@ export interface AwsKeys {
 }
 
 export interface AssistProviderCredentials {
-  /** What the judge is spawned with: every provider credential it does not sign in with taken out, and its AWS keys too. */
+  /** What the judge is spawned with: every credential it does not sign in with taken out, and its AWS keys too. */
   env: NodeJS.ProcessEnv;
   /** The AWS keys it signs in with, for `serveAwsKeysOnce`, or null when it signs in with none. */
   awsKeys: AwsKeys | null;
@@ -1967,7 +2129,8 @@ export interface AssistProviderCredentials {
 
 /**
  * `env` with each provider credential a judge does not sign in with taken
- * out, and the AWS keys it does sign in with taken out to be served instead.
+ * out, every credential `CREDENTIALS_NO_JUDGE_SIGNS_IN_WITH` names taken out,
+ * and the AWS keys it does sign in with taken out to be served instead.
  *
  * Because a judge's `Bash` reads its own environment and its shell's, the
  * sandbox's `bwrap` and `socat` and, on a stock install, the CLI's, through a
@@ -1983,18 +2146,35 @@ export interface AssistProviderCredentials {
  * made with them and no environment held them (`serveAwsKeysOnce`). The
  * granted command a resolver runs loses them too; a judge's environment is
  * for its sign-in.
+ *
+ * Served to no judge whose environment already signs it in some other way
+ * under the active switch (`AWS_SIGN_INS_OUTRANKING_KEYS`): the CLI uses that
+ * and never asks the endpoint, so the keys would wait there for its `Bash`,
+ * which on a stock install reaches loopback. Measured on 2.1.319, on stock,
+ * with a bearer, a skip switch or `AWS_PROFILE` beside a credentials file in
+ * the server's own environment: the judge signed in with that and its `Bash`
+ * fetched the keys. Served nothing, the judge signs in as the server's own
+ * cycles do, and the keys sit in no environment either way. Why the keys
+ * are not served and the competitor kept, rather than the competitor taken
+ * out, is in `docs/agent/security/assist-aws-endpoint.md`.
  */
 export function assistProviderCredentials(env: NodeJS.ProcessEnv): AssistProviderCredentials {
   const scoped: NodeJS.ProcessEnv = { ...env };
   for (const [name, switches] of ENV_ONLY_PROVIDER_CREDENTIALS) {
     if (!switches.some((switchName) => providerSwitchOn(env, switchName))) delete scoped[name];
   }
+  for (const name of CREDENTIALS_NO_JUDGE_SIGNS_IN_WITH) delete scoped[name];
   for (const name of AWS_KEY_NAMES) delete scoped[name];
   const accessKeyId = env.AWS_ACCESS_KEY_ID;
   const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
   // Half a pair signs nothing in from the environment either: the chain's
   // environment source wants both, and moves on to the next without them.
-  if (!AWS_KEY_SWITCHES.some((switchName) => providerSwitchOn(env, switchName)) || !accessKeyId || !secretAccessKey) {
+  if (
+    !AWS_KEY_SWITCHES.some((switchName) => providerSwitchOn(env, switchName)) ||
+    !accessKeyId ||
+    !secretAccessKey ||
+    awsSignInOutranksKeys(env)
+  ) {
     return { env: scoped, awsKeys: null };
   }
   for (const name of OUTRANKING_CONTAINER_VARIABLES) delete scoped[name];
@@ -2037,7 +2217,9 @@ export interface AwsKeyEndpoint {
  * nothing on the host's. What once leaves open is a judge whose CLI never
  * asks, so the keys wait for whoever does. Each way a checkout or a stock
  * cycle was measured to sign the judge in otherwise is pinned off in its
- * `--settings` (`awsEndpointPins`); what a pin cannot hold is in
+ * `--settings` (`awsEndpointPins`), and a way the server's own environment
+ * does is not pinned, because a pin copies that environment's value, so
+ * `assistProviderCredentials` serves no keys then; what a pin cannot hold is in
  * `docs/agent/security/assist-aws-endpoint.md`.
  */
 export async function serveAwsKeysOnce(keys: AwsKeys): Promise<AwsKeyEndpoint> {
