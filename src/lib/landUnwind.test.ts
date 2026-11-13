@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { type ChildProcess, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -59,6 +59,34 @@ const movesAfter = (stays: number) => {
   return () => ++asked > stays;
 };
 
+const childProcess = require("node:child_process") as Record<string, unknown>;
+const realSpawn = childProcess.spawn as (...args: unknown[]) => ChildProcess;
+let exitingMovesFolder: { matches: (args: string[]) => boolean; moved: boolean } | null = null;
+childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
+  const child = realSpawn(command, ...rest);
+  const watching = exitingMovesFolder;
+  if (watching && !watching.moved && watching.matches((rest[0] ?? []) as string[])) {
+    // Registered before `git()` attaches its own, so the folder has moved by
+    // the time the call this child belongs to returns.
+    child.once("exit", () => {
+      watching.moved = true;
+    });
+  }
+  return child;
+};
+
+/**
+ * A folder that moves once a git child `matches` has exited, as a link planted
+ * by another process does. `unwind` asks before every child it spawns, the
+ * probe's included, so which write is refused depends on which child came
+ * before it, and no count of asks says that.
+ */
+function movesAfterChild(matches: (args: string[]) => boolean): () => boolean {
+  const watching = { matches, moved: false };
+  exitingMovesFolder = watching;
+  return () => watching.moved;
+}
+
 const read = (repo: string, file: string) => fs.readFileSync(path.join(repo, file), "utf8");
 const write = (repo: string, file: string, text: string) =>
   fs.writeFileSync(path.join(repo, file), text);
@@ -68,6 +96,7 @@ before(() => {
 });
 
 after(() => {
+  childProcess.spawn = realSpawn;
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -257,7 +286,9 @@ describe("unwind through a folder that moved", () => {
     const release = setTimeout(() => fs.rmSync(lock), 300);
 
     try {
-      assert.equal(await unwind(repo, "merge", true, movesAfter(1)), "moved");
+      // Moved once the first abort has exited having met the lock.
+      const moved = movesAfterChild((args) => args.includes("--abort"));
+      assert.equal(await unwind(repo, "merge", true, moved), "moved");
     } finally {
       clearTimeout(release);
     }
@@ -273,7 +304,8 @@ describe("unwind through a folder that moved", () => {
     assert.notEqual(written, "", "the fast-forward wrote nothing");
 
     // In place for the abort, which finds no merge, and moved by the undo.
-    assert.equal(await unwind(repo, "merge", false, movesAfter(1)), "moved");
+    const moved = movesAfterChild((args) => args.includes("--abort"));
+    assert.equal(await unwind(repo, "merge", false, moved), "moved");
 
     assert.equal(git(repo, "status", "--porcelain"), written, "the fast-forward was taken back out");
   });
