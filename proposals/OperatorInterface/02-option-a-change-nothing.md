@@ -74,7 +74,7 @@ from an omission and ages differently.
 
 **Two of the app's own rules are being broken and nobody noticed.** Finding 6:
 one `title` tooltip at `src/app/branches/page.tsx:335-340` carrying the
-definition of a dollar figure, after `docs/agent/ui-density-audit.md:2687-2694`
+definition of a dollar figure, after `docs/agent/ui-density-audit/completion-pass.md` §9.3 item 6 (`ui-density-audit.md:2687-2694` at `06e3ada7`, before the 2026-11-13 split)
 deleted six others on the grounds that a tooltip has no touch equivalent; and one
 `onClick` on a `<div>` at `src/app/knowledge/page.tsx:390`. Option A keeps both.
 Neither is important. Both are five lines. An option that cannot pick up two

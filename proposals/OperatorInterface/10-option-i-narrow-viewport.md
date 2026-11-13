@@ -30,7 +30,7 @@ second copy of a live document.
 
 And `C6` is why it is still open: the one browser ever driven at this app
 "refused to resize below the host window and reported `innerWidth: 2560` at a
-1519px window" (`docs/agent/ui-density-audit.md:2624-2628`). The `md` breakpoint
+1519px window" (`docs/agent/ui-density-audit/completion-pass.md` §9.1's *Still not verified* paragraph, `ui-density-audit.md:2624-2628` at `06e3ada7`, before the 2026-11-13 split). The `md` breakpoint
 has never been crossed by anyone.
 
 ## What this survey adds to it

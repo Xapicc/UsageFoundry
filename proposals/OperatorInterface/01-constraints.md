@@ -107,7 +107,7 @@ rather than one.
 
 ## C6. There is no browser here, and the one that ran could not narrow
 
-`docs/agent/ui-density-audit.md:2624-2628` and `docs/verification.md:1139-1146`:
+`docs/agent/ui-density-audit/completion-pass.md` §9.1's *Still not verified* paragraph (`ui-density-audit.md:2624-2628` at `06e3ada7`, before the 2026-11-13 split) and `docs/verification.md:1139-1146`:
 the browser driven at this app "refused to resize below the host window and
 reported `innerWidth: 2560` at a 1519px window". So the `md` breakpoint was
 never crossed and no reading at 390px exists.

@@ -39,7 +39,7 @@ for the negative criteria (5 means "contradicts nothing", 5 means "no dependency
 **The top and the bottom.** B closes four measured failures inside the one
 property `C1` leaves open, for the price of six hex values and a dozen class
 strings, with no dependency and every edit reversible in one line. H contradicts
-two named prohibitions in `docs/agent/ui-density-audit.md:1.2`, restructures the
+two named prohibitions in `docs/agent/ui-density-audit/vocabulary.md` §1.2 (written `ui-density-audit.md:1.2` there, before the 2026-11-13 split), restructures the
 longest file in `src/app`, and moves in the direction the only two controlled
 tests point away from. Those are 72 points apart and the gap is not an artefact.
 

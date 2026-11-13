@@ -56,13 +56,13 @@ is either arithmetic on a declared value or a count from source, and no claim
 here is about how anything looks.
 
 **A browser has been driven at this app, once, and by somebody else.**
-`docs/agent/ui-density-audit.md:2599-2628` records a dev server on a host with a
-seeded database, and `:2750-2753` lists eleven surfaces opened. That pass found
+`docs/agent/ui-density-audit/completion-pass.md` §9.1 (`ui-density-audit.md:2599-2628` at `06e3ada7`, before the 2026-11-13 split) records a dev server on a host with a
+seeded database, and §9.6's last bullet (`:2750-2753` at that pin) lists eleven surfaces opened. That pass found
 six things reading could not, including every table in the app drawing its fixed
-columns at roughly a third of their declared width (`:2650-2659`). It also
+columns at roughly a third of their declared width (§9.3 item 1, `:2650-2659` at that pin). It also
 records what it could not do: the browser refused to resize below the host
 window and reported `innerWidth: 2560` at a 1519px window, so **no reading at
-390px has ever been taken** (`:2624-2628`, and `docs/verification.md:1139-1146`
+390px has ever been taken** (§9.1's *Still not verified* paragraph, `:2624-2628` at that pin, and `docs/verification.md:1139-1146`
 keeps the entry).
 
 ---
@@ -109,7 +109,7 @@ into the token:
 | `src/components/ui/Card.tsx:117` | `py-5 text-center text-sm text-ink-faint` | the body of every `Empty` state | **44** `<Empty>` |
 
 That is 192 rendered strings before counting the 60 direct uses, and the three
-of them are exactly where `docs/agent/ui-density-audit.md:184-187` sends facts a
+of them are exactly where `docs/agent/ui-density-audit/vocabulary.md` §1.2 item 6 (`ui-density-audit.md:184-187` at `06e3ada7`, before the 2026-11-13 split) sends facts a
 reader needs:
 
 > **A tooltip carrying anything the reader needs.** No touch equivalent, and
@@ -325,7 +325,7 @@ neither a landmark nor a distinct heading level, and
 
 That rule has a good reason behind it (`globals.css`'s legacy
 `section + section { margin-top: 24px }`, which
-`docs/agent/ui-density-audit.md:2675-2679` records firing between every pair of
+`docs/agent/ui-density-audit/completion-pass.md` §9.3 item 4 (`ui-density-audit.md:2675-2679` at `06e3ada7`, before the 2026-11-13 split) records firing between every pair of
 merge-queue batches and costing 24px nobody wrote). The rule is about spacing
 and the cost is in the outline, and nobody has connected the two.
 
@@ -347,8 +347,8 @@ invariant is not what stands in the way.
 does not require heading nesting; `G141` is a *sufficient technique*, and 2.4.10
 Section Headings is AAA. Saying otherwise would be exactly what
 `3 Resources/Web Design/Misapplied Laws in Interface Design.md` warns against.
-It goes to a person alongside `docs/agent/ui-density-audit.md:2191-2262`'s
-fifteen other questions, not into a repair.
+It goes to a person alongside the fifteen other questions of
+`docs/agent/ui-density-audit/recommendations-and-conventions-additions.md` §6 (`ui-density-audit.md:2191-2262` at `06e3ada7`, before the 2026-11-13 split), not into a repair.
 
 ---
 
@@ -364,7 +364,7 @@ lowercase JSX tag across every non-test `.tsx` in `src/` returns exactly one
 hit: `src/app/branches/page.tsx:335-340`, a `<span>` at
 `tabular-nums text-xs text-ink-muted` carrying
 `title="What resolving this branch's conflict cost"`. Six others were deleted by
-`docs/agent/ui-density-audit.md:2687-2694`, on the grounds that a tooltip has no
+`docs/agent/ui-density-audit/completion-pass.md` §9.3 item 6 (`ui-density-audit.md:2687-2694` at `06e3ada7`, before the 2026-11-13 split), on the grounds that a tooltip has no
 touch equivalent and that two of them were the only place a fact existed. This
 one carries the definition of a dollar figure on a page whose primary job is
 spending money to resolve conflicts, and it is the seventh.
@@ -459,7 +459,7 @@ short, specific punch list on a well-built interface, not a rescue.
 - **No real data.** `DATA_DIR` is unreadable from a work cycle, so no page was
   seen holding a hundred runs, a long log or a large diff. Every density claim
   here is a count of components in source, which is the same limit
-  `docs/agent/ui-density-audit.md:43-64` states for itself.
+  `docs/agent/ui-density-audit/how-this-was-produced.md` §0.1 (`ui-density-audit.md:43-64` at `06e3ada7`, before the 2026-11-13 split) states for itself.
 - **The `@supports` accent swap.** `globals.css` substitutes the operator's own
   system accent where the browser exposes `AccentColor`/`AccentColorText`, and
   `--accent-source` feeds `--ring` and `--selection`. Every ring number above is
