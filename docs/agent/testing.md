@@ -26,7 +26,7 @@ Nineteen are renderings rather than functions — every `*.test.tsx` in the tree
 | `budget.test.ts` | [harnesses] |
 | `diff.test.ts` |  |
 | `land.test.ts` | [landing], [merge-queue], [harnesses], [contention] |
-| `orchestrator.test.ts` | [cycle], [edges], [argv], [functions], [samples], [parsers], [codex-cycle], [budgets], [pricing], [merge-queue], [sandbox], [harnesses], [token-economizer], [slots] |
+| `orchestrator.test.ts` | [cycle], [edges], [argv], [grants], [functions], [samples], [parsers], [codex-cycle], [budgets], [pricing], [merge-queue], [sandbox], [harnesses], [token-economizer], [slots] |
 | `patch.test.ts` |  |
 | `planUsage.test.ts` |  |
 | `queueOrder.test.ts` |  |
@@ -325,17 +325,17 @@ The git this app runs and the filter probe in front of it, landing, delivery and
 
 | Test file | Also in |
 |---|---|
-| `assistCredentialSpawn.test.ts` |  |
 | `fileCostNotice.test.ts` |  |
 | `plugins.test.ts` |  |
 | `promptArgv.test.ts` |  |
 | `tmpdirNotice.test.ts` |  |
 
-## [What keeps a judge asking its AWS key endpoint](testing/assist-aws-endpoint-pins.md)
+## [What a cycle or an assist is handed: settings pins, search grants and credentials](testing/settings-grants-and-credentials.md)
 
 | Test file | Also in |
 |---|---|
-| `review.test.ts` | [argv] |
+| `assistCredentialSpawn.test.ts` |  |
+| `review.test.ts` | [parsers], [pricing], [sandbox] |
 
 ## [Names a dropped child runs, and what the chat child loads](testing/chat-child-lookups-and-config.md)
 
@@ -416,6 +416,7 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [resolution]: testing/conflict-resolution.md
 [run-page]: testing/run-page-panels-and-file-maps.md
 [argv]: testing/spawn-argv-and-child-env.md
+[grants]: testing/settings-grants-and-credentials.md
 [functions]: testing/function-list-queue-to-proposals.md
 [chat-child]: testing/chat-child-lookups-and-config.md
 [sandbox]: testing/sandbox-and-read-guard.md

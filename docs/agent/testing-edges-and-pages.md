@@ -11,7 +11,7 @@ This page is the last part of the index at [testing.md](testing.md), which holds
 | `codexRollout.test.ts` |  |
 | `mcpStatus.test.ts` |  |
 | `notify.test.ts` |  |
-| `review.test.ts` | [pricing], [argv], [sandbox] |
+| `review.test.ts` | [pricing], [grants], [sandbox] |
 | `toolComposition.test.ts` |  |
 
 Units that are about no test file in the tree:
@@ -201,6 +201,7 @@ Units that are about no test file in the tree:
 [samples]: testing/context-samples.md
 [run-page]: testing/run-page-panels-and-file-maps.md
 [argv]: testing/spawn-argv-and-child-env.md
+[grants]: testing/settings-grants-and-credentials.md
 [sign-in]: testing/sign-in-limits.md
 [ui-kit]: testing/components-meter-markdown-and-kit.md
 [cards]: testing/components-usage-and-run-cards.md
