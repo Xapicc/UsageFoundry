@@ -10,6 +10,7 @@ import {
   assistAllowedTools,
   assistConfigRootArgs,
   assistCredentialPipes,
+  assistMcpArgs,
   assistModel,
   assistProviderCredentials,
   assistSettingsArgs,
@@ -853,6 +854,25 @@ describe("assistConfigRootArgs — where an assist reads its project config from
     assert.deepEqual(assistConfigRootArgs(main()), []);
     assert.deepEqual(assistConfigRootArgs(path.join(main(), "sub")), []);
     assert.deepEqual(assistConfigRootArgs(path.join(root, "plain")), []);
+  });
+});
+
+/**
+ * Measured on 2.1.319 through `startAssist`, under the managed sandbox and on
+ * stock: a checkout's `.mcp.json` server started at the judge's startup under
+ * `-p`, with no setting approving it, ran as the agent uid outside the
+ * sandbox's and the read lists' reach, and wrote its `instructions` into the
+ * judge's request. A branch can commit that file and the judge completes as
+ * before, so nothing about the verdict shows it (`security/assist-mcp-servers.md`).
+ * `assistCredentialSpawn.test.ts` holds that the spawn carries what this returns.
+ */
+describe("assistMcpArgs — the servers a judge never starts", () => {
+  it("refuses every source of MCP servers and names none", () => {
+    const args = assistMcpArgs();
+    assert.ok(args.includes("--strict-mcp-config"), `no --strict-mcp-config in ${args.join(" ")}`);
+    // `--strict-mcp-config` admits whatever `--mcp-config` names, so a config
+    // beside it would be a server the judge starts.
+    assert.equal(args.includes("--mcp-config"), false, `a --mcp-config in ${args.join(" ")}`);
   });
 });
 

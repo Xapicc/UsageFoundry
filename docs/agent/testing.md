@@ -337,6 +337,13 @@ The git this app runs and the filter probe in front of it, landing, delivery and
 |---|---|
 | `review.test.ts` | [argv] |
 
+## [The MCP servers a judge never starts](testing/assist-mcp-args.md)
+
+| Test file | Also in |
+|---|---|
+| `assistCredentialSpawn.test.ts` | [argv] |
+| `review.test.ts` | [argv] |
+
 ## [Names a dropped child runs, and what the chat child loads](testing/chat-child-lookups-and-config.md)
 
 | Test file | Also in |

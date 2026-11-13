@@ -1245,6 +1245,7 @@ async function spawnAssistWith(id: string, req: SpawnedAssist, env: NodeJS.Proce
       // the path that had none.
       args.push("--max-budget-usd", String(req.maxBudgetUSD));
     }
+    args.push(...assistMcpArgs());
     // One encoder for all four spawn sites — every way of getting this shape
     // wrong is silent, so there is one place that knows it.
     args.push(...agentsArgs(req.agents ?? []));
@@ -1451,6 +1452,39 @@ async function spawnAssistWith(id: string, req: SpawnedAssist, env: NodeJS.Proce
       void land(parseReviewOutput(stdout, stderr, code));
     });
   });
+}
+
+/**
+ * What keeps a judge from starting any MCP server: `--strict-mcp-config` and no
+ * `--mcp-config`, so no source of servers is read and none is named.
+ *
+ * Because the CLI starts a checkout's `.mcp.json` servers at startup under
+ * `-p`, with no trust prompt and no approving setting: a bare `.mcp.json`, in
+ * the diff or not, was enough. Measured on 2.1.319 through `startAssist` under
+ * this container's managed sandbox and on stock, in a plain folder and in a
+ * linked worktree, the server ran as the agent uid in the checkout before the
+ * first request, outside the sandbox and the read lists: it read a file in
+ * another repository and one beside the mount, and wrote both beside and
+ * outside the checkout. Its `instructions` reached the judge's system prompt,
+ * so a branch could write its judge's brief, and a server in the user's
+ * `.claude.json`, at either scope, started the same way. Under an AWS switch
+ * its environment held the key endpoint's URL and token; the CLI had asked for
+ * the keys some 40 to 70 ms before the server started, in every run, so the one
+ * answer was spent. That ordering is the CLI's, and nothing here decides it. A
+ * resolver also ran the server's tool where the checkout's own
+ * `settings.local.json` allowed it.
+ *
+ * With the flag none started, in any of those places, the judge's request
+ * carried none of their text, and an assist that wants no MCP completed,
+ * signed with the served keys under Bedrock. No settings key was driven: the
+ * approving ones are not what starts a server, which started with none, and
+ * this flag is the chat's and the vault gate's (`chat.ts`, `vaultPointer.ts`).
+ * The operator's own user-scope and plugin servers stop joining a judge too,
+ * and no assist prompt names a tool of theirs.
+ * `docs/agent/security/assist-mcp-servers.md`.
+ */
+export function assistMcpArgs(): string[] {
+  return ["--strict-mcp-config"];
 }
 
 /** Where an assist runs, which is what its sandbox's read lists are cut from (`cycleReadBoundary`). */

@@ -99,6 +99,14 @@ This page is the second part of the index at [security.md](security.md), which s
 - What it leaves.
 - What it does not cover.
 
+## [What keeps a judge from starting a checkout's MCP servers](security/assist-mcp-servers.md)
+
+- A reviewer, validator or resolver starts no MCP server, through `--strict-mcp-config` and no `--mcp-config` on its argv, because the CLI starts a checkout's `.mcp.json` servers under `-p` with nothing approving them.
+- The AWS keys were not what this closed, and they were not taken in any run.
+- A settings key was not the candidate.
+- What it costs is the operator's own MCP servers in a judge, and none was relied on.
+- What it does not cover.
+
 ## [Middleware, login and sessions](security/middleware-login-and-sessions.md)
 
 - A monitor must not be handed the credential that starts agents. (was line 27)

@@ -22,6 +22,11 @@ import type { ReviewRow } from "./review";
  * descriptor yields. Reading it from the child is the only way to see what the
  * spawn actually did: the argv and the row are the same either way.
  *
+ * The last case reads the argv from the same side, for the same reason:
+ * `assistMcpArgs` is pure and `review.test.ts` pins it, and the flag only keeps
+ * a checkout's `.mcp.json` server from starting if the spawn puts it before
+ * the `--` that ends the options (`docs/agent/security/assist-mcp-servers.md`).
+ *
  * The second case is the line beside the write: a child that exits without
  * reading makes the parent's write fail with EPIPE, and an unhandled stream
  * error takes the server down. The value has to be larger than the socket
@@ -52,6 +57,7 @@ interface Observed {
   descriptors: Record<string, string>;
   /** What each descriptor yielded, keyed by the variable that named it. */
   read: Record<string, string>;
+  argv: string[];
   timedOut?: boolean;
 }
 
@@ -81,7 +87,7 @@ if (mode === "ignore") {
     if (name.endsWith("_FILE_DESCRIPTOR")) descriptors[name] = value;
   }
   const record = (read, timedOut) =>
-    fs.writeFileSync(${JSON.stringify(observedFile())}, JSON.stringify({ env: process.env, descriptors, read, timedOut }));
+    fs.writeFileSync(${JSON.stringify(observedFile())}, JSON.stringify({ env: process.env, descriptors, read, timedOut, argv: process.argv.slice(2) }));
 
   const drain = (fd) =>
     new Promise((resolve) => {
@@ -245,5 +251,23 @@ describe("the credentials spawnAssist hands its child", () => {
     } finally {
       process.off("uncaughtException", record);
     }
+  });
+});
+
+describe("the argv spawnAssist hands its child", () => {
+  it("refuses every MCP server, with the flag among the options and no config beside it", async () => {
+    fs.writeFileSync(modeFile(), "read");
+    fs.rmSync(observedFile(), { force: true });
+    const row = await settled(startWithCredentials({ apiKey: API_KEY, oauthToken: OAUTH_TOKEN }));
+
+    assert.equal(row.status, "completed", row.error ?? "the assist did not complete");
+    const { argv } = JSON.parse(fs.readFileSync(observedFile(), "utf8")) as Observed;
+    const flag = argv.indexOf("--strict-mcp-config");
+    // Not the whole argv in the message: its `--settings` carries the spawn environment's pins.
+    assert.notEqual(flag, -1, "the argv has no --strict-mcp-config");
+    // After the separator it would be the prompt's own text, and a checkout's
+    // server would start.
+    assert.ok(flag < argv.indexOf("--"), "--strict-mcp-config is after the -- that ends the options");
+    assert.equal(argv.includes("--mcp-config"), false, "a --mcp-config names a server the judge would start");
   });
 });
