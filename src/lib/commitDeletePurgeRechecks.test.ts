@@ -246,6 +246,58 @@ describe("Commit re-proves the run's slot before staging and before committing",
   });
 });
 
+describe("Commit asks before every child git spawns for a write, its probe steps included", () => {
+  it("stages nothing through a link planted as add -A's first probe step exits", async () => {
+    const s = scene("commit-add-probe");
+    fs.writeFileSync(path.join(s.slot, "pending.txt"), "the run's uncommitted work\n");
+    const other = otherCheckout(s);
+    const runTip = tipOf(s.repo, s.branch);
+    const otherTip = tipOf(s.repo, other.branch);
+    const p = atSlotTo(s, other.dir);
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.slot, slotStateReadsIn(s.slot)) };
+
+    const outcome = await land.commitPending(s.runId);
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.reason, /no longer a directory in the checkout store/);
+    assert.match(outcome.ok ? "" : outcome.reason, /nothing was staged or committed/);
+    assert.deepEqual(through, []);
+    assert.equal(tipOf(s.repo, other.branch), otherTip, "the far checkout's branch did not move");
+    assert.equal(tipOf(s.repo, s.branch), runTip, "the run's branch did not move");
+    assert.equal(git(other.dir, "diff", "--cached", "--name-only"), "theirs.txt");
+    assert.equal(git(p.aside, "diff", "--cached", "--name-only"), "", "add -A ran in the slot moved aside");
+  });
+
+  it("commits nothing through a link planted as the commit's first probe step exits, and says what is left staged", async () => {
+    const s = scene("commit-commit-probe");
+    fs.writeFileSync(path.join(s.slot, "pending.txt"), "the run's uncommitted work\n");
+    const other = otherCheckout(s);
+    const runTip = tipOf(s.repo, s.branch);
+    const otherTip = tipOf(s.repo, other.branch);
+    const p = atSlotTo(s, other.dir);
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(
+        s.slot,
+        (args, cwd) => cwd === s.slot && args.includes("add") && args.includes("-A"),
+      ),
+    };
+
+    const outcome = await land.commitPending(s.runId);
+
+    assert.ok(isPlanted(p), "the link was planted");
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.reason, /stopped being a directory in the checkout store/);
+    assert.match(outcome.ok ? "" : outcome.reason, /nothing was committed/);
+    assert.match(outcome.ok ? "" : outcome.reason, /left staged/);
+    assert.deepEqual(through, []);
+    assert.equal(tipOf(s.repo, other.branch), otherTip, "the far checkout's branch did not move");
+    assert.equal(tipOf(s.repo, s.branch), runTip, "the run's branch did not move");
+    assert.equal(git(p.aside, "diff", "--cached", "--name-only"), "pending.txt");
+  });
+});
+
 /** A link at the repository root, which is the operator's checkout here, to a copy of it. */
 const atRepo = (s: Scene): Plant => ({
   link: s.repo,

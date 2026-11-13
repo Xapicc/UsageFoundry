@@ -11,10 +11,12 @@ import {
   assistConfigRootArgs,
   assistCredentialPipes,
   assistModel,
+  assistProviderCredentials,
   assistSettingsArgs,
   assistToolUses,
   parseReviewOutput,
   reviewEnv,
+  serveAwsKeysOnce,
   settleOnExit,
   type AssistPlace,
 } from "./review";
@@ -272,9 +274,11 @@ describe("settleOnExit", () => {
  * agents' `PATH` arrives, in the position it was put at.
  *
  * `reviewEnv()` is the whole of what the spawn site passes — the one `env` it
- * builds, with nothing merged over it but the credentials
- * `assistCredentialPipes` moves onto pipes, whose case below pins that it
- * touches no other variable — so unlike the chat's and the run loop's there is
+ * builds, with nothing taken from it but the provider credentials
+ * `assistProviderCredentials` scopes, and nothing merged over it but an AWS
+ * key endpoint's address and the credentials `assistCredentialPipes` moves
+ * onto pipes, whose cases below pin that they touch no other variable — so
+ * unlike the chat's and the run loop's there is
  * no composition here to pin separately. That is the property being relied on,
  * so it is asserted rather than left implied.
  */
@@ -345,6 +349,100 @@ describe("assistCredentialPipes — the credential an assist's Bash cannot read 
     const { env, values } = assistCredentialPipes(before);
     assert.deepEqual(env, before);
     assert.deepEqual(values, []);
+  });
+});
+
+/**
+ * The same link reads Bedrock's and Foundry's credentials: measured on 2.1.319
+ * against a loopback Bedrock stub, one `grep` over `/proc/[0-9]*\/environ`
+ * found `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`
+ * and `ANTHROPIC_FOUNDRY_API_KEY` in the judge's shells, `bwrap` and `socat`.
+ * Each wrong answer here is silent the other way too: a credential taken from a
+ * judge that signs in with it leaves a Bedrock- or Foundry-billed install's
+ * every review failing "Could not load credentials".
+ */
+describe("assistProviderCredentials — the provider credentials a judge is spawned with", () => {
+  const AWS = {
+    AWS_ACCESS_KEY_ID: "AKIAEXAMPLE",
+    AWS_SECRET_ACCESS_KEY: "aws-secret",
+    AWS_SESSION_TOKEN: "aws-session",
+  };
+  const OTHERS = { AWS_BEARER_TOKEN_BEDROCK: "bedrock-secret", ANTHROPIC_FOUNDRY_API_KEY: "foundry-secret" };
+
+  it("takes a Bedrock judge's keys out of its environment to be served, with what would outrank the endpoint", () => {
+    const { env, awsKeys } = assistProviderCredentials({
+      NODE_ENV: "test",
+      PATH: "/usr/bin",
+      CLAUDE_CODE_USE_BEDROCK: "1",
+      AWS_REGION: "us-east-1",
+      AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/task",
+      AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE: "/var/run/token",
+      ...AWS,
+    });
+    assert.deepEqual(awsKeys, { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "aws-secret", sessionToken: "aws-session" });
+    assert.deepEqual(env, { NODE_ENV: "test", PATH: "/usr/bin", CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "us-east-1" });
+    // An IAM user's long-term keys carry no session token, and are served all the same.
+    const longTerm = assistProviderCredentials({
+      NODE_ENV: "test",
+      CLAUDE_CODE_USE_MANTLE: "true",
+      AWS_ACCESS_KEY_ID: "AKIAEXAMPLE",
+      AWS_SECRET_ACCESS_KEY: "aws-secret",
+    });
+    assert.deepEqual(longTerm.awsKeys, { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "aws-secret", sessionToken: "" });
+  });
+
+  it("takes every provider credential from a judge no switch signs in with, reading a switch as the CLI does", () => {
+    for (const off of [{}, { CLAUDE_CODE_USE_BEDROCK: "0" }, { CLAUDE_CODE_USE_FOUNDRY: "false", CLAUDE_CODE_USE_MANTLE: "" }]) {
+      const { env, awsKeys } = assistProviderCredentials({ NODE_ENV: "test", PATH: "/usr/bin", ...off, ...AWS, ...OTHERS });
+      assert.equal(awsKeys, null);
+      assert.deepEqual(env, { NODE_ENV: "test", PATH: "/usr/bin", ...off }, `switches ${JSON.stringify(off)}`);
+    }
+  });
+
+  it("leaves each credential with no other delivery to the judge that signs in with it, and nothing else", () => {
+    const bedrock = assistProviderCredentials({ NODE_ENV: "test", CLAUDE_CODE_USE_BEDROCK: " ON ", ...OTHERS });
+    assert.deepEqual(bedrock.env, { NODE_ENV: "test", CLAUDE_CODE_USE_BEDROCK: " ON ", AWS_BEARER_TOKEN_BEDROCK: "bedrock-secret" });
+    assert.equal(bedrock.awsKeys, null);
+    const foundry = assistProviderCredentials({ NODE_ENV: "test", CLAUDE_CODE_USE_FOUNDRY: "yes", ...AWS, ...OTHERS });
+    assert.deepEqual(foundry.env, { NODE_ENV: "test", CLAUDE_CODE_USE_FOUNDRY: "yes", ANTHROPIC_FOUNDRY_API_KEY: "foundry-secret" });
+    assert.equal(foundry.awsKeys, null);
+  });
+});
+
+/**
+ * Where a Bedrock judge's keys come from instead. The endpoint answers once
+ * because on a stock install the judge's `Bash` reaches loopback: measured on
+ * 2.1.319, the CLI asked once, before its first request, and a second ask with
+ * the URL and token from the judge's own environment then got nothing. One that
+ * answered again, or answered without the token, would hand the keys to that
+ * `Bash` as surely as the environment did, with every review still passing.
+ */
+describe("serveAwsKeysOnce — the one answer a Bedrock judge's keys get", () => {
+  async function statusOf(url: string, authorization: string): Promise<number | "refused"> {
+    try {
+      return (await fetch(url, { headers: { authorization } })).status;
+    } catch {
+      return "refused";
+    }
+  }
+
+  it("answers the holder of its token once, in the container provider's shape, and nobody else", async () => {
+    const endpoint = await serveAwsKeysOnce({ accessKeyId: "AKIAEXAMPLE", secretAccessKey: "aws-secret", sessionToken: "" });
+    try {
+      const url = endpoint.env.AWS_CONTAINER_CREDENTIALS_FULL_URI;
+      const token = endpoint.env.AWS_CONTAINER_AUTHORIZATION_TOKEN;
+      assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+      assert.equal(await statusOf(url, `${token}0`), 404, "a wrong token was answered");
+      const first = await fetch(url, { headers: { authorization: token } });
+      assert.equal(first.status, 200, "a wrong token spent the one answer");
+      const keys: unknown = await first.json();
+      assert.ok(keys && typeof keys === "object" && "Expiration" in keys && typeof keys.Expiration === "string");
+      assert.deepEqual(keys, { AccessKeyId: "AKIAEXAMPLE", SecretAccessKey: "aws-secret", Token: "", Expiration: keys.Expiration });
+      assert.ok(Date.parse(keys.Expiration) > Date.now() + 24 * 60 * 60_000, "the keys say they expire within a day");
+      assert.notEqual(await statusOf(url, token), 200, "the keys were answered twice");
+    } finally {
+      endpoint.close();
+    }
   });
 });
 

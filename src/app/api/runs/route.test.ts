@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { runLoopsEnded } from "../../../lib/runLoopsEnded";
 
 /**
  * A mistyped limit on `POST /api/runs` is refused, and "off" stays off.
@@ -72,9 +73,9 @@ before(async () => {
 
 after(async () => {
   // The admitted run is promoted in the background and falls over on its own
-  // `claude`; given a tick to, and the database handle left open, so that is
-  // not an unhandled rejection about a closed one.
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // `claude`; waited out rather than given a tick, and the database handle left
+  // open, so that is not an unhandled rejection about a closed one.
+  await runLoopsEnded();
   delete process.env.WORKSPACE_ROOTS;
   fs.rmSync(root, { recursive: true, force: true });
 });

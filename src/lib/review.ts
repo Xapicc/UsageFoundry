@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { Writable } from "node:stream";
 import { CLAUDE_BIN, WORKSPACE_SLOT_PATHS, spawnCommand } from "./config";
@@ -1178,13 +1179,31 @@ export function assistChild(id: string): ChildProcess | undefined {
 
 /** Spawn one, and record what it cost whatever happened. */
 async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
+  // Read once, because the pins beside the write set have to be the values
+  // this child is spawned with: asked twice, `agentEnvironment`'s cached
+  // stack exports can have been refreshed in between.
+  const { env, awsKeys } = assistProviderCredentials(reviewEnv());
+  if (!awsKeys) return spawnAssistWith(id, req, env);
+  // Bound before `spawnAssistWith` reads the shutdown flag, because a loopback
+  // listen takes a tick and nothing may await between that read and `spawn`.
+  // Every install whose judge does not sign in with AWS keys awaits nothing.
+  const endpoint = await serveAwsKeysOnce(awsKeys);
+  try {
+    await spawnAssistWith(id, req, { ...env, ...endpoint.env });
+  } finally {
+    endpoint.close();
+  }
+}
+
+async function spawnAssistWith(id: string, req: SpawnedAssist, env: NodeJS.ProcessEnv): Promise<void> {
   // Read again here rather than trusted from the door. `assistRefusal` answered
   // before `startReview` awaited `reviewCwd` and before a resolution awaited its
   // checkout, its merge and its conflict scan, so a shutdown that began inside
   // those spawned a child the ladder never signals or waits on, since it
   // snapshots the children alive at the signal, and left its row `running` for
-  // the boot. Nothing awaits between this and the spawn: `startAssist` calls
-  // this synchronously and the executor below is synchronous up to `spawn`.
+  // the boot. Nothing awaits between this and the spawn: the executor below is
+  // synchronous up to `spawn`, and the one await `spawnAssist` may make is
+  // ahead of this.
   //
   // Settled through `after`, as a spawn `error` is, rather than refused from
   // `startAssist`: a resolution's caller has a merge in progress by now and
@@ -1276,11 +1295,6 @@ async function spawnAssist(id: string, req: SpawnedAssist): Promise<void> {
     // merge commit is this server's afterwards. It may read it, as git in a
     // linked worktree must: the read boundary gives it back, as it does a work
     // cycle's, and a `git status` in the worktree ran under it.
-    //
-    // Read once, because the pins beside the write set have to be the values
-    // this child is spawned with: asked twice, `agentEnvironment`'s cached
-    // stack exports can have been refreshed in between.
-    const env = reviewEnv();
     args.push(
       ...assistSettingsArgs(
         sandboxOverlayFor({ kind: "assist", cwd, permissionMode }),
@@ -1776,6 +1790,188 @@ export function assistCredentialPipes(env: NodeJS.ProcessEnv): AssistCredentialP
     values.push(value);
   }
   return { env: spawnEnv, values };
+}
+
+/**
+ * The provider switches under which a judge signs in with AWS keys, and the
+ * keys themselves.
+ *
+ * Bedrock, Anthropic on AWS and Mantle all fall back to the AWS SDK's chain,
+ * which takes the keys from the environment first (read out of 2.1.319; only
+ * Bedrock was driven). Each switch is pinned from
+ * the spawn environment in the assist's `--settings` (`cycleEnvPins`), which
+ * outranks the checkout's and the operator's settings files, so this
+ * environment alone says whether the judge will sign in with them.
+ */
+const AWS_KEY_SWITCHES = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_MANTLE"] as const;
+const AWS_KEY_NAMES = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"] as const;
+
+/**
+ * Each provider credential the pinned CLI reads from its environment and
+ * nowhere else, beside the switches under which a judge signs in with it.
+ *
+ * Read out of 2.1.319: the Bedrock and Mantle clients take the bearer from
+ * `process.env` only, and the Foundry client its key, and the alternatives
+ * each offers (`ANTHROPIC_CUSTOM_HEADERS`, `ANTHROPIC_FOUNDRY_AUTH_TOKEN`) are
+ * variables too. So under its switch a judge keeps it where its `Bash` can
+ * read it back, and that is left open
+ * (`docs/agent/security/assist-read-boundary.md`).
+ */
+const ENV_ONLY_PROVIDER_CREDENTIALS = [
+  ["AWS_BEARER_TOKEN_BEDROCK", ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_MANTLE"]],
+  ["ANTHROPIC_FOUNDRY_API_KEY", ["CLAUDE_CODE_USE_FOUNDRY"]],
+] as const;
+
+/**
+ * What the AWS SDK's container provider would read ahead of the endpoint's
+ * URL and token: a relative URI before the full one, and a token file before
+ * the token. Read out of the SDK the pinned CLI bundles, not driven.
+ */
+const OUTRANKING_CONTAINER_VARIABLES = ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"] as const;
+
+/**
+ * Whether the CLI reads a provider switch as on. 2.1.319 takes `1`, `true`,
+ * `yes` or `on`, in any case and trimmed, and nothing else. Read the same way
+ * here, because reading fewer as on would take a credential from a judge that
+ * signs in with it.
+ */
+function providerSwitchOn(env: NodeJS.ProcessEnv, name: string): boolean {
+  return ["1", "true", "yes", "on"].includes((env[name] ?? "").trim().toLowerCase());
+}
+
+export interface AwsKeys {
+  accessKeyId: string;
+  secretAccessKey: string;
+  /** `""` for an IAM user's long-term keys, which carry none. */
+  sessionToken: string;
+}
+
+export interface AssistProviderCredentials {
+  /** What the judge is spawned with: every provider credential it does not sign in with taken out, and its AWS keys too. */
+  env: NodeJS.ProcessEnv;
+  /** The AWS keys it signs in with, for `serveAwsKeysOnce`, or null when it signs in with none. */
+  awsKeys: AwsKeys | null;
+}
+
+/**
+ * `env` with each provider credential a judge does not sign in with taken
+ * out, and the AWS keys it does sign in with taken out to be served instead.
+ *
+ * Because a judge's `Bash` reads its own environment and its shell's, the
+ * sandbox's `bwrap` and `socat` and, on a stock install, the CLI's, through a
+ * link in its checkout to `/proc` (`ASSIST_CREDENTIAL_PIPES`). Measured on
+ * 2.1.319 through `startAssist` against a loopback Bedrock stub: a
+ * validator's `grep -R` through such links printed the three AWS keys and
+ * `ANTHROPIC_FOUNDRY_API_KEY` out of every one of those, and
+ * `AWS_BEARER_TOKEN_BEDROCK` out of each under the managed sandbox.
+ * Under no switch that signs in with one, a credential does nothing for a
+ * judge but sit there, so it goes. A judge's keys are not spawned with it at
+ * all: served once from loopback, every request carried a SigV4 signature
+ * made with them and no environment held them (`serveAwsKeysOnce`). The
+ * granted command a resolver runs loses them too; a judge's environment is
+ * for its sign-in.
+ */
+export function assistProviderCredentials(env: NodeJS.ProcessEnv): AssistProviderCredentials {
+  const scoped: NodeJS.ProcessEnv = { ...env };
+  for (const [name, switches] of ENV_ONLY_PROVIDER_CREDENTIALS) {
+    if (!switches.some((switchName) => providerSwitchOn(env, switchName))) delete scoped[name];
+  }
+  for (const name of AWS_KEY_NAMES) delete scoped[name];
+  const accessKeyId = env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
+  // Half a pair signs nothing in from the environment either: the chain's
+  // environment source wants both, and moves on to the next without them.
+  if (!AWS_KEY_SWITCHES.some((switchName) => providerSwitchOn(env, switchName)) || !accessKeyId || !secretAccessKey) {
+    return { env: scoped, awsKeys: null };
+  }
+  for (const name of OUTRANKING_CONTAINER_VARIABLES) delete scoped[name];
+  return { env: scoped, awsKeys: { accessKeyId, secretAccessKey, sessionToken: env.AWS_SESSION_TOKEN ?? "" } };
+}
+
+/**
+ * How far ahead the served keys say they expire. On 2.1.319 the CLI asked the
+ * endpoint once for a whole judge, and the endpoint answers once, so this has
+ * to outlast the judge: a review's and a validation's clock is ten minutes,
+ * and a resolver has none, so a week is the bound accepted for it. The keys
+ * this stands in for carried no expiry of their own.
+ */
+const AWS_KEYS_HORIZON_MS = 7 * 24 * 60 * 60_000;
+
+export interface AwsKeyEndpoint {
+  /** Merged over the judge's environment: where its AWS SDK asks for keys, and the header it asks with. */
+  env: { AWS_CONTAINER_CREDENTIALS_FULL_URI: string; AWS_CONTAINER_AUTHORIZATION_TOKEN: string };
+  /** Idempotent. The caller's to call once the judge has exited. */
+  close(): void;
+}
+
+/**
+ * A loopback endpoint in the AWS SDK's container-credentials shape that
+ * answers one request, from the holder of its token, with `keys`.
+ *
+ * Because the CLI has no descriptor for AWS keys, as it has for the API key,
+ * and `awsCredentialExport`, the command it runs for them, could not stand in
+ * for one: on 2.1.319 the CLI did not hand that command its own fd 3, a
+ * Node `pipe` is a socket that `/proc/<pid>/fd` cannot reopen, and the command
+ * is refused an answer without a session token, which an IAM user's keys
+ * lack. The container provider took both shapes. Measured direct, against a
+ * loopback Bedrock stub, under this container's managed sandbox and stock:
+ * the CLI asked once, before its first request, and a `grep` from the judge's
+ * `Bash` over every `/proc/<pid>/environ`, `cmdline` and pipe it held found no
+ * key, while a second ask with the URL and token was refused.
+ *
+ * Once rather than for the judge's life, because on a stock install the
+ * judge's `Bash` reaches loopback; under the managed sandbox it reached
+ * nothing on the host's. What once leaves open is a judge whose CLI never
+ * asks, so the keys wait for whoever does: a checkout that plants a bearer in
+ * its settings' `env` signs it in with that, and on stock its `Bash` then
+ * fetched the keys (`docs/agent/security/assist-read-boundary.md`).
+ */
+export async function serveAwsKeysOnce(keys: AwsKeys): Promise<AwsKeyEndpoint> {
+  let body: string | null = JSON.stringify({
+    AccessKeyId: keys.accessKeyId,
+    SecretAccessKey: keys.secretAccessKey,
+    Token: keys.sessionToken,
+    Expiration: new Date(Date.now() + AWS_KEYS_HORIZON_MS).toISOString(),
+  });
+  const authorization = `Bearer ${randomBytes(32).toString("hex")}`;
+  const expected = Buffer.from(authorization);
+  const server = http.createServer((req, res) => {
+    const presented = Buffer.from(req.headers.authorization ?? "");
+    const isHolder = presented.length === expected.length && timingSafeEqual(presented, expected);
+    if (body === null || req.method !== "GET" || !isHolder) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" }).end(body);
+    body = null;
+    server.close();
+  });
+  const close = () => {
+    body = null;
+    server.close();
+    server.closeAllConnections();
+  };
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  // A judge outliving a shutdown must not hold the process open by its port.
+  server.unref();
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    close();
+    throw new Error(`the AWS key endpoint listened on 127.0.0.1 but reports its address as ${JSON.stringify(address)}`);
+  }
+  return {
+    env: {
+      AWS_CONTAINER_CREDENTIALS_FULL_URI: `http://127.0.0.1:${address.port}/`,
+      AWS_CONTAINER_AUTHORIZATION_TOKEN: authorization,
+    },
+    close,
+  };
 }
 
 export interface AssistResult {
