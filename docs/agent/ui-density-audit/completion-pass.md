@@ -165,7 +165,7 @@ now, and the suite is **1335 tests, 210 suites, 0 failures** on this host.
   stylesheet the running page loads**, from the page itself, rather than in a
   built file: every `min-w-[…]` and the moved `w-[34ch]` are present and
   matched.
-- Nine surfaces were opened and read: `/`, `/runs`, `/runs/new`, two run detail
+- Eleven surfaces were opened and read: `/`, `/runs`, `/runs/new`, two run detail
   pages, `/branches`, `/chat`, `/agents`, `/settings`, `/workflows`,
   `/workflows/[id]` and the canvas editor with all four block kinds selected in
   turn.
