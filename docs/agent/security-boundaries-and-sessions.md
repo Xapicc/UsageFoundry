@@ -78,6 +78,7 @@ This page is the second part of the index at [security.md](security.md), which s
 - What a granted command can still read is accepted: the paths outside the slots, and on a stock install whatever its processes open.
 - A judge's own key reaches its child on a pipe and never in its environment, because a link in its checkout reads `/proc`.
 - A judge is spawned with no provider credential its switch does not sign it in with, and with no AWS keys at all, because the same link reads them.
+- A judge is spawned with none of the credentials the CLI's own scrub list names that sign no judge in, because the same link reads every variable it carries.
 - What a judge can still read of a credential is left open, and on a stock install that includes the login this install bills against.
 - What it does not cover.
 
