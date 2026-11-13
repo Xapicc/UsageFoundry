@@ -59,7 +59,8 @@ in the repository root.
 without being listed in it, which read as an operator page nobody had indexed:
 
 - The **UI density audit** is a brief written for build runs, all five of which
-  have landed. It is `docs/agent/ui-density-audit.md`, beside the invariant it
+  have landed. It is `docs/agent/ui-density-audit.md`, an index over
+  `docs/agent/ui-density-audit/`, beside the invariant it
   settles — `docs/agent/conventions.md` cites it as the reasoning behind the
   closed grouping vocabulary.
 - The **external validator** pitch and the baseline measurement it rests on are

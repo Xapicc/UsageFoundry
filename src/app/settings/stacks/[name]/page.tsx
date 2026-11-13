@@ -13,13 +13,13 @@ import { Notice } from "@/components/ui/Notice";
  * One stack's receipt, in full.
  *
  * A sub-route under Settings rather than an expander in the Tools section, and
- * rather than a tenth pane. `docs/agent/ui-density-audit.md:159-162` bans the
- * pane and names the replacement in the same sentence — *"New destinations are
- * sub-routes under an existing pane"* — and `01e-` §2.1 is what rules out the
- * expander: a receipt carries the last 4 KB of a failing step's stderr, and a
- * row that can hold 4 KB has stopped being a row. `activePane` matches on a
- * path segment, so this keeps Settings lit in the sidebar without any reader of
- * `panes.ts` learning the route exists.
+ * rather than a tenth pane. `docs/agent/ui-density-audit/vocabulary.md` §1.2
+ * bans the pane and names the replacement in the same sentence — *"New
+ * destinations are sub-routes under an existing pane"* — and `01e-` §2.1 is
+ * what rules out the expander: a receipt carries the last 4 KB of a failing
+ * step's stderr, and a row that can hold 4 KB has stopped being a row.
+ * `activePane` matches on a path segment, so this keeps Settings lit in the
+ * sidebar without any reader of `panes.ts` learning the route exists.
  *
  * **Never filled from the list row.** The Tools section links here and passes
  * nothing; this fetches the receipt itself. That is load-bearing rather than
