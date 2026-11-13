@@ -139,6 +139,28 @@ stub.
   `bash`. `reviewEnv` strips none. Caveat: `/proc` read directly, not through
   a link, and in neither provider's mode. Board task `01f14922`.
 
+- **`spawnAssist`'s hand-over of the pipes is held by a test, and undoing
+  `env: credentials.env` fails it, 2026-11-13.** Board task `af42219f`. Before
+  it, only the pure `assistCredentialPipes` was tested, and a spawn passing the
+  child `env` left that suite green. `assistCredentialSpawn.test.ts` starts a
+  review through `startAssist` with `CLAUDE_BIN` a Node 22.23.4 script and fake
+  `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` in the server's environment.
+  The child wrote down what it saw: neither name, and neither value in any
+  variable; `CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR=3` and
+  `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=4`; and each descriptor read to end
+  of file yielding its value. A second case gives the key 1 MiB (`wmem_default`
+  here is 224 KiB) and a child that exits without reading: it settled
+  `completed` with no uncaught exception. Changed in `src/lib/review.ts` to
+  `env,` and recompiled, both cases failed, the first on "`ANTHROPIC_API_KEY` is
+  in the child's environment" and the second on `spawn E2BIG`, the 1 MiB value
+  then being in the environment. With `pipe.on("error", () => {})` removed from
+  the compiled copy, the first passed and the second failed with `read
+  ECONNRESET` as an uncaught exception, so the handler absorbs a reset on this
+  socket pair as well as an EPIPE. Both edits reverted. Caveat: a stub, so it
+  shows what `spawnAssist` hands over and not that the CLI reads fds 3 and 4
+  (the entries above did, on 2.1.319); uid 1000, so the uid drop of
+  `childCredentials()` was not in play; Linux only.
+
 ## Not yet verified by hand
 
 - **The server as root, dropping the child, hands the pipe over.** Every case

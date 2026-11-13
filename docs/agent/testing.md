@@ -325,6 +325,7 @@ The git this app runs and the filter probe in front of it, landing, delivery and
 
 | Test file | Also in |
 |---|---|
+| `assistCredentialSpawn.test.ts` |  |
 | `fileCostNotice.test.ts` |  |
 | `plugins.test.ts` |  |
 | `promptArgv.test.ts` |  |
