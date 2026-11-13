@@ -35,8 +35,8 @@ and H. File G and the type-scale question for a person. Hand I back to
 a parse failure is loud.
 
 **3. One five-line deletion.** `src/app/branches/page.tsx:335-340`'s `title`
-attribute, the seventh tooltip after `docs/agent/ui-density-audit.md:2687-2694`
-deleted six, carrying the definition of a dollar figure. `docs/agent/ui-density-audit.md:1.2`
+attribute, the seventh tooltip after `docs/agent/ui-density-audit/completion-pass.md` §9.3 item 6 (`ui-density-audit.md:2687-2694` at `06e3ada7`, before the 2026-11-13 split)
+deleted six, carrying the definition of a dollar figure. `docs/agent/ui-density-audit/vocabulary.md` §1.2 (written `ui-density-audit.md:1.2` there, before the 2026-11-13 split)
 says where that text goes: a `ListRow` description or a `Field` hint, both of
 which Option B is making legible anyway.
 
@@ -80,7 +80,7 @@ part of the option:
 
 - **`docs/agent/testing.md`** is where a new test records the grounds it earned.
   D's grounds are in `05-option-d` and should move there when it lands.
-- **`docs/agent/ui-density-audit.md:2191-2262`** leaves fifteen questions open for
+- **`docs/agent/ui-density-audit/recommendations-and-conventions-additions.md` §6 (`ui-density-audit.md:2191-2262` at `06e3ada7`, before the 2026-11-13 split)** leaves fifteen questions open for
   a person. `08-option-g`'s outline question is a sixteenth, and
   `07-option-f`'s angular-size reading is a seventeenth. Neither is a code
   change and both need an instrument this container does not have.

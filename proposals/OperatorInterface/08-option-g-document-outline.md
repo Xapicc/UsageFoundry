@@ -82,7 +82,7 @@ harness, alongside E, and both of those are behind
 ## What this option is, then
 
 **A sixteenth question, filed next to the fifteen that
-`docs/agent/ui-density-audit.md:2191-2262` already leaves open for a person.**
+`docs/agent/ui-density-audit/recommendations-and-conventions-additions.md` §6 (`ui-density-audit.md:2191-2262` at `06e3ada7`, before the 2026-11-13 split) already leaves open for a person.**
 Those fifteen are all questions the audit could not settle from source, and this
 is the same kind: it needs somebody with a screen reader and ten minutes on `/`
 and `/runs/[id]`, and it needs them before, not after, any markup moves.

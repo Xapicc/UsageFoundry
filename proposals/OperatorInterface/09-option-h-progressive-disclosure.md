@@ -19,7 +19,7 @@ enforcement mode, the model, the plugin set. Wrong reading there costs money.
 
 ## Ground 1: the app's own rules forbid it, by name
 
-`docs/agent/ui-density-audit.md:1.2` lists ten things that may not be used, and
+`docs/agent/ui-density-audit/vocabulary.md` §1.2 (written `ui-density-audit.md:1.2` there, a section number and not a line, before the 2026-11-13 split) lists ten things that may not be used, and
 two of them are this option's mechanisms: **an accordion**, and **nested
 disclosure**. `docs/agent/conventions.md` cites that document as the reasoning
 behind the seven-affordance vocabulary and its caps, so this is a live invariant
@@ -33,8 +33,8 @@ on a page where the first three have already been made.
 ## Ground 2: the repository has already done this pass, with a browser
 
 `docs/agent/ui-density-audit.md` is 2,774 lines over every page in the app,
-`:2599-2628` records that it eventually drove a real browser on a host dev server
-with a seeded database, and `:2750-2753` lists eleven surfaces opened. It found
+`docs/agent/ui-density-audit/completion-pass.md` §9.1 (`:2599-2628` at `06e3ada7`, before the 2026-11-13 split) records that it eventually drove a real browser on a host dev server
+with a seeded database, and §9.6's last bullet (`:2750-2753` at that pin) lists eleven surfaces opened. It found
 six things reading could not, and its recommendations were implemented: the
 `docs/agent/conventions.md` invariants about the seven affordances, the caps
 (seven peer cards, nine controls per card, one `primary`, three to nine rows per
