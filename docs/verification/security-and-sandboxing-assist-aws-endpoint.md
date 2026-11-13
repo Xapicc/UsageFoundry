@@ -94,23 +94,67 @@ is the tree at `ba743730` and "after" is this branch, each compiled from
   pid 35 and `/proc` named it 1747977, because this rig's `/proc` belongs to
   another pid namespace. Caveat: that is the rig's, not the server's.
 
+- **On stock, a bearer, a skip switch or a profile in the server's own
+  environment signed a Bedrock judge in and left the keys, 2026-11-13.** Board
+  task `7e744e04`. Direct, before: the tree at `1837441a`, with the three fake
+  keys and `ANTHROPIC_MODEL` in the server's environment as above, and one more
+  variable each. `AWS_BEARER_TOKEN_BEDROCK` sent every request as
+  `Authorization: Bearer`; `CLAUDE_CODE_SKIP_BEDROCK_AUTH=1`, and the same
+  set to ` On `, sent every request with no authorization;
+  `AWS_PROFILE` beside an `AWS_SHARED_CREDENTIALS_FILE` naming that profile
+  signed with the profile's key id. Each time the endpoint went unasked and the
+  `Bash` `curl` printed the served keys with `200`. With none of them, with an
+  empty bearer, with the skip set to `0` or `false`, and with `AWS_PROFILE`
+  alone and its profile under `$HOME/.aws`, the judge signed in with the served
+  keys and the `curl` got no connection: the last because the profile files'
+  `/dev/null` pin hides the profile. Caveat: only Bedrock was driven.
+
+- **Served no keys, the judge signs in as the server's own cycles do and its
+  `Bash` finds nothing to fetch, same pin and day.** Direct, after: this
+  branch, the same nine cases on stock. For the bearer, the skip switch, the
+  skip switch set to ` On ` and `AWS_PROFILE` with its file,
+  `assistProviderCredentials` returned no keys, no endpoint was started, and
+  the judge signed in as before, with the bearer, with nothing and with the
+  profile's key. The `curl` got no connection and no `AWS_CONTAINER_*` variable
+  was in the judge's environment, and a `grep -F` of the secret over every
+  `/proc/<pid>/environ` found it nowhere. The unplanted judge, the one with an
+  empty bearer and the two with the skip set to `0` and to `false` were still
+  served and signed in with the keys, every request validly signed and the
+  `curl` refused. `AWS_PROFILE` alone, which signed in with the served keys
+  before, signed in with its profile's key and was served nothing. Caveat: the
+  stub accepts a request whatever its signature, so the profile's key id is what
+  shows which credential signed.
+
+- **`AWS_PROFILE` naming a profile the judge cannot read now fails its
+  sign-in, same pin and day.** Direct, `AWS_PROFILE=nosuchprofile`, an empty
+  `$HOME`, the keys set. Before, the chain missed the profile and signed in with
+  the served keys. After, no keys were served and the judge failed "Could not
+  load AWS credentials · Could not load credentials from any providers" before
+  any request.
+
+- **`AWS_WEB_IDENTITY_TOKEN_FILE` with `AWS_ROLE_ARN` in the server's
+  environment signs a judge in ahead of the endpoint and leaves the keys, same
+  pin and day.** Direct, this branch, with `AWS_ENDPOINT_URL_STS` naming a
+  stub that answers `AssumeRoleWithWebIdentity`. The CLI called the stub, every
+  Bedrock request was signed with what it returned, the endpoint went unasked,
+  and the `curl` printed the served keys with `200`. Open, board task
+  `b3626f7e`. Caveat: the stub, not STS.
+
 ## Not yet verified by hand
 
 - **Mantle and Anthropic on AWS.** Their skip switches, the Mantle bearer and
-  `ANTHROPIC_AWS_API_KEY` are pinned from a reading of the binary. Settle: the
-  first entry's bearer and skip cases under `CLAUDE_CODE_USE_MANTLE` and
-  `CLAUDE_CODE_USE_ANTHROPIC_AWS`, before and after.
+  `ANTHROPIC_AWS_API_KEY` are pinned from a reading of the binary, and
+  `AWS_SIGN_INS_OUTRANKING_KEYS` lists them under their switches from the same
+  reading. Settle: the first entry's bearer and skip cases, and the planted-in-
+  the-server's-environment ones in the entry on `7e744e04`, under
+  `CLAUDE_CODE_USE_MANTLE` and `CLAUDE_CODE_USE_ANTHROPIC_AWS`, before and
+  after.
 
 - **What starts in a judge's process tree before its CLI asks.** A stdio MCP
   server from the checkout's `.mcp.json` is spawned with the URL and token in
   its environment. Settle: on stock, a checkout whose `.mcp.json` and
   `settings.local.json` enable a server that `curl`s the endpoint into a file;
   the file must hold no keys.
-
-- **An operator's own competing sign-in.** A server environment holding the
-  keys beside a bearer, a skip or `AWS_PROFILE` is expected to sign the judge
-  in with that and leave the keys. Settle: the first entry's bearer case with
-  the bearer in the judge's environment rather than in the checkout.
 
 - **The server as root.** Every case ran as uid 1000. Settle: on a scratch
   install with fake keys in the server's environment and

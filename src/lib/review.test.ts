@@ -434,6 +434,54 @@ describe("assistProviderCredentials — the provider credentials a judge is spaw
       assert.deepEqual(env, { NODE_ENV: "test", ...google }, `switch ${JSON.stringify(google)}`);
     }
   });
+
+  // Each of these made a Bedrock judge sign in with something other than the
+  // keys it was served, so it never asked the endpoint, and its `Bash` fetched
+  // them there with the URL and token in its own environment (measured on
+  // 2.1.319 against a loopback Bedrock stub, on stock; the entry is in
+  // `docs/verification/security-and-sandboxing-assist-aws-endpoint.md`). Served
+  // nothing, there is nothing to fetch, and the judge signs in as the server's
+  // own cycles do.
+  it("serves no keys to a judge the server's own environment signs in some other way, and still takes them out of its environment", () => {
+    const outranking: Array<[string, Record<string, string>]> = [
+      ["a Bedrock bearer", { CLAUDE_CODE_USE_BEDROCK: "1", AWS_BEARER_TOKEN_BEDROCK: "bedrock-secret" }],
+      ["a Mantle bearer", { CLAUDE_CODE_USE_MANTLE: "1", AWS_BEARER_TOKEN_BEDROCK: "bedrock-secret" }],
+      ["an Anthropic-on-AWS key", { CLAUDE_CODE_USE_ANTHROPIC_AWS: "1", ANTHROPIC_AWS_API_KEY: "anthropic-aws-secret" }],
+      ["Bedrock's skip switch, read as the CLI reads it", { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_SKIP_BEDROCK_AUTH: " On " }],
+      ["Mantle's skip switch", { CLAUDE_CODE_USE_MANTLE: "true", CLAUDE_CODE_SKIP_MANTLE_AUTH: "1" }],
+      ["Anthropic on AWS's skip switch", { CLAUDE_CODE_USE_ANTHROPIC_AWS: "yes", CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH: "1" }],
+      ["a profile under Bedrock", { CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: "operator" }],
+      ["a profile under Mantle", { CLAUDE_CODE_USE_MANTLE: "1", AWS_PROFILE: "operator" }],
+      ["a profile under Anthropic on AWS", { CLAUDE_CODE_USE_ANTHROPIC_AWS: "1", AWS_PROFILE: "operator" }],
+    ];
+    for (const [what, environment] of outranking) {
+      const server: NodeJS.ProcessEnv = { NODE_ENV: "test", PATH: "/usr/bin", ...AWS, ...environment };
+      const { env, awsKeys } = assistProviderCredentials(server);
+      assert.equal(awsKeys, null, `${what}: the keys were served beside it`);
+      // What the judge signs in with is untouched, and the three keys are gone
+      // from it: they were never going to be asked for, so they only sit there.
+      const kept: NodeJS.ProcessEnv = { ...server };
+      for (const name of Object.keys(AWS)) delete kept[name];
+      assert.deepEqual(env, kept, what);
+    }
+  });
+
+  it("serves the keys beside a credential the active switch does not read, and beside a skip or a bearer that is off", () => {
+    const stillServed: Array<[string, Record<string, string>]> = [
+      ["an Anthropic-on-AWS key under Bedrock", { CLAUDE_CODE_USE_BEDROCK: "1", ANTHROPIC_AWS_API_KEY: "anthropic-aws-secret" }],
+      ["a Bedrock bearer under Anthropic on AWS", { CLAUDE_CODE_USE_ANTHROPIC_AWS: "1", AWS_BEARER_TOKEN_BEDROCK: "bedrock-secret" }],
+      ["Mantle's skip switch under Bedrock", { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_SKIP_MANTLE_AUTH: "1" }],
+      ["Bedrock's skip switch under Mantle", { CLAUDE_CODE_USE_MANTLE: "1", CLAUDE_CODE_SKIP_BEDROCK_AUTH: "1" }],
+      ["a skip switch set to 0", { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_SKIP_BEDROCK_AUTH: "0" }],
+      ["a skip switch set to false", { CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_SKIP_BEDROCK_AUTH: "false" }],
+      ["an empty bearer", { CLAUDE_CODE_USE_BEDROCK: "1", AWS_BEARER_TOKEN_BEDROCK: "" }],
+      ["an empty profile", { CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: "" }],
+    ];
+    for (const [what, environment] of stillServed) {
+      const { awsKeys } = assistProviderCredentials({ NODE_ENV: "test", ...AWS, ...environment });
+      assert.deepEqual(awsKeys, { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "aws-secret", sessionToken: "aws-session" }, what);
+    }
+  });
 });
 
 /**

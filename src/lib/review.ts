@@ -1935,6 +1935,25 @@ const ENV_ONLY_PROVIDER_CREDENTIALS = [
 ] as const;
 
 /**
+ * What 2.1.319 signs a judge in with instead of the AWS SDK chain's environment
+ * keys, and the switches under which it does. Read out of the binary and
+ * driven on Bedrock only (`docs/verification/security-and-sandboxing-assist-aws-endpoint.md`):
+ * the bearer outranks the chain for Bedrock and Mantle, the Anthropic-on-AWS
+ * key for that provider, a skip switch takes the chain out of the request
+ * altogether, and a named profile makes the SDK skip its environment source.
+ * A switch is read as the CLI reads one (`providerSwitchOn`), everything else
+ * as set when it is not empty, as the CLI and the SDK read a variable.
+ */
+const AWS_SIGN_INS_OUTRANKING_KEYS: ReadonlyArray<{ name: string; isSwitch: boolean; underSwitches: readonly string[] }> = [
+  { name: "AWS_BEARER_TOKEN_BEDROCK", isSwitch: false, underSwitches: ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_MANTLE"] },
+  { name: "ANTHROPIC_AWS_API_KEY", isSwitch: false, underSwitches: ["CLAUDE_CODE_USE_ANTHROPIC_AWS"] },
+  { name: "CLAUDE_CODE_SKIP_BEDROCK_AUTH", isSwitch: true, underSwitches: ["CLAUDE_CODE_USE_BEDROCK"] },
+  { name: "CLAUDE_CODE_SKIP_MANTLE_AUTH", isSwitch: true, underSwitches: ["CLAUDE_CODE_USE_MANTLE"] },
+  { name: "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH", isSwitch: true, underSwitches: ["CLAUDE_CODE_USE_ANTHROPIC_AWS"] },
+  { name: "AWS_PROFILE", isSwitch: false, underSwitches: AWS_KEY_SWITCHES },
+];
+
+/**
  * What the AWS SDK's container provider would read ahead of the endpoint's
  * URL and token: a relative URI before the full one, and a token file before
  * the token. Read out of the SDK the pinned CLI bundles, not driven.
@@ -1949,6 +1968,14 @@ const OUTRANKING_CONTAINER_VARIABLES = ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"
  */
 function providerSwitchOn(env: NodeJS.ProcessEnv, name: string): boolean {
   return ["1", "true", "yes", "on"].includes((env[name] ?? "").trim().toLowerCase());
+}
+
+/** Whether `env` already signs a judge in with something the served keys would not be asked for beside. */
+function awsSignInOutranksKeys(env: NodeJS.ProcessEnv): boolean {
+  return AWS_SIGN_INS_OUTRANKING_KEYS.some(
+    ({ name, isSwitch, underSwitches }) =>
+      underSwitches.some((switchName) => providerSwitchOn(env, switchName)) && (isSwitch ? providerSwitchOn(env, name) : Boolean(env[name])),
+  );
 }
 
 export interface AwsKeys {
@@ -1983,6 +2010,17 @@ export interface AssistProviderCredentials {
  * made with them and no environment held them (`serveAwsKeysOnce`). The
  * granted command a resolver runs loses them too; a judge's environment is
  * for its sign-in.
+ *
+ * Served to no judge whose environment already signs it in some other way
+ * under the active switch (`AWS_SIGN_INS_OUTRANKING_KEYS`): the CLI uses that
+ * and never asks the endpoint, so the keys would wait there for its `Bash`,
+ * which on a stock install reaches loopback. Measured on 2.1.319, on stock,
+ * with a bearer, a skip switch or `AWS_PROFILE` beside a credentials file in
+ * the server's own environment: the judge signed in with that and its `Bash`
+ * fetched the keys. Served nothing, the judge signs in as the server's own
+ * cycles do, and the keys sit in no environment either way. Why the keys
+ * are not served and the competitor kept, rather than the competitor taken
+ * out, is in `docs/agent/security/assist-aws-endpoint.md`.
  */
 export function assistProviderCredentials(env: NodeJS.ProcessEnv): AssistProviderCredentials {
   const scoped: NodeJS.ProcessEnv = { ...env };
@@ -1994,7 +2032,12 @@ export function assistProviderCredentials(env: NodeJS.ProcessEnv): AssistProvide
   const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
   // Half a pair signs nothing in from the environment either: the chain's
   // environment source wants both, and moves on to the next without them.
-  if (!AWS_KEY_SWITCHES.some((switchName) => providerSwitchOn(env, switchName)) || !accessKeyId || !secretAccessKey) {
+  if (
+    !AWS_KEY_SWITCHES.some((switchName) => providerSwitchOn(env, switchName)) ||
+    !accessKeyId ||
+    !secretAccessKey ||
+    awsSignInOutranksKeys(env)
+  ) {
     return { env: scoped, awsKeys: null };
   }
   for (const name of OUTRANKING_CONTAINER_VARIABLES) delete scoped[name];
@@ -2037,7 +2080,9 @@ export interface AwsKeyEndpoint {
  * nothing on the host's. What once leaves open is a judge whose CLI never
  * asks, so the keys wait for whoever does. Each way a checkout or a stock
  * cycle was measured to sign the judge in otherwise is pinned off in its
- * `--settings` (`awsEndpointPins`); what a pin cannot hold is in
+ * `--settings` (`awsEndpointPins`), and a way the server's own environment
+ * does is not pinned, because a pin copies that environment's value, so
+ * `assistProviderCredentials` serves no keys then; what a pin cannot hold is in
  * `docs/agent/security/assist-aws-endpoint.md`.
  */
 export async function serveAwsKeysOnce(keys: AwsKeys): Promise<AwsKeyEndpoint> {

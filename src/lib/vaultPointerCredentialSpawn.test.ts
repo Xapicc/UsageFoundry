@@ -175,21 +175,37 @@ function readLines<T>(file: string): T[] {
 }
 
 /**
- * Resolve one pointer with every fake credential, and the Bedrock switch, in
- * the server's own environment, and restore that environment afterwards.
+ * Resolve one pointer with the fake credentials, and the Bedrock switch, in the
+ * server's own environment, and restore that environment afterwards. What each
+ * child wrote down is taken from its log here, so a second resolve starts clean.
  */
-async function resolveWithCredentials(): Promise<Awaited<ReturnType<typeof vaultPointer.resolveVaultPointer>>> {
+async function resolveWithCredentials(
+  omit: ReadonlyArray<keyof typeof FAKE_CREDENTIALS> = [],
+): Promise<{
+  pointer: Awaited<ReturnType<typeof vaultPointer.resolveVaultPointer>>;
+  searchEnvironments: Record<string, string>[];
+  gateCalls: GateObserved[];
+}> {
   const fakes: Record<string, string> = { ...FAKE_CREDENTIALS, CLAUDE_CODE_USE_BEDROCK: "1" };
-  const saved = Object.keys(fakes).map((name) => [name, process.env[name]] as const);
+  for (const name of omit) delete fakes[name];
+  const saved = Object.keys(FAKE_CREDENTIALS)
+    .concat("CLAUDE_CODE_USE_BEDROCK")
+    .map((name) => [name, process.env[name]] as const);
   Object.assign(process.env, fakes);
+  for (const name of omit) delete process.env[name];
   try {
-    return await vaultPointer.resolveVaultPointer({
+    const pointer = await vaultPointer.resolveVaultPointer({
       runId: "run-credentials",
       task: "find the note on credentials",
       taskTitles: [],
       vaultRoot: vault(),
       searchScript: writeSearchStub(),
     });
+    const searchEnvironments = readLines<Record<string, string>>(searchSeen());
+    const gateCalls = readLines<GateObserved>(gateSeen());
+    fs.rmSync(searchSeen());
+    fs.rmSync(gateSeen());
+    return { pointer, searchEnvironments, gateCalls };
   } finally {
     for (const [name, value] of saved) {
       if (value === undefined) delete process.env[name];
@@ -199,17 +215,22 @@ async function resolveWithCredentials(): Promise<Awaited<ReturnType<typeof vault
 }
 
 describe("the credentials resolveVaultPointer hands its children", () => {
-  let pointer: Awaited<ReturnType<typeof resolveWithCredentials>>;
+  // The bearer outranks the keys under the Bedrock switch, so the environment
+  // that holds it is the one where the gate is served no keys; the one without
+  // it is the one where the gate is served them.
+  let withBearer: Awaited<ReturnType<typeof resolveWithCredentials>>;
+  let withoutBearer: Awaited<ReturnType<typeof resolveWithCredentials>>;
 
   before(async () => {
-    pointer = await resolveWithCredentials();
+    withBearer = await resolveWithCredentials();
+    withoutBearer = await resolveWithCredentials(["AWS_BEARER_TOKEN_BEDROCK"]);
   });
 
   it("reach the search script not at all", () => {
+    const { pointer, searchEnvironments: seen } = withBearer;
     assert.equal(pointer.failure, null, `the pointer failed: ${pointer.failure}`);
     assert.deepEqual(pointer.candidates, ["notes/credentials.md"], "the search's hit never reached the judge");
 
-    const seen = readLines<Record<string, string>>(searchSeen());
     assert.equal(seen.length, 1, "the search did not run exactly once");
     const [env] = seen;
     for (const name of Object.keys(FAKE_CREDENTIALS)) {
@@ -222,7 +243,7 @@ describe("the credentials resolveVaultPointer hands its children", () => {
   });
 
   it("reach the gate as a judge's do: the key on a pipe and the AWS keys from a one-shot endpoint", () => {
-    const seen = readLines<GateObserved>(gateSeen());
+    const seen = withoutBearer.gateCalls;
     assert.equal(seen.length, 2, "the query writer and the judge were not both asked");
     for (const call of seen) {
       assert.equal(call.timedOut, false, "a descriptor never reached end of file");
@@ -250,6 +271,19 @@ describe("the credentials resolveVaultPointer hands its children", () => {
       assert.equal(call.awsKeys.AccessKeyId, FAKE_CREDENTIALS.AWS_ACCESS_KEY_ID);
       assert.equal(call.awsKeys.SecretAccessKey, FAKE_CREDENTIALS.AWS_SECRET_ACCESS_KEY);
       assert.equal(call.awsKeys.Token, FAKE_CREDENTIALS.AWS_SESSION_TOKEN);
+    }
+  });
+
+  it("serve the gate no AWS keys beside a bearer it signs in with, and leave it that bearer", () => {
+    const seen = withBearer.gateCalls;
+    assert.equal(seen.length, 2, "the query writer and the judge were not both asked");
+    for (const call of seen) {
+      assert.equal(call.awsKeys, null, "the gate was served keys it would not ask for");
+      assert.equal("AWS_CONTAINER_CREDENTIALS_FULL_URI" in call.env, false, "the gate was pointed at an endpoint");
+      for (const name of ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"] as const) {
+        assert.equal(name in call.env, false, `${name} is in the gate's environment`);
+      }
+      assert.equal(call.env.AWS_BEARER_TOKEN_BEDROCK, FAKE_CREDENTIALS.AWS_BEARER_TOKEN_BEDROCK, "the gate lost the credential it signs in with");
     }
   });
 });
