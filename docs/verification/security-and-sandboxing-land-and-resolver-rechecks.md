@@ -238,6 +238,86 @@
   stayed at 0, and the preview read "git could not set up a merge…" rather
   than naming the moved root.
 
+- **Each caller's `stands` for `seededOnBranch` is now held by a case of its
+  own, and the callee's first ask is load-bearing for four of its five
+  callers, 2026-11-13.** Board task `ab8ff82c`, git 2.39.5, on `b956f007`.
+  The bug hunt behind the task had measured (2026-11-10) that replacing the
+  argument at all five call sites with `() => true` left the whole suite as
+  it was, including the 29 cases that fail in a sandbox without a Linux
+  `better-sqlite3`.
+  - Harness: `landResolverRechecks.test.ts`' last describe. A link to a copy
+    of the operator's checkout is planted as a git child exits, after the
+    caller's own proof and before `seededOnBranch`'s first child. For
+    `landState`, as the target's `rev-parse` exits; for `landRun` and
+    `pushAndOpen`, as `commitToLeave`'s read of the branch exits; for
+    `seededForDeliver`, between a `landState` poll and the `deliveryState`
+    handed it. The handoff plants as the `log` exits, on a branch carrying
+    `.env`, because `handoffSeededRefusal` asks its own proof with nothing
+    awaited before the call.
+  - Without the argument: each of the five call sites turned into `() => true`
+    in the compiled `land.js` or `orchestrator.js`, one at a time, failed
+    exactly its own case and none of the other four. The `log` (or, for the
+    handoff, the `ls-tree`) was spawned in the copy.
+  - With it: no `log` or `ls-tree` ran through the link, and the caller's own
+    refusal came back: `blocked` on the Land card, "Could not read which
+    files ... carries" from Land and Deliver, `possible: false` on the
+    Deliver card, `mergeBlocked` on the handoff card.
+  - The callee's first ask: removed from the compiled `land.js`, the cases
+    for `landState`, `landRun`, `deliveryState` and `deliverRun` failed, the
+    `log` having run in the copy, and the handoff's passed. Across
+    `landResolverRechecks.test.ts` and `slotLinkAfterCycle.test.ts` that was
+    4 failures in 77. So the ask is not redundant, except for
+    `handoffSeededRefusal`, which repeats its own; `seededOnBranch`'s comment
+    says so.
+  - Stable: 18 runs of the describe alone, six and then twelve at a time, all
+    five passing every time. Planted at an exit and not at the `log`'s spawn,
+    which the task's brief suggested for the Land card poll, because board
+    task `fc5a11ed` measured git failing in itself in 8 of 2000 runs planted
+    at the spawn, against 0 of 6000 at the exit.
+  - Caveat: in-process, mutations made in the compiled build and not in the
+    source, and run against these two files rather than the whole suite. For
+    the four planted before the `log`, the argument is driven at the first
+    ask only; a link between a caller's `log` and its `ls-tree` was driven
+    for the handoff alone.
+
+- **Land, Deliver and a conflict resolution ran probe steps in a link's
+  target when it was planted as a write's first probe step exited, and two
+  `--force` removals emptied what a link named; each write now asks before
+  every child, 2026-11-13.** Board task `ad20f0a0`, git 2.39.5, Node 22.23.4.
+  - Harness: `landResolverRechecks.test.ts`. `theFirstProbeStepIn` plants the
+    link as the first `rev-parse … --show-cdup` spawned in a directory after a
+    named child, which is the first child between the caller's last ask and the
+    write. `Plant.outside` makes the target a directory outside the mount
+    holding a copy of the checkout's `.git` file and a `precious.txt`.
+  - Without the change (`b956f007`), 14 cases: Land's `merge` and squash
+    `commit`; past a squash `update-ref ORIG_HEAD`, `merge -s ours`,
+    `update-index --refresh` and `read-tree`; Deliver's `push` and `branch
+    --set-upstream-to`; the resolver's `worktree prune` and past-squash
+    `update-index --refresh` and `read-tree`; the boot cleanup's `merge
+    --abort`; and two removals. In the twelve that are not removals the probe's
+    `config` read ran in the link's target (its `ls-files` too, where the link
+    was a slot or checkout), and the probe's own location watch then refused
+    the write: no branch moved and no upstream was written. Its sentence replaced the door's. A push
+    read "The branch could not be pushed: The filter probe … did not read …",
+    and a merge that never ran read "neither committed nor rolled back … may
+    hold the half-made merge".
+  - The two removals, an earlier attempt's checkout in `resolveCheckout` and
+    `discardCheckout`'s after a rollback, were handed the link, because
+    `--force` leaves the checkout out of the probe's sites. `precious.txt` was
+    gone in both. In the first the resolution went on to spawn the resolver
+    with the link's path as its cwd and answered `ok`.
+  - With the change each of the 14 is refused before the next child, no git
+    child had the link or its target as cwd or argument after the plant, and
+    `precious.txt` survived. A refused merge says nothing was merged. A refused
+    removal throws, or returns, the sentence the ask before it gave.
+  - Each of the 14 asks, switched off alone in the compiled `land.js`, failed
+    its own case. Three also failed older cases planted ahead of the old
+    synchronous ask, which `stands` now is: the leftover removal's two,
+    `discardCheckout`'s two and the upstream's one. `discardCheckout`'s also
+    failed the boot case, because the abort it follows was refused and the
+    removal then ran.
+  - Caveat: in-process harness, not run as root.
+
 ## Not yet verified by hand
 
 - **Through the built app and a real press, as root, with the verify command
@@ -247,15 +327,21 @@
   isolated run, with `landVerifyCommand` set to the test's `plantingCommand`
   script. Then `POST /api/runs/<id>/land`, and compare `git rev-parse main` in
   the copy and in the moved-aside checkout.
-- **A link planted inside `git()`'s probe window.** That window is the
-  awaited `rev-parse`, `config` and `ls-files` children between each ask and the
-  write's own spawn. The docs say a link planted there still gets through, and
-  that has not been driven. `deliverMovedBranch.test.ts`' `GIT_BIN` stub, holding
-  the probe's `ls-files` step in the folder, is the shape that would settle it.
-- **Each door's `stands` for `seededOnBranch`.** Land, Deliver, the Land
-  card and the handoff each pass one, read in code and held by the type; the
-  test drives the function with `repoPathFor` as its `stands`, and no door
-  was driven with a link planted after its `log`. To settle it: in
-  `landResolverRechecks.test.ts`' Land and Deliver scenes, plant the link
-  at the operator's checkout from the spawn of `seededOnBranch`'s `log`,
-  and read that no `ls-tree` was spawned through it and the press refused.
+- **A link planted inside `git()`'s probe window, for the writes that still ask
+  only ahead of it.** Land's, Deliver's and the resolver's listed in *Verified*
+  (board task `ad20f0a0`) ask before every child. `unwind`'s `merge --abort`
+  and `reset --merge`, `undoFastForward`'s `read-tree`, `rollBackResolution`'s
+  `merge --abort`, `startResolution`'s own merge, its abort of a merge with
+  nothing to resolve and `after`'s `add` and `commit`, and
+  `openMergePastSquash`'s `merge -s ours` and `update-index --index-info`
+  do not. Inferred from the code, not driven. Planting at the first probe
+  step in the folder after the child before each, as the cases above do, would
+  settle it.
+- **Each door's `stands` between its `log` and its `ls-tree`.** Only the
+  handoff's was driven there. Land, Deliver and the two cards were driven
+  at the callee's first ask, and the callee's per-`ls-tree` ask is driven
+  directly, so a caller's argument that held for the first ask and not the
+  second would pass both. To settle it: plant the link as `seededOnBranch`'s
+  `log` exits in `landResolverRechecks.test.ts`' Land and Deliver scenes, on
+  a branch whose `.env` arrived after `landState`'s read, and read that no
+  `ls-tree` was spawned through it and the press refused.

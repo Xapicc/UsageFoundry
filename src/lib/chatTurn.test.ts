@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { after, before, describe, it } from "node:test";
+import { runLoopsEnded } from "./runLoopsEnded";
 
 /**
  * Three things a chat does that fail expensively and say nothing: what happens
@@ -102,9 +103,9 @@ before(async () => {
 after(async () => {
   // The approval below creates a real run, and `createRun` ends in
   // `promoteQueued`, which starts one in the background against a `claude` that
-  // does not exist. Given a tick to fall over on its own before the directory
-  // it is working in is removed.
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // does not exist. Waited out before the directory it is working in is
+  // removed, and the handle left open, for `runLoopsEnded`'s reason.
+  await runLoopsEnded();
   if (tmpdirBefore === undefined) delete process.env.TMPDIR;
   else process.env.TMPDIR = tmpdirBefore;
   delete process.env.WORKSPACE_ROOTS;
