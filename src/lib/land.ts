@@ -386,6 +386,30 @@ function checkoutMoved(run: RunRow, folder: string): boolean {
   return repoPathFor(run.folder) !== folder;
 }
 
+/**
+ * A synchronous ask as `git()`'s `stands`, remembering the sentence it last
+ * refused with.
+ *
+ * For a caller that reads a failed result and has to tell a call the ask
+ * refused, which ran nothing, from one git ran and failed: both are `ok:
+ * false`, and an ask made afterwards answers the same for either, though what
+ * the first leaves behind is not what the second does.
+ */
+function askingBeforeEachChild(ask: () => string | null): {
+  stands: () => boolean;
+  /** What the ask refused with, or null when it never did, which is when the call ran. */
+  refusal: () => string | null;
+} {
+  let refusal: string | null = null;
+  return {
+    stands: () => {
+      refusal = ask();
+      return refusal === null;
+    },
+    refusal: () => refusal,
+  };
+}
+
 function checkoutMovedSentence(folder: string, exit: "land" | "merged" | "deliver"): string {
   const outcome =
     exit === "land"
@@ -2351,6 +2375,14 @@ async function mergeIntoCheckout(job: {
   // Every write after the first follows an awaited one, so each asks this
   // again: the commit, `applyMergedTree`'s later steps, and `unwind`'s undo.
   const hasMoved = () => checkoutMoved(run, folder);
+  // `git()` asks it again before each child it spawns for a write, the probe's
+  // included: the status read above is not the last await a link can be planted
+  // in, because each probe step is one too, and the steps after the plant ran
+  // in the link's target (board task `ad20f0a0`).
+  const stands = () => !hasMoved();
+  // The merge answers for itself: one the ask refused never ran, which the
+  // sentence for a merge that did and left something behind would not say.
+  const merging = askingBeforeEachChild(() => checkoutMovedRefusal(run, folder, "land"));
   // No clock on the merge itself, which is the whole of `NO_CLOCK`'s reason:
   // a merge killed part-way through reads here exactly like git refusing one,
   // so a repository large enough to take a while was told its work could not
@@ -2365,7 +2397,7 @@ async function mergeIntoCheckout(job: {
   const merge = pastSquash
     ? await applyMergedTree(folder, strategy, branch, target, pastSquash, hasMoved)
     : strategy === "squash"
-      ? await git(folder, ["merge", "--squash", "--no-overwrite-ignore", tip], NO_CLOCK)
+      ? await git(folder, ["merge", "--squash", "--no-overwrite-ignore", tip], { ...NO_CLOCK, stands: merging.stands })
       : await git(
           folder,
           [
@@ -2378,7 +2410,7 @@ async function mergeIntoCheckout(job: {
             trailerParagraph(mergeTrailers),
             tip,
           ],
-          NO_CLOCK,
+          { ...NO_CLOCK, stands: merging.stands },
         );
 
   const movedAfterMerge = (): MergeAttempt => ({
@@ -2387,6 +2419,8 @@ async function mergeIntoCheckout(job: {
     passing: false,
   });
   if (!merge.ok) {
+    const notMerged = merging.refusal();
+    if (notMerged) return { ok: false, reason: notMerged, passing: false };
     // Before the conflict read too, so that a refusal runs no git at all.
     if (hasMoved()) return movedAfterMerge();
     const unmerged = await conflictedFiles(folder);
@@ -2413,8 +2447,10 @@ async function mergeIntoCheckout(job: {
             ...trailerFlags(runTrailers(run, { withModel: true })),
           ]
         : ["commit", "--no-edit", ...trailerFlags(mergeTrailers)],
-      NO_CLOCK,
+      { ...NO_CLOCK, stands },
     );
+    // A commit the ask refused is told apart from one git refused by `unwind`,
+    // which asks again before it writes and answers "moved".
     if (!commit.ok) {
       const unwound = await unwind(folder, strategy, true, hasMoved);
       if (unwound === "moved") return movedAfterMerge();
@@ -2617,7 +2653,8 @@ async function applyMergedTree(
     stderr: checkoutMovedSentence(folder, "merged"),
     code: null,
   };
-  const origHead = await git(folder, ["update-ref", "--no-deref", "ORIG_HEAD", "HEAD"], NO_CLOCK);
+  const stands = () => !hasMoved();
+  const origHead = await git(folder, ["update-ref", "--no-deref", "ORIG_HEAD", "HEAD"], { ...NO_CLOCK, stands });
   if (!origHead.ok) return origHead;
   if (strategy !== "squash") {
     if (hasMoved()) return refused;
@@ -2633,14 +2670,14 @@ async function applyMergedTree(
         mergeSubject(branch, target),
         merged.theirs,
       ],
-      NO_CLOCK,
+      { ...NO_CLOCK, stands },
     );
     if (!record.ok) return record;
   }
   if (hasMoved()) return refused;
-  await git(folder, ["update-index", "-q", "--refresh"], NO_CLOCK);
+  await git(folder, ["update-index", "-q", "--refresh"], { ...NO_CLOCK, stands });
   if (hasMoved()) return refused;
-  return git(folder, ["read-tree", "-m", "-u", merged.ours, merged.tree], NO_CLOCK);
+  return git(folder, ["read-tree", "-m", "-u", merged.ours, merged.tree], { ...NO_CLOCK, stands });
 }
 
 /**
@@ -3199,16 +3236,27 @@ export async function resolveCheckout(
       // admits one resolution per run, so nothing live can be standing in it.
       // Proved again first: the queue wait came after the store was, and a
       // link at the store sends `worktree remove --force` to what it names.
-      const moved = resolutionPathMoved(repoRoot, slot);
-      if (moved) {
-        throw new Error(`${moved}, so what an earlier resolution left there was not removed and nothing was started.`);
-      }
-      await git(repoRoot, ["worktree", "remove", "--force", slot], NO_CLOCK);
+      // `git()` asks it again before each child it spawns for the removal, the
+      // probe's included: `--force` leaves the slot out of the probe's sites, so
+      // a link planted at it while the root was probed was handed to git, which
+      // emptied the directory the link named (measured on Purge's, board task
+      // `3a361500`).
+      const removing = askingBeforeEachChild(() => {
+        const moved = resolutionPathMoved(repoRoot, slot);
+        return moved && `${moved}, so what an earlier resolution left there was not removed and nothing was started.`;
+      });
+      // A removal that failed is otherwise not read: the `rmSync` below clears
+      // what git left.
+      await git(repoRoot, ["worktree", "remove", "--force", slot], { ...NO_CLOCK, stands: removing.stands });
+      const refused = removing.refusal();
+      if (refused) throw new Error(refused);
       fs.rmSync(slot, { recursive: true, force: true });
     }
     const movedBeforePrune = repositoryMoved(repoRoot);
     if (movedBeforePrune) throw new Error(`${movedBeforePrune}, so no checkout was made to resolve in.`);
-    await git(repoRoot, ["worktree", "prune"], NO_CLOCK);
+    // A refused prune is followed by `movedBeforeAdd`, which throws the same
+    // sentence, so its result is not read here.
+    await git(repoRoot, ["worktree", "prune"], { ...NO_CLOCK, stands: () => repositoryMoved(repoRoot) === null });
   });
 
   // `prune` awaited, and `worktree add` follows a link at the store, or at the
@@ -3250,10 +3298,18 @@ async function discardCheckout(
   checkout: ResolveCheckout,
 ): Promise<string | null> {
   if (!checkout.temporary) return null;
-  const moved = resolutionPathMoved(repoRoot, checkout.path);
-  if (moved) return `${moved}, so it was not removed and no git was run through it.`;
-  await git(repoRoot, ["worktree", "remove", "--force", checkout.path], NO_CLOCK);
-  return null;
+  // `git()` asks it again before each child it spawns for the removal, the
+  // probe's included: `--force` leaves the checkout out of the probe's sites, so
+  // a link planted at it while the root was probed was handed to git, which
+  // emptied the directory the link named (measured on Purge's, board task
+  // `3a361500`).
+  const removing = askingBeforeEachChild(() => {
+    const moved = resolutionPathMoved(repoRoot, checkout.path);
+    return moved && `${moved}, so it was not removed and no git was run through it.`;
+  });
+  // A removal that failed is not read: the checkout is taken to be gone.
+  await git(repoRoot, ["worktree", "remove", "--force", checkout.path], { ...NO_CLOCK, stands: removing.stands });
+  return removing.refusal();
 }
 
 /** What undoing a resolution's merge left true, as the sentence a row carries. */
@@ -3903,13 +3959,21 @@ async function openMergePastSquash(
 
   // Each write from here follows an awaited git, so each asks again first; the
   // caller asks once more on the failure a refusal returns, and stops there.
+  //
+  // Both are also `git()`'s `stands`, asked before each child it spawns for the
+  // write, the probe's included: the checkout's location is a probe site, but a
+  // link planted as one probe step exited had the steps after it run in the
+  // link's target first.
+  const stands = () => resolutionPathMoved(repoRoot, checkoutPath) === null;
   const movedBeforeRefresh = resolutionPathMoved(repoRoot, checkoutPath);
   if (movedBeforeRefresh) return failed(movedBeforeRefresh);
   // `read-tree -u` trusts the index's stat data, `applyMergedTree`'s reason.
-  await git(checkoutPath, ["update-index", "-q", "--refresh"], NO_CLOCK);
+  // A refused refresh is followed by the ask below, which says so.
+  await git(checkoutPath, ["update-index", "-q", "--refresh"], { ...NO_CLOCK, stands });
   const movedBeforeRead = resolutionPathMoved(repoRoot, checkoutPath);
   if (movedBeforeRead) return failed(movedBeforeRead);
-  const written = await git(checkoutPath, ["read-tree", "-m", "-u", ours, merged.tree], NO_CLOCK);
+  // A refused read-tree comes back as a failed step, and the caller asks again.
+  const written = await git(checkoutPath, ["read-tree", "-m", "-u", ours, merged.tree], { ...NO_CLOCK, stands });
   if (!written.ok) return written;
   const movedAfterRead = resolutionPathMoved(repoRoot, checkoutPath);
   if (movedAfterRead) return failed(movedAfterRead);
@@ -4055,7 +4119,11 @@ async function closeInterruptedMerge(
     return;
   }
   if (open === true) {
-    const abort = await git(checkout.path, ["merge", "--abort"], NO_CLOCK);
+    // Asked again by `git()` before each child it spawns for the abort, the
+    // probe's included: a link planted as one probe step exited had the steps
+    // after it run in the link's target.
+    const aborting = askingBeforeEachChild(() => resolutionPathMoved(repoRoot, checkout.path));
+    const abort = await git(checkout.path, ["merge", "--abort"], { ...NO_CLOCK, stands: aborting.stands });
     if (abort.ok) {
       console.warn(
         `[usagefoundry] Rolled back the merge a conflict resolution of run ${short(runId)} ` +
@@ -4065,8 +4133,8 @@ async function closeInterruptedMerge(
       console.error(
         `[usagefoundry] Could not roll back the merge a conflict resolution of run ` +
           `${short(runId)} left open in ${checkout.path}: ` +
-          `${gitFailureLine(abort.stderr) || "unknown error"}. Commit refuses it until ` +
-          "`git merge --abort` is run there.",
+          `${aborting.refusal() ?? (gitFailureLine(abort.stderr) || "unknown error")}. ` +
+          "Commit refuses it until `git merge --abort` is run there.",
       );
     }
   } else if (open === null && !checkout.temporary) {
@@ -5544,32 +5612,30 @@ async function commitClaimedSlot(
   // with isolation off on the mount root can still put a link here. Through
   // one, `add -A` stages the far checkout's whole tree and `commit` puts it on
   // whatever branch that checkout has out. So the slot is asked again with
-  // nothing awaited before each of the two writes (board task bb9fb6e1).
-  if (!isSlotDirectory(dir)) {
-    return {
-      ok: false,
-      reason:
-        `The checkout at ${dir} is no longer a directory in the checkout store, ` +
-        "so nothing was staged or committed and no git was run through it.",
-    };
-  }
-  const staged = await git(dir, ["add", "-A"], NO_CLOCK);
+  // nothing awaited before each of the two writes (board task bb9fb6e1), and by
+  // `git()` before each child it spawns for them, the probe's included, since a
+  // link planted as one probe step exited had the steps after it run in the
+  // link's target (board task `ad20f0a0`).
+  const movedBeforeStage = () =>
+    isSlotDirectory(dir)
+      ? null
+      : `The checkout at ${dir} is no longer a directory in the checkout store, ` +
+        "so nothing was staged or committed and no git was run through it.";
+  const staged = await git(dir, ["add", "-A"], { ...NO_CLOCK, stands: () => movedBeforeStage() === null });
   if (!staged.ok) {
     return {
       ok: false,
-      reason: `git could not stage the changes: ${staged.stderr.split("\n")[0] || "unknown error"}`,
+      reason:
+        movedBeforeStage() ?? `git could not stage the changes: ${staged.stderr.split("\n")[0] || "unknown error"}`,
     };
   }
 
-  if (!isSlotDirectory(dir)) {
-    return {
-      ok: false,
-      reason:
-        `The checkout at ${dir} stopped being a directory in the checkout store once its ` +
+  const movedBeforeCommit = () =>
+    isSlotDirectory(dir)
+      ? null
+      : `The checkout at ${dir} stopped being a directory in the checkout store once its ` +
         "changes were staged, so nothing was committed and no git was run through it. " +
-        "What `git add -A` staged is left staged in the checkout that stood there.",
-    };
-  }
+        "What `git add -A` staged is left staged in the checkout that stood there.";
   const commit = await git(
     dir,
     [
@@ -5583,7 +5649,7 @@ async function commitClaimedSlot(
       // and takes its night from the run's origin.
       ...trailerFlags(runTrailers(run, { withModel: true })),
     ],
-    NO_CLOCK,
+    { ...NO_CLOCK, stands: () => movedBeforeCommit() === null },
   );
   if (!commit.ok) {
     // Left staged rather than reset. This app's own git runs with hooks off, so
@@ -5594,8 +5660,9 @@ async function commitClaimedSlot(
     return {
       ok: false,
       reason:
+        movedBeforeCommit() ??
         `git refused the commit: ${commit.stderr.split("\n")[0] || "unknown error"}. ` +
-        `The changes are staged in ${dir}.`,
+          `The changes are staged in ${dir}.`,
     };
   }
 
@@ -7852,15 +7919,22 @@ async function pushAndOpen(a: {
   // this push has always sent, and a sha source with `push.recurseSubmodules=
   // on-demand` set pushed no submodule commit without it (both measured,
   // git 2.39.5, through `git()`).
+  //
+  // `git()` asks the folder again before each child it spawns for the push, the
+  // probe's included, since those are awaits too and the push carries the
+  // credential: a link planted as one probe step exited had the steps after it
+  // run in the link's target (board task `ad20f0a0`).
   const push = await git(
     folder,
     ["push", "--no-follow-tags", DELIVER_REMOTE, `${sha}:refs/heads/${plan.head}`],
-    { ...NO_CLOCK, env: githubEnv(github.token) },
+    { ...NO_CLOCK, env: githubEnv(github.token), stands: () => !checkoutMoved(run, folder) },
   );
   if (!push.ok) {
     return {
       ok: false,
-      reason: `The branch could not be pushed: ${push.stderr.trim() || "git refused"}.`,
+      reason:
+        checkoutMovedRefusal(run, folder, "deliver") ??
+        `The branch could not be pushed: ${push.stderr.trim() || "git refused"}.`,
     };
   }
 
@@ -7870,23 +7944,22 @@ async function pushAndOpen(a: {
   // push's own. Best effort and never a verdict: the branch is published, and a
   // refusal here would report a delivery as failed that a second press could
   // not repeat. The folder is asked again first, because the push awaited and
-  // this writes the config of whatever a link planted meanwhile points at.
-  const tracking = checkoutMoved(run, folder)
-    ? {
-        ok: false,
-        stderr:
-          `${folder} is no longer the folder this run recorded inside its workspace mount, ` +
-          "so no git was run through it",
-      }
-    : await git(
-        folder,
-        ["branch", `--set-upstream-to=${DELIVER_REMOTE}/${plan.head}`, "--end-of-options", plan.head],
-        NO_CLOCK,
-      );
+  // this writes the config of whatever a link planted meanwhile points at, and
+  // by `git()` before each child it spawns for the write, the probe's included.
+  const trackingRefusal = () =>
+    checkoutMoved(run, folder)
+      ? `${folder} is no longer the folder this run recorded inside its workspace mount, ` +
+        "so no git was run through it"
+      : null;
+  const tracking = await git(
+    folder,
+    ["branch", `--set-upstream-to=${DELIVER_REMOTE}/${plan.head}`, "--end-of-options", plan.head],
+    { ...NO_CLOCK, stands: () => trackingRefusal() === null },
+  );
   if (!tracking.ok) {
     console.warn(
       `${plan.head} was pushed but not given ${DELIVER_REMOTE}/${plan.head} as its upstream: ` +
-        `${gitFailureLine(tracking.stderr) || "unknown error"}.`,
+        `${trackingRefusal() ?? (gitFailureLine(tracking.stderr) || "unknown error")}.`,
     );
   }
 

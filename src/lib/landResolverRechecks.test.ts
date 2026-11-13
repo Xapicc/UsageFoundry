@@ -104,11 +104,17 @@ const settings = require("./settings") as typeof import("./settings");
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
-/** Where a link goes, what it points at, and where the real directory was moved to. */
+/**
+ * Where a link goes, what it points at, and where the real directory was moved to.
+ * With `outside`, the target is not a copy of the directory but a directory that
+ * holds only a copy of its `.git` file and a `precious.txt`: all git asks of a
+ * registered checkout before `worktree remove --force` empties it.
+ */
 interface Plant {
   link: string;
   target: string;
   aside: string;
+  outside?: boolean;
 }
 
 /**
@@ -117,7 +123,13 @@ interface Plant {
  * through the same registration in the repository's `.git`.
  */
 function plant(p: Plant): void {
-  fs.cpSync(p.link, p.target, { recursive: true, verbatimSymlinks: true });
+  if (p.outside) {
+    fs.mkdirSync(p.target);
+    fs.copyFileSync(path.join(p.link, ".git"), path.join(p.target, ".git"));
+    fs.writeFileSync(path.join(p.target, "precious.txt"), "not this app's\n");
+  } else {
+    fs.cpSync(p.link, p.target, { recursive: true, verbatimSymlinks: true });
+  }
   fs.renameSync(p.link, p.aside);
   fs.symlinkSync(p.target, p.link);
 }
@@ -331,6 +343,31 @@ function atAux(s: Scene): Plant {
   };
 }
 
+/**
+ * A link at the `<slug>-resolve-<id8>` checkout to a directory outside the mount
+ * that holds a copy of its `.git` file (`Plant.outside`).
+ */
+function atAuxToOutside(s: Scene): Plant {
+  const aux = atAux(s);
+  return { ...aux, target: path.join(root, `outside-${path.basename(aux.link)}`), outside: true };
+}
+
+/**
+ * The first probe step `git()` spawns in `cwd` once `after` has been spawned:
+ * the read that opens the filter probe of the next content call there, and so
+ * the first child between the caller's last ask and that call.
+ */
+function theFirstProbeStepIn(cwd: string, after: (args: string[], cwd: string) => boolean) {
+  let armed = false;
+  return (args: string[], at: string) => {
+    if (!armed) {
+      armed = after(args, at);
+      return false;
+    }
+    return at === cwd && args.includes("--show-cdup");
+  };
+}
+
 /** A verify command that plants `p` and passes. */
 function plantingCommand(p: Plant): string {
   const script = path.join(root, "plant.js");
@@ -508,6 +545,94 @@ describe("Land and Deliver re-prove the operator's checkout before each write af
 
     assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
     assert.deepEqual(through, [], "git ran through the link after the push");
+    assert.equal(git(p.target, "rev-parse", s.branch), branchBefore);
+    assert.equal(configOf(p.target), configOf(p.aside), "the upstream was written through the link");
+    assert.ok(remoteHas(s), "the branch was not pushed before the link was planted");
+    assert.equal(delivered.ok, true, delivered.ok ? "" : delivered.reason);
+    assert.deepEqual(opened, [s.repo.split(path.sep).at(-1)]);
+  });
+});
+
+describe("Land and Deliver ask before every child git spawns for a write, its probe steps included", () => {
+  it("merges nothing through a link planted as the merge's first probe step exits", async () => {
+    const s = scene("land-merge-probe");
+    const p = atRepo(s);
+    const mainBefore = git(s.repo, "rev-parse", "main");
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.repo, secondMergeHeadReadIn(s.repo)) };
+
+    const landed = await land.landRun(s.runId, "merge");
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(landed)}`);
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(git(p.target, "rev-parse", "main"), mainBefore, "the copy's main moved");
+    assert.equal(git(p.aside, "rev-parse", "main"), mainBefore);
+    assert.equal(landed.ok, false);
+    assert.match(landed.ok ? "" : landed.reason, /so nothing was merged\.$/);
+    assert.equal(landedAt(s.runId), null);
+  });
+
+  it("commits nothing through a link planted as the squash commit's first probe step exits", async () => {
+    const s = scene("land-commit-probe");
+    const p = atRepo(s);
+    const mainBefore = git(s.repo, "rev-parse", "main");
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(
+        s.repo,
+        (args, cwd) => cwd === s.repo && args.includes("merge") && args.includes("--squash"),
+      ),
+    };
+
+    const landed = await land.landRun(s.runId, "squash");
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(landed)}`);
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(git(p.target, "rev-parse", "main"), mainBefore, "the squash was committed through the link");
+    assert.equal(git(p.aside, "rev-parse", "main"), mainBefore);
+    assert.equal(landed.ok, false);
+    assert.match(
+      landed.ok ? "" : landed.reason,
+      /so the merge was neither committed nor rolled back, and no git was run through it\./,
+    );
+    assert.equal(landedAt(s.runId), null);
+  });
+
+  it("pushes nothing through a link planted as the push's first probe step exits", async () => {
+    const s = scene("deliver-push-probe");
+    const p = atRepo(s);
+    const tip = git(s.repo, "rev-parse", s.branch);
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(
+        s.repo,
+        (args, cwd) =>
+          cwd === s.repo && args.includes("log") && args.includes(tip) && args.includes("refs/remotes/origin/main"),
+      ),
+    };
+
+    const delivered = await land.deliverRun(s.runId);
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(delivered)}`);
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(remoteHas(s), false, "the branch was pushed from the link's target");
+    assert.deepEqual(opened, []);
+    assert.equal(delivered.ok, false);
+    assert.match(delivered.ok ? "" : delivered.reason, /so nothing was pushed and no pull request was opened\./);
+  });
+
+  it("records no upstream through a link planted as the upstream's first probe step exits, and still opens the pull request", async () => {
+    const s = scene("deliver-upstream-probe");
+    const p = atRepo(s);
+    const branchBefore = git(s.repo, "rev-parse", s.branch);
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(s.repo, (args, cwd) => cwd === s.repo && args.includes("push")),
+    };
+
+    const delivered = await land.deliverRun(s.runId);
+
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    assert.deepEqual(through, [], "a probe step ran through the link");
     assert.equal(git(p.target, "rev-parse", s.branch), branchBefore);
     assert.equal(configOf(p.target), configOf(p.aside), "the upstream was written through the link");
     assert.ok(remoteHas(s), "the branch was not pushed before the link was planted");
@@ -866,6 +991,102 @@ describe("a conflict resolution re-proves its checkout and repository before eve
     assert.ok(fs.existsSync(p.target), "the checkout the link points at was removed");
     assert.ok(fs.existsSync(p.aside), "the checkout moved aside was removed");
   });
+
+  it("at boot, aborts nothing through a link planted as the abort's first probe step exits", async () => {
+    const s = scene("resolve-boot-probe", { conflicting: true, slotGone: true });
+    const p = atAux(s);
+    git(s.repo, "worktree", "add", "-q", p.link, s.branch);
+    assert.throws(() => git(p.link, "merge", "-q", "main"), "the merge the boot cleanup closes did not conflict");
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(p.link, (args, cwd) => cwd === p.link && args.includes("MERGE_HEAD")),
+    };
+
+    await land.abortInterruptedResolutions([s.runId]);
+
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    assert.deepEqual(through, [], "a probe step ran through the link at boot");
+    assert.ok(fs.existsSync(p.target), "the checkout the link points at was removed");
+    assert.match(git(p.target, "status", "--porcelain"), /^UU shared\.txt/m, "the merge in the link's target was aborted");
+  });
+
+  it("removes nothing through a link at an earlier attempt's checkout planted as the removal's first probe step exits", async () => {
+    const s = scene("resolve-leftover-probe", { conflicting: true, slotGone: true });
+    const p = atAuxToOutside(s);
+    // Left behind by an earlier attempt and still registered, so `resolveCheckout`
+    // removes it first. `--force` makes the repository root the removal's only
+    // probe site, so nothing in the probe looks at this checkout again.
+    git(s.repo, "worktree", "add", "-q", p.link, s.branch);
+    // `landState`'s last read, which comes ahead of the removal's probe.
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.repo, (args, cwd) => cwd === s.repo && args.includes("show")) };
+
+    const outcome = await land.resolveConflicts(s.runId);
+
+    // First, because a removal handed the link takes it away too.
+    assert.deepEqual(through, [], "git ran through the link");
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+    assert.deepEqual(resolvers, []);
+    assert.ok(fs.existsSync(path.join(p.target, "precious.txt")), "the directory the link named was emptied");
+    assert.equal(outcome.ok, false);
+    assert.match(
+      outcome.ok ? "" : outcome.reason,
+      /is no longer a directory in the checkout store, so what an earlier resolution left there was not removed and nothing was started\.$/,
+    );
+    assert.equal(await settled(s.runId), null, "a resolution was recorded as started");
+  });
+
+  it("prunes nothing through a link at the repository root planted as the prune's first probe step exits", async () => {
+    const s = scene("resolve-prune-probe", { conflicting: true, slotGone: true });
+    const aux = atAux(s).link;
+    // Left behind by an earlier attempt, so the removal comes first and the
+    // prune's probe follows it.
+    fs.mkdirSync(aux);
+    const p = atRepo(s);
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(
+        s.repo,
+        (args, cwd) => cwd === s.repo && args.includes("remove") && args.includes(aux),
+      ),
+    };
+
+    const outcome = await land.resolveConflicts(s.runId);
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+    assert.deepEqual(resolvers, []);
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(outcome.ok, false);
+    assert.match(
+      outcome.ok ? "" : outcome.reason,
+      /repository at .* is no longer the folder it recorded inside its workspace mount, so no checkout was made to resolve in\.$/,
+    );
+  });
+
+  it("removes nothing through a link at the temporary checkout planted as the removal's first probe step exits", async () => {
+    const s = scene("resolve-discard-probe", { conflicting: true, markerless: true, slotGone: true });
+    const p = atAuxToOutside(s);
+    // The rollback's abort is the last git before the checkout is discarded,
+    // and `--force` leaves the repository root as the removal's only probe site.
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(
+        s.repo,
+        (args, cwd) => cwd === p.link && args.includes("merge") && args.includes("--abort"),
+      ),
+    };
+
+    const outcome = await land.resolveConflicts(s.runId);
+
+    // First, because a removal handed the link takes it away too.
+    assert.deepEqual(through, [], "git ran through the link after the abort");
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+    assert.ok(fs.existsSync(path.join(p.target, "precious.txt")), "the directory the link named was emptied");
+    assert.equal(outcome.ok, false);
+    assert.match(
+      outcome.ok ? "" : outcome.reason,
+      /is no longer a directory in the checkout store, so it was not removed and no git was run through it\. The merge may still be open where it was made/,
+    );
+  });
 });
 
 describe("Land and a conflict resolution past a squash re-prove before each write", () => {
@@ -968,6 +1189,85 @@ describe("Land and a conflict resolution past a squash re-prove before each writ
       assert.deepEqual(through, [], `git ran through the link after ${step}`);
       assert.ok(fs.existsSync(p.target), "the checkout the link points at was removed");
       assert.ok(fs.existsSync(p.aside), "the checkout moved aside was removed");
+      assert.equal(git(p.target, "rev-parse", s.branch), tip, "the branch moved in the link's target");
+      assert.equal(outcome.ok, false);
+      assert.match(
+        outcome.ok ? "" : outcome.reason,
+        /the checkout this resolution works in, is no longer a directory in the checkout store, so the merge was not rolled back and no git was run through it/,
+      );
+      assert.equal(await settled(s.runId), null, "a resolution was recorded as started");
+    });
+  }
+
+  const slugOf = (step: string) => step.replace(/[^a-z]+/gi, "-").replace(/^-|-$/g, "").toLowerCase();
+
+  const theMergeTreeAfterTheMergeIn = (s: Scene, checkout: string) => {
+    let opened = false;
+    return (args: string[], cwd: string) => {
+      opened ||= cwd === checkout && args.includes("merge") && args.includes("ours");
+      return opened && cwd === s.repo && args.includes("merge-tree");
+    };
+  };
+
+  for (const [step, after] of [
+    ["`update-ref --no-deref ORIG_HEAD`", (s: Scene) => secondMergeHeadReadIn(s.repo)],
+    [
+      "`merge -s ours`",
+      (s: Scene) => (args: string[], cwd: string) =>
+        cwd === s.repo && args.includes("update-ref") && args.includes("ORIG_HEAD"),
+    ],
+    [
+      "`update-index --refresh`",
+      (s: Scene) => (args: string[], cwd: string) =>
+        cwd === s.repo && args.includes("merge") && args.includes("ours"),
+    ],
+    [
+      "`read-tree -m -u`",
+      (s: Scene) => (args: string[], cwd: string) =>
+        cwd === s.repo && args.includes("update-index") && args.includes("--refresh"),
+    ],
+  ] as const) {
+    it(`lands nothing past a squash through a link at the operator's checkout planted as ${step}'s first probe step exits`, async () => {
+      const s = await pastSquash(`land-past-squash-probe-${slugOf(step)}`);
+      const p = atRepo(s);
+      const mainBefore = git(s.repo, "rev-parse", "main");
+      watch = { ...p, atExitOf: theFirstProbeStepIn(s.repo, after(s)) };
+
+      const landed = await land.landRun(s.runId, "merge");
+
+      assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(landed)}`);
+      assert.deepEqual(through, [], `a probe step ran through the link for ${step}`);
+      assert.equal(git(p.target, "rev-parse", "main"), mainBefore, "main moved in the link's target");
+      assert.equal(git(p.aside, "rev-parse", "main"), mainBefore);
+      assert.equal(configOf(p.target), configOf(p.aside), "the link's target's config was written");
+      assert.equal(landed.ok, false);
+      assert.match(
+        landed.ok ? "" : landed.reason,
+        /so the merge was neither committed nor rolled back, and no git was run through it\./,
+      );
+      assert.equal(landedAt(s.runId), null);
+    });
+  }
+
+  for (const [step, after] of [
+    ["`update-index --refresh`", (s: Scene) => theMergeTreeAfterTheMergeIn(s, s.slot)],
+    [
+      "`read-tree -m -u`",
+      (s: Scene) => (args: string[], cwd: string) =>
+        cwd === s.slot && args.includes("update-index") && args.includes("--refresh"),
+    ],
+  ] as const) {
+    it(`opens no merge past a squash through a link at the slot planted as ${step}'s first probe step exits`, async () => {
+      const s = await pastSquash(`resolve-past-squash-probe-${slugOf(step)}`, { conflicting: true });
+      const p = atSlot(s);
+      const tip = git(s.repo, "rev-parse", s.branch);
+      watch = { ...p, atExitOf: theFirstProbeStepIn(s.slot, after(s)) };
+
+      const outcome = await land.resolveConflicts(s.runId);
+
+      assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+      assert.deepEqual(resolvers, [], "a resolver was spawned after the link was planted");
+      assert.deepEqual(through, [], `a probe step ran through the link for ${step}`);
       assert.equal(git(p.target, "rev-parse", s.branch), tip, "the branch moved in the link's target");
       assert.equal(outcome.ok, false);
       assert.match(
