@@ -356,10 +356,12 @@ describe("assistCredentialPipes — the credential an assist's Bash cannot read 
  * The same link reads Bedrock's and Foundry's credentials: measured on 2.1.319
  * against a loopback Bedrock stub, one `grep` over `/proc/[0-9]*\/environ`
  * found `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`
- * and `ANTHROPIC_FOUNDRY_API_KEY` in the judge's shells, `bwrap` and `socat`.
- * Each wrong answer here is silent the other way too: a credential taken from a
- * judge that signs in with it leaves a Bedrock- or Foundry-billed install's
- * every review failing "Could not load credentials".
+ * and `ANTHROPIC_FOUNDRY_API_KEY` in the judge's shells, `bwrap` and `socat`,
+ * and a validator's links printed the Anthropic-on-AWS key, the Foundry token,
+ * the five Azure secrets and the two Google tokens. Each wrong answer here is
+ * silent the other way too: a credential taken from a judge that signs in with
+ * it leaves a Bedrock-, Anthropic-on-AWS- or Foundry-billed install's every
+ * review failing "Could not load credentials".
  */
 describe("assistProviderCredentials — the provider credentials a judge is spawned with", () => {
   const AWS = {
@@ -367,7 +369,24 @@ describe("assistProviderCredentials — the provider credentials a judge is spaw
     AWS_SECRET_ACCESS_KEY: "aws-secret",
     AWS_SESSION_TOKEN: "aws-session",
   };
-  const OTHERS = { AWS_BEARER_TOKEN_BEDROCK: "bedrock-secret", ANTHROPIC_FOUNDRY_API_KEY: "foundry-secret" };
+  // Everything a Foundry judge can sign in with: its key, its token, and what
+  // `DefaultAzureCredential` reads when it has neither.
+  const FOUNDRY = {
+    ANTHROPIC_FOUNDRY_API_KEY: "foundry-secret",
+    ANTHROPIC_FOUNDRY_AUTH_TOKEN: "foundry-token",
+    AZURE_CLIENT_SECRET: "azure-client-secret",
+    AZURE_CLIENT_CERTIFICATE_PASSWORD: "azure-certificate-password",
+    AZURE_PASSWORD: "azure-password",
+    IDENTITY_HEADER: "app-service-identity-header",
+    MSI_SECRET: "machine-learning-secret",
+  };
+  const OTHERS = {
+    AWS_BEARER_TOKEN_BEDROCK: "bedrock-secret",
+    ANTHROPIC_AWS_API_KEY: "anthropic-aws-secret",
+    ...FOUNDRY,
+    CLOUDSDK_AUTH_ACCESS_TOKEN: "gcloud-token",
+    GOOGLE_OAUTH_ACCESS_TOKEN: "google-oauth-token",
+  };
 
   it("takes a Bedrock judge's keys out of its environment to be served, with what would outrank the endpoint", () => {
     const { env, awsKeys } = assistProviderCredentials({
@@ -404,8 +423,16 @@ describe("assistProviderCredentials — the provider credentials a judge is spaw
     assert.deepEqual(bedrock.env, { NODE_ENV: "test", CLAUDE_CODE_USE_BEDROCK: " ON ", AWS_BEARER_TOKEN_BEDROCK: "bedrock-secret" });
     assert.equal(bedrock.awsKeys, null);
     const foundry = assistProviderCredentials({ NODE_ENV: "test", CLAUDE_CODE_USE_FOUNDRY: "yes", ...AWS, ...OTHERS });
-    assert.deepEqual(foundry.env, { NODE_ENV: "test", CLAUDE_CODE_USE_FOUNDRY: "yes", ANTHROPIC_FOUNDRY_API_KEY: "foundry-secret" });
+    assert.deepEqual(foundry.env, { NODE_ENV: "test", CLAUDE_CODE_USE_FOUNDRY: "yes", ...FOUNDRY });
     assert.equal(foundry.awsKeys, null);
+    const anthropicAws = assistProviderCredentials({ NODE_ENV: "test", CLAUDE_CODE_USE_ANTHROPIC_AWS: "1", ...OTHERS });
+    assert.deepEqual(anthropicAws.env, { NODE_ENV: "test", CLAUDE_CODE_USE_ANTHROPIC_AWS: "1", ANTHROPIC_AWS_API_KEY: "anthropic-aws-secret" });
+    // Google's default credentials read neither Google token, so a judge
+    // billed against Google keeps nothing here.
+    for (const google of [{ CLAUDE_CODE_USE_VERTEX: "1" }, { CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: "1" }]) {
+      const { env } = assistProviderCredentials({ NODE_ENV: "test", ...google, ...OTHERS });
+      assert.deepEqual(env, { NODE_ENV: "test", ...google }, `switch ${JSON.stringify(google)}`);
+    }
   });
 });
 
