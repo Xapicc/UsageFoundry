@@ -331,6 +331,12 @@ The git this app runs and the filter probe in front of it, landing, delivery and
 | `promptArgv.test.ts` |  |
 | `tmpdirNotice.test.ts` |  |
 
+## [What keeps a judge asking its AWS key endpoint](testing/assist-aws-endpoint-pins.md)
+
+| Test file | Also in |
+|---|---|
+| `review.test.ts` | [argv] |
+
 ## [Names a dropped child runs, and what the chat child loads](testing/chat-child-lookups-and-config.md)
 
 | Test file | Also in |

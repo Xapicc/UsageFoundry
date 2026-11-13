@@ -1571,6 +1571,12 @@ export interface AssistPlace {
  * still printed, the reach a work cycle keeps
  * (`docs/agent/security/assist-read-boundary.md`).
  *
+ * And, for a judge that signs in from a container-credentials endpoint, which
+ * is how `spawnAssist` hands one its AWS keys, nothing ahead of that endpoint:
+ * `awsEndpointPins` in the `env`, and no `awsCredentialExport` or
+ * `awsAuthRefresh`, emptied as `apiKeyHelper` is, because a checkout's own
+ * export signed the judge in instead and left the keys for its `Bash`.
+ *
  * Always emitted, a stock install's argv included: the write set is withheld
  * where no managed sandbox exists, but a stock install's checkout redirects the
  * credential exactly as any other's does. One flag for all of it, because the
@@ -1583,6 +1589,7 @@ export function assistSettingsArgs(
   place: AssistPlace,
 ): string[] {
   const isPlan = permissionMode === "plan";
+  const awsPins = awsEndpointPins(spawnEnv);
   const readBoundary = cycleReadBoundary({
     workspaceRoots: place.workspaceRoots,
     writableRoots: sandbox?.sandbox.filesystem.allowWrite ?? null,
@@ -1594,7 +1601,7 @@ export function assistSettingsArgs(
   return [
     "--settings",
     JSON.stringify({
-      env: cycleEnvPins(spawnEnv),
+      env: { ...cycleEnvPins(spawnEnv), ...awsPins },
       ...(sandbox
         ? {
             sandbox: {
@@ -1612,8 +1619,84 @@ export function assistSettingsArgs(
         : {}),
       disableAllHooks: true,
       apiKeyHelper: "",
+      ...(awsPins ? { awsCredentialExport: "", awsAuthRefresh: "" } : {}),
     }),
   ];
+}
+
+/**
+ * What 2.1.319 reads ahead of an AWS SDK chain's container provider, and holds
+ * no credential: each is pinned to the spawn environment's value, blank
+ * included. Read out of the binary, not each driven: the skips and the host
+ * switch make the Bedrock, Mantle and Anthropic-on-AWS clients sign with
+ * something other than the chain, or with nothing; a profile and a web
+ * identity are links ahead of the container provider; and the last three pick
+ * the URL it asks and the token it asks with.
+ */
+const AWS_SIGN_IN_STEERS = [
+  "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+  "CLAUDE_CODE_SKIP_MANTLE_AUTH",
+  "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH",
+  "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+  "AWS_PROFILE",
+  "AWS_WEB_IDENTITY_TOKEN_FILE",
+  "AWS_ROLE_ARN",
+  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+  "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+] as const;
+
+/**
+ * The credentials read ahead of the same provider: the bearer and the
+ * Anthropic-on-AWS key outrank the chain, the keys are its first link, and the
+ * token is what the provider asks with. Pinned blank where the spawn
+ * environment holds none and left alone where it holds one, because a pin is
+ * on the argv, which every process can read (`cycleEnvPins`).
+ */
+const AWS_SIGN_IN_CREDENTIALS = [
+  "AWS_BEARER_TOKEN_BEDROCK",
+  "ANTHROPIC_AWS_API_KEY",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+] as const;
+
+/**
+ * The chain's profile files. Unset, the SDK reads them under `$HOME/.aws`, and
+ * a judge's `HOME` is the agents' own, which a work cycle on a stock install
+ * writes, so unset is pinned to a file that names no profile.
+ */
+const AWS_SHARED_FILES = ["AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"] as const;
+
+/**
+ * The `env` pins that keep a judge which signs in from a container-credentials
+ * endpoint signing in from it, or null for a judge that does not.
+ *
+ * Because `serveAwsKeysOnce` answers once, whoever asks first, and a judge
+ * signed in some other way never asks, so the keys wait for its `Bash`, which
+ * on a stock install reaches loopback. Measured on 2.1.319, direct, on stock
+ * against a loopback Bedrock stub: a checkout's `.claude/settings.json`
+ * naming `AWS_BEARER_TOKEN_BEDROCK`, `CLAUDE_CODE_SKIP_BEDROCK_AUTH`,
+ * `AWS_PROFILE` for a profile under `$HOME/.aws` or
+ * `AWS_SHARED_CREDENTIALS_FILE` for a file it commits, and a `[default]`
+ * profile under `$HOME/.aws` with no settings at all, each signed the judge in
+ * instead, and its `Bash` fetched the keys with the URL and token in its own
+ * environment. With these pins and the emptied export (`assistSettingsArgs`)
+ * every one signed in with the served keys and that fetch got no connection.
+ *
+ * Keyed on the URL rather than on whether this server serves the keys, so a
+ * judge on an operator's own container endpoint is held to it the same way.
+ * What a pin cannot hold is in `docs/agent/security/assist-aws-endpoint.md`.
+ */
+function awsEndpointPins(spawnEnv: Readonly<Record<string, string | undefined>>): Record<string, string> | null {
+  if (!spawnEnv.AWS_CONTAINER_CREDENTIALS_FULL_URI) return null;
+  return Object.fromEntries([
+    ...AWS_SIGN_IN_STEERS.map((name) => [name, spawnEnv[name] ?? ""] as const),
+    ...AWS_SIGN_IN_CREDENTIALS.filter((name) => !spawnEnv[name]).map((name) => [name, ""] as const),
+    // `||` rather than `??`: the SDK reads an empty path as unset, too.
+    ...AWS_SHARED_FILES.map((name) => [name, spawnEnv[name] || "/dev/null"] as const),
+  ]);
 }
 
 /**
@@ -1922,9 +2005,10 @@ export interface AwsKeyEndpoint {
  * Once rather than for the judge's life, because on a stock install the
  * judge's `Bash` reaches loopback; under the managed sandbox it reached
  * nothing on the host's. What once leaves open is a judge whose CLI never
- * asks, so the keys wait for whoever does: a checkout that plants a bearer in
- * its settings' `env` signs it in with that, and on stock its `Bash` then
- * fetched the keys (`docs/agent/security/assist-read-boundary.md`).
+ * asks, so the keys wait for whoever does. Each way a checkout or a stock
+ * cycle was measured to sign the judge in otherwise is pinned off in its
+ * `--settings` (`awsEndpointPins`); what a pin cannot hold is in
+ * `docs/agent/security/assist-aws-endpoint.md`.
  */
 export async function serveAwsKeysOnce(keys: AwsKeys): Promise<AwsKeyEndpoint> {
   let body: string | null = JSON.stringify({

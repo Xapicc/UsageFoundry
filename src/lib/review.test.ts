@@ -641,6 +641,100 @@ describe("assistSettingsArgs — the endpoint a checkout's settings cannot move"
 });
 
 /**
+ * The endpoint `spawnAssist` serves a judge's AWS keys from answers once,
+ * whoever asks first, so a judge signed in some other way leaves them for its
+ * `Bash`. Measured on 2.1.319 on a stock install: a checkout's planted bearer,
+ * skip switch, `AWS_PROFILE`, credentials file and `awsCredentialExport`, and a
+ * `[default]` profile in the agents' `$HOME/.aws`, each signed the judge in
+ * instead, and its `Bash` then fetched the keys. Nothing looks wrong when it
+ * happens: the judge signs in and completes.
+ */
+describe("assistSettingsArgs — what keeps a judge asking its AWS key endpoint", () => {
+  const nowhere: AssistPlace = { cwd: "/w/repo", repoRoot: null, folderRepo: null, workspaceRoots: [] };
+  const endpointEnv = {
+    AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://127.0.0.1:1/",
+    AWS_CONTAINER_AUTHORIZATION_TOKEN: "Bearer endpoint-secret",
+  };
+  const overlayOf = (args: string[]) =>
+    JSON.parse(args[args.indexOf("--settings") + 1]) as {
+      env: Record<string, string>;
+      awsCredentialExport?: unknown;
+      awsAuthRefresh?: unknown;
+    };
+
+  it("pins every other AWS sign-in off for the judge spawnAssist serves keys to", async () => {
+    const { env, awsKeys } = assistProviderCredentials({
+      NODE_ENV: "test",
+      CLAUDE_CODE_USE_BEDROCK: "1",
+      AWS_ACCESS_KEY_ID: "AKIAEXAMPLE",
+      AWS_SECRET_ACCESS_KEY: "aws-secret",
+    });
+    assert.ok(awsKeys);
+    const endpoint = await serveAwsKeysOnce(awsKeys);
+    try {
+      const settings = overlayOf(assistSettingsArgs(null, { ...env, ...endpoint.env }, "acceptEdits", nowhere));
+      for (const name of [
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "AWS_PROFILE",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+        "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+      ]) {
+        assert.equal(settings.env[name], "", `${name} is left to the checkout`);
+      }
+      assert.equal(settings.env.AWS_CONTAINER_CREDENTIALS_FULL_URI, endpoint.env.AWS_CONTAINER_CREDENTIALS_FULL_URI);
+      // Blank would mean `$HOME/.aws`, where the `[default]` profile was planted.
+      assert.equal(settings.env.AWS_CONFIG_FILE, "/dev/null");
+      assert.equal(settings.env.AWS_SHARED_CREDENTIALS_FILE, "/dev/null");
+      // The empty string, as `apiKeyHelper` is: the checkout's export ran otherwise.
+      assert.equal(settings.awsCredentialExport, "");
+      assert.equal(settings.awsAuthRefresh, "");
+    } finally {
+      endpoint.close();
+    }
+  });
+
+  it("never puts the endpoint's token, or a credential the environment holds, on the argv", () => {
+    // `/proc/<pid>/cmdline` is readable by every process, and the token is all
+    // the endpoint asks for.
+    const args = assistSettingsArgs(
+      null,
+      { ...endpointEnv, AWS_BEARER_TOKEN_BEDROCK: "bearer-secret", ANTHROPIC_AWS_API_KEY: "aws-api-secret" },
+      "plan",
+      nowhere,
+    );
+    assert.doesNotMatch(args.join(" "), /secret/);
+    assert.equal("AWS_BEARER_TOKEN_BEDROCK" in overlayOf(args).env, false);
+  });
+
+  it("pins the spawn environment's own profile and files rather than blanking them", () => {
+    const { env } = overlayOf(
+      assistSettingsArgs(
+        null,
+        { ...endpointEnv, AWS_PROFILE: "operator", AWS_SHARED_CREDENTIALS_FILE: "/etc/aws/credentials", AWS_CONFIG_FILE: "" },
+        "plan",
+        nowhere,
+      ),
+    );
+    assert.equal(env.AWS_PROFILE, "operator");
+    assert.equal(env.AWS_SHARED_CREDENTIALS_FILE, "/etc/aws/credentials");
+    // The SDK reads an empty path as unset, so it is `$HOME/.aws` as well.
+    assert.equal(env.AWS_CONFIG_FILE, "/dev/null");
+  });
+
+  it("adds nothing for a judge that signs in some other way", () => {
+    const settings = overlayOf(
+      assistSettingsArgs(null, { CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: "operator" }, "plan", nowhere),
+    );
+    assert.deepEqual(Object.keys(settings.env), [...PINNED_CYCLE_ENV]);
+    assert.equal("awsCredentialExport" in settings, false);
+    assert.equal("awsAuthRefresh" in settings, false);
+  });
+});
+
+/**
  * The resolver runs `acceptEdits`, which asks before a read leaves its checkout
  * and so refuses one in a `-p` child, unless an allow rule covers the path. A
  * bare `Grep` or `Glob` covers every path: measured on 2.1.319 through

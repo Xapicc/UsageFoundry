@@ -91,6 +91,14 @@ This page is the second part of the index at [security.md](security.md), which s
 - What it costs is a judge that checks by running things.
 - What it does not cover.
 
+## [What keeps a judge asking its AWS key endpoint](security/assist-aws-endpoint.md)
+
+- A judge that signs in from a container-credentials endpoint has every other AWS sign-in pinned off in its one `--settings`, because the endpoint answers once and a judge signed in some other way leaves the keys for its `Bash`.
+- Answering only a connection the judge's CLI holds was the other candidate, and was not taken.
+- What it costs is an operator's AWS sign-in kept anywhere but the server's environment, for a judge served keys.
+- What it leaves.
+- What it does not cover.
+
 ## [Middleware, login and sessions](security/middleware-login-and-sessions.md)
 
 - A monitor must not be handed the credential that starts agents. (was line 27)
