@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, afterEach, before, describe, it } from "node:test";
+import { runLoopsEnded } from "../../../../../lib/runLoopsEnded";
 import type { ProposalInput } from "../../../../../lib/chat";
 import type { BudgetPolicy } from "../../../../../lib/budget";
 
@@ -139,9 +140,10 @@ afterEach(() => {
 });
 
 after(async () => {
-  // A run a regression let through is only held, but give anything a tick to
-  // fall over before the directory it works in is removed.
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // A run a regression let through is only held, but wait out anything that
+  // started before the directory it works in is removed, leaving the handle
+  // open for `runLoopsEnded`'s reason.
+  await runLoopsEnded();
   delete process.env.WORKSPACE_ROOTS;
   fs.rmSync(root, { recursive: true, force: true });
 });
