@@ -9,7 +9,14 @@ import { knowledgeIndex, parseNote } from "./knowledge";
 import { costOf, resolvePrice } from "./pricing";
 import { holdoutOf } from "./priorReads";
 import { childCredentials, privilegeSeparated } from "./privsep";
-import { reviewEnv } from "./review";
+import {
+  assistCredentialPipes,
+  assistProviderCredentials,
+  reviewEnv,
+  serveAwsKeysOnce,
+  writeCredentialPipes,
+  type AssistCredentialPipes,
+} from "./review";
 import { readTokens } from "./transcripts";
 import { VAULT_SKILL_BASE } from "./vaultSkill";
 
@@ -878,11 +885,20 @@ interface ChildOutcome {
  * that lives in the vault, which runs can write, so running it with the
  * server's authority would hand any run that edits `_Meta/` the server's
  * authority too. The gate is `claude`, whose credential is written 0600 by the
- * agents' uid and is unreadable to anybody else. `reviewEnv` is the environment
- * a reviewer gets, for a reviewer's reason: no token this app holds has any
- * business in either.
+ * agents' uid and is unreadable to anybody else.
+ *
+ * `spawnWith` is what `assistCredentialPipes` returns: the environment, and
+ * each credential to write to its own pipe from fd 3. Which environment is
+ * each caller's decision, because the two children need different things
+ * (`searchEnv`, `runGate`).
  */
-function runChild(command: string, args: readonly string[], cwd: string, timeoutMs: number): Promise<ChildOutcome> {
+function runChild(
+  command: string,
+  args: readonly string[],
+  cwd: string,
+  timeoutMs: number,
+  spawnWith: AssistCredentialPipes,
+): Promise<ChildOutcome> {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -896,10 +912,16 @@ function runChild(command: string, args: readonly string[], cwd: string, timeout
     };
     const child = spawn(command, [...args], {
       cwd,
-      env: reviewEnv(),
+      env: spawnWith.env,
       ...childCredentials(),
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "pipe", ...spawnWith.values.map((): "pipe" => "pipe")],
     });
+    writeCredentialPipes(child, spawnWith.values);
+    // Asked for as pipes above. The credential pipes cost `spawn` the overload
+    // whose type knew that, so it is checked rather than asserted.
+    if (!child.stdout || !child.stderr) {
+      throw new Error(`${command} was spawned without the stdout and stderr pipes it asked for`);
+    }
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGTERM");
@@ -917,6 +939,55 @@ function runChild(command: string, args: readonly string[], cwd: string, timeout
     child.on("error", (err) => finish({ code: null, error: err.message }));
     child.on("close", (code) => finish({ code, error: null }));
   });
+}
+
+/**
+ * Run the gate with its credentials handed over the way a judge's are
+ * (`spawnAssist`): the API key and OAuth token on pipes, each provider
+ * credential it does not sign in with taken out, and AWS keys served once from
+ * loopback rather than spawned with it.
+ *
+ * It has no tools, so nothing inside it reads its own environment back. What
+ * can is any other process at its uid (`/proc/<pid>/environ` on Linux), and
+ * that is the uid every work cycle runs at. What a judge keeps in its
+ * environment the gate keeps too, for the same reasons: `ANTHROPIC_AUTH_TOKEN`
+ * (`ASSIST_CREDENTIAL_PIPES`) and the env-only provider credential under its
+ * own switch (`ENV_ONLY_PROVIDER_CREDENTIALS`). The gate's `--setting-sources ""`
+ * leaves no settings file to turn a switch on, so the environment says which it
+ * signs in with, as a judge's pinned `--settings` do.
+ */
+async function runGate(command: string, args: readonly string[], cwd: string): Promise<ChildOutcome> {
+  const { env, awsKeys } = assistProviderCredentials(reviewEnv());
+  if (!awsKeys) return runChild(command, args, cwd, GATE_TIMEOUT_MS, assistCredentialPipes(env));
+  const endpoint = await serveAwsKeysOnce(awsKeys);
+  try {
+    return await runChild(command, args, cwd, GATE_TIMEOUT_MS, assistCredentialPipes({ ...env, ...endpoint.env }));
+  } finally {
+    endpoint.close();
+  }
+}
+
+/**
+ * Which of the agents' variables the vault's search is started with: these,
+ * and every `LC_*`.
+ *
+ * Named rather than stripped, because the script is run-written and needs no
+ * credential at all. Spawned with `reviewEnv`, which keeps what a judge signs
+ * in with and whatever a stack exports, a run that rewrote
+ * `_Meta/vault_search.py` had the operator's key and every provider credential
+ * in the next run's search, where printing them is one line. `PATH` is how
+ * `python3` is found by name, as the skill has an agent run it; the rest are
+ * Python's own start-up. A script that needs more fails its search on the
+ * run's log, which is the direction for this to fail in.
+ */
+const SEARCH_ENV_NAMES = new Set(["PATH", "HOME", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR"]);
+
+function searchEnv(): NodeJS.ProcessEnv {
+  // Cast because Next's types make `NODE_ENV` required on every `ProcessEnv`,
+  // and the script has no use for it.
+  return Object.fromEntries(
+    Object.entries(reviewEnv()).filter(([name]) => SEARCH_ENV_NAMES.has(name) || name.startsWith("LC_")),
+  ) as unknown as NodeJS.ProcessEnv;
 }
 
 /**
@@ -966,7 +1037,7 @@ async function askGate(
     ...promptArgs(prompt),
   ];
   const cli = spawnCommand(CLAUDE_BIN, args);
-  const out = await runChild(cli.command, cli.args, cwd, GATE_TIMEOUT_MS);
+  const out = await runGate(cli.command, cli.args, cwd);
   if (out.timedOut) throw new Error(`the gate gave no answer in ${GATE_TIMEOUT_MS / 1000}s`);
   if (out.error) throw new Error(`the gate could not start: ${out.error}`);
   let result: Record<string, unknown>;
@@ -1007,7 +1078,13 @@ async function searchVault(script: string, vaultRoot: string, query: string): Pr
   // `-B` as the skill has it: this child runs at the agents' uid outside any
   // sandbox, and the bytecode of the module the script imports is the one
   // thing it would otherwise write into the vault.
-  const out = await runChild("python3", ["-B", script, "--json", "-n", String(PER_QUERY), query], vaultRoot, SEARCH_TIMEOUT_MS);
+  const out = await runChild(
+    "python3",
+    ["-B", script, "--json", "-n", String(PER_QUERY), query],
+    vaultRoot,
+    SEARCH_TIMEOUT_MS,
+    { env: searchEnv(), values: [] },
+  );
   if (out.timedOut) throw new Error(`the vault's search gave no answer in ${SEARCH_TIMEOUT_MS / 1000}s`);
   if (out.code !== 0) throw new Error(`the vault's search exited ${out.code}: ${oneLine(out.stderr, 300)}`);
   return readSearchHits(out.stdout);

@@ -130,6 +130,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - It is resolved once per segment, before the loop, and only for a segment that opens a conversation.
 - Who is never considered, so is in neither arm.
 - Both children run as the agents' uid, and neither is a fifth kind of agent child.
+- The search is spawned with no credential and almost nothing else, and the gate gets its credentials the way a judge does.
 - Its cost is priced by this app, recorded on the run, and kept out of `runs.spent_usd`.
 - The arm is `vaultPointerHoldout(runId)`, and it must never change.
 
