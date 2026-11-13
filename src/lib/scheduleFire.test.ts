@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
+import { runLoopsEnded } from "./runLoopsEnded";
 import type { WorkflowGraph } from "./workflowGraph";
 
 /**
@@ -84,10 +85,9 @@ before(async () => {
 });
 
 after(async () => {
-  // `runOrigin.test.ts`' reason: the control's run fails in the background on
-  // the missing `claude`, and closing the handle under it turns that into an
-  // unhandled rejection about this file rather than the code.
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // The control's run fails in the background on the missing `claude`: waited
+  // out, and the handle left open under it, for `runLoopsEnded`'s reason.
+  await runLoopsEnded();
   delete process.env.WORKSPACE_ROOTS;
   fs.rmSync(root, { recursive: true, force: true });
 });

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
+import { runLoopsEnded } from "./runLoopsEnded";
 import type { CreateRunInput, RunRow } from "./orchestrator";
 
 /**
@@ -98,9 +99,9 @@ before(async () => {
 
 after(async () => {
   Date.now = realNow;
-  // `createRun` ends in `promoteQueued`; given a tick, and the handle left open,
-  // for `runOrigin.test.ts`'s reason.
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // `createRun` ends in `promoteQueued`; waited out, and the handle left open,
+  // for `runLoopsEnded`'s reason.
+  await runLoopsEnded();
   delete process.env.WORKSPACE_ROOTS;
   fs.rmSync(root, { recursive: true, force: true });
 });

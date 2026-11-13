@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
+import { runLoopsEnded } from "./runLoopsEnded";
 import type { WorkflowGraph, WorkflowNode } from "./workflowGraph";
 
 /**
@@ -102,41 +103,11 @@ after(async () => {
   // fixed tick: under a full suite's load a 50 ms tick ended with the loop still
   // making its checkout under `workspace/`, and the removal below met an entry
   // made after it had listed the directory (ENOTEMPTY, 2026-11-10). The handle
-  // is left **open**: closing it out from under that work turns a run that was
-  // always going to fail into an unhandled rejection about a closed database,
-  // which is a failure about this file rather than the code.
+  // is left **open**, for `runLoopsEnded`'s reason.
   await runLoopsEnded();
   delete process.env.WORKSPACE_ROOTS;
   fs.rmSync(root, { recursive: true, force: true });
 });
-
-/**
- * Until every run loop this process started has written its ending.
- *
- * The orchestrator's own registry rather than the `runs` rows, because
- * `beforeEach` deletes every row between cases, so a loop an earlier case
- * started can still be working with no row left to say so. `startRun` enters it
- * in the same synchronous stretch as the claim that marks the row `running`,
- * and leaves it only after its last status write, so an empty registry means
- * nothing of this file's is still writing under `workspace/`.
- */
-async function runLoopsEnded(): Promise<void> {
-  // `orchestrator.ts` keeps the registry on `globalThis` and exports nothing
-  // that reads it; the key and its `Map` shape are the ones it declares.
-  const loops = (globalThis as unknown as { __ufRunLoops?: Map<string, unknown> })
-    .__ufRunLoops;
-  if (loops === undefined) return;
-  const deadline = Date.now() + 10_000;
-  while (loops.size > 0) {
-    if (Date.now() >= deadline) {
-      const live: string[] = [...loops.keys()].map(
-        (id) => `${id} (${orch.getRun(id)?.status ?? "no row"})`,
-      );
-      assert.fail(`run loops still live 10 s into teardown: ${live.join(", ")}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
 
 /**
  * A folder claim is a folder claim: two of these cases point at the same
