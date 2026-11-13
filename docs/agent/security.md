@@ -205,6 +205,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - Every assist's `Bash` is denied the workspace slots, and reads back its checkout and its repository's `.git`, through a work cycle's read lists beside its write set.
 - What a granted command can still read is accepted: the paths outside the slots, and on a stock install whatever its processes open.
 - A judge's own key reaches its child on a pipe and never in its environment, because a link in its checkout reads `/proc`.
+- A judge is spawned with no provider credential its switch does not sign it in with, and with no AWS keys at all, because the same link reads them.
 - What a judge can still read of a credential is left open, and on a stock install that includes the login this install bills against.
 - What it does not cover.
 
