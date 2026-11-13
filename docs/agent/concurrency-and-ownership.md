@@ -30,6 +30,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
   - The loops are given a bounded grace
   - A land in flight at the signal is waited for in that same grace, and nothing signals it
   - Sharing the grace is not a clock on the merge
+  - A delivery is gated and waited on as a land is
   - Then whatever they did not finish is mopped up
   - The handler's one line counts the cycles recovered by either path
   - None of it runs while Next's own handler is on

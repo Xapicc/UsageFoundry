@@ -60,7 +60,7 @@ and legibility is the whole of what the operator was missing.
   (`docs/agent/conventions.md`).
 - **A card on the Settings page**, not a pane — `14-` needs no destination and
   `08-` §6 already refused a tenth one (`panes.ts:12-16`,
-  `ui-density-audit.md:159`, `:160-161`). A `ListGroup` of entries with a state
+  `ui-density-audit/vocabulary.md` §1.2 item 1, which was `ui-density-audit.md:159`, `:160-161` before the 2026-11-13 split). A `ListGroup` of entries with a state
   badge, inside the seven affordances.
 - **Optional, and it is the tier-2 half of `14-` §5:** a `requiredTools: string[]`
   on `Settings` and on `run_templates`, checked **before the spawn and never at

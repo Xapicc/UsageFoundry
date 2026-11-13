@@ -70,7 +70,7 @@ that shape with a different payload, and the shape is known to work.
   `src/app/api/plugins/route.ts:62` is and for the identical reason: the request
   that changed what every agent can reach belongs on the audit log.
 - **A Settings section, not a pane.** `08-` §6 settled that there is no tenth
-  pane (`panes.ts:12-16`, `ui-density-audit.md:159`, `:161`), and the plugins
+  pane (`panes.ts:12-16`, `ui-density-audit/vocabulary.md` §1.2 item 1, which was `ui-density-audit.md:159`, `:161` before the 2026-11-13 split), and the plugins
   section is the precedent for an operator-declared list living in Settings
   (`src/app/settings/page.tsx:109`, `:3359`). Cards, a `ListGroup` and a
   `Disclosure` are three of the seven affordances.

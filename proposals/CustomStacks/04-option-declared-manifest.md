@@ -40,7 +40,7 @@ it does so without giving anyone a shell.
   is the ninth — a tenth destination has no digit, and a row without one is a row
   two of the four readers cannot describe"* (`panes.ts:14-16`). That is a cost
   this option carries rather than a detail of it, and `08-terminal-problem.md` §6
-  and `docs/agent/ui-density-audit.md:159` later refuse a tenth pane outright —
+  and `docs/agent/ui-density-audit/vocabulary.md` §1.2 item 1 (`ui-density-audit.md:159` before the 2026-11-13 split) later refuse a tenth pane outright —
   the one thing in this option a later file overturns.
 - **The reconciler** — and this is the design's one hard question, §"Where the
   reconcile runs" below.

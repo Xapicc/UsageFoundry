@@ -200,7 +200,7 @@ resting on one unmeasured fact**, and the measurement costs a single work cycle.
 ## What in the operator's idea should not be built
 
 **The Terminal pane, as described, should not be built.** Not the pane — there is
-no tenth slot for it (`panes.ts:12-16`, `ui-density-audit.md:159`, `:160-161`) —
+no tenth slot for it (`panes.ts:12-16`, `ui-density-audit/vocabulary.md` §1.2 item 1, which was `ui-density-audit.md:159`, `:160-161` before the 2026-11-13 split) —
 and not the shell behind it. The container's CLI the operator wants to reach is
 already reachable, from the machine they are already logged into, with more
 capability than any in-container terminal could have: `docker compose exec` can

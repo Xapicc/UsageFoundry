@@ -73,7 +73,7 @@ quoted in [00-problem.md](00-problem.md).
 **The surface is no longer later**: [01e-operator-surface.md](01e-operator-surface.md)
 answers it, and the answer is **not a pane** - a `Tools` section on Settings plus
 a sub-route for one stack's receipt, on the ban's own replacement sentence
-(`docs/agent/ui-density-audit.md:162`). The original Terminal request is refused
+(`docs/agent/ui-density-audit/vocabulary.md` §1.2 item 1, `ui-density-audit.md:162` before the 2026-11-13 split). The original Terminal request is refused
 in `08-terminal-problem.md` and nothing here reopens it.
 
 ## The five requirements
@@ -362,7 +362,7 @@ the one that mattered was **this validation file miscounting its own scope**.
 Two findings against the tree are recorded
 and **not** fixed, because this is a proposal: `CLAUDE.md`'s pointer to the
 `globalThis` shape trap names `orchestrator.ts:373` and the trap is at
-`:10870-10873`, and `docs/agent/ui-density-audit.md:159` still calls `panes.ts`
+`:10870-10873`, and `docs/agent/ui-density-audit.md:159` (at `68a8aa7`; the sentence is now §1.2 item 1 of `docs/agent/ui-density-audit/vocabulary.md` and has been reworded since) still calls `panes.ts`
 ten rows where it is eleven.
 
 **`02-` through `18-` were deliberately not re-validated and many are stale.**

@@ -630,7 +630,7 @@ convention to follow"* (`CLAUDE.md`).
 
 | Not built | Why | Where it is argued |
 |---|---|---|
-| a tenth pane, or a Terminal in any form | eleven rows against nine digits; new destinations are sub-routes | `01e-` §2, `docs/agent/ui-density-audit.md:159-162` |
+| a tenth pane, or a Terminal in any form | eleven rows against nine digits; new destinations are sub-routes | `01e-` §2, `docs/agent/ui-density-audit/vocabulary.md` §1.2 item 1 (`ui-density-audit.md:159-162` before the 2026-11-13 split) |
 | an install, retry or remove button | `/api/settings` is reachable with the master key | `01e-` §7, `01a-` §6 |
 | a `stacks` table | the receipts are the state and they are per boot | `01a-` §7, `14-` §7 |
 | per-run, per-folder or per-template stack selection | all three doors are closed by name | `01d-` §3 |

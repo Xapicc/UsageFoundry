@@ -226,7 +226,7 @@ rule is the one thing a reader has to get right about it.
 `grep -c "href:" src/components/shell/panes.ts` returns **11** at `68a8aa7`, and
 `panes.ts:14-18` says so in its own words: *"**Nine is the ceiling** — ⌘1…⌘9 is
 nine digits and the list is eleven rows — so the last **two** rows have no digit
-at all."* `docs/agent/ui-density-audit.md:159` still reads *"`panes.ts` is ten
+at all."* `docs/agent/ui-density-audit.md:159` (at `68a8aa7`; the sentence is now §1.2 item 1 of `docs/agent/ui-density-audit/vocabulary.md` and has been reworded since) still reads *"`panes.ts` is ten
 rows against ⌘1–⌘9"*.
 
 **The ban is not weakened by being stale - it is strengthened**, and `01e-` §2

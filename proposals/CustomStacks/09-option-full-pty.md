@@ -66,7 +66,7 @@ surface this app already ships behind the same cookie.*
   (`serverLock.ts:441-444`), never through `jsonMaybeGzipped` on the stream half
   (`stream/route.ts:41-51`).
 - **UI**: xterm.js in a **sub-route** — `/settings/terminal` — never a tenth pane
-  (`08-` §6, `panes.ts:12-16`, `ui-density-audit.md:159`, `:161`). The scrollback
+  (`08-` §6, `panes.ts:12-16`, `ui-density-audit/vocabulary.md` §1.2 item 1, which was `ui-density-audit.md:159`, `:161` before the 2026-11-13 split). The scrollback
   region is `ui/Log`'s shape (`Log.tsx:39-54`); the composer-below-scroller layout
   is `/chat`'s (`chat/page.tsx:721-731`).
 - **A new table** `terminal_commands` with its own cap — never `auditMutation`
