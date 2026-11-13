@@ -1322,15 +1322,7 @@ async function spawnAssistWith(id: string, req: SpawnedAssist, env: NodeJS.Proce
       stdio: ["ignore", "pipe", "pipe", ...credentials.values.map((): "pipe" => "pipe")],
       detached: getSettings().killProcessGroup && process.platform !== "win32",
     });
-    credentials.values.forEach((value, index) => {
-      const pipe = child.stdio[ASSIST_FIRST_CREDENTIAL_FD + index];
-      if (!(pipe instanceof Writable)) return;
-      // A child that dies before reading makes this write fail with EPIPE, and
-      // an unhandled stream error would take the server down. Its exit already
-      // settles the assist as failed, with its stderr.
-      pipe.on("error", () => {});
-      pipe.end(value);
-    });
+    writeCredentialPipes(child, credentials.values);
     // Asked for as pipes above. The credential pipes cost `spawn` the overload
     // whose type knew that, so it is checked rather than asserted.
     if (!child.stdout || !child.stderr) {
@@ -1790,6 +1782,24 @@ export function assistCredentialPipes(env: NodeJS.ProcessEnv): AssistCredentialP
     values.push(value);
   }
   return { env: spawnEnv, values };
+}
+
+/**
+ * Write each of `values` to the pipe `assistCredentialPipes` named for it, on
+ * a child spawned with one `"pipe"` slot per value after its stdio. Shared by
+ * every child handed a credential that way, so the descriptor layout is known
+ * in one place.
+ */
+export function writeCredentialPipes(child: ChildProcess, values: readonly string[]): void {
+  values.forEach((value, index) => {
+    const pipe = child.stdio[ASSIST_FIRST_CREDENTIAL_FD + index];
+    if (!(pipe instanceof Writable)) return;
+    // A child that dies before reading makes this write fail with EPIPE, and
+    // an unhandled stream error would take the server down. Its exit already
+    // settles it as failed, with its stderr.
+    pipe.on("error", () => {});
+    pipe.end(value);
+  });
 }
 
 /**
