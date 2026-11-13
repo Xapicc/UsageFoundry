@@ -641,6 +641,116 @@ describe("Land and Deliver ask before every child git spawns for a write, its pr
   });
 });
 
+describe("Land's undo asks before every child git spawns for a write, its probe steps included", () => {
+  const theUndoSentence = /so the merge was neither committed nor rolled back, and no git was run through it\./;
+
+  /** What the target of a link holds, as the copy of the checkout it is. */
+  const stateOf = (repo: string) => ({
+    main: git(repo, "rev-parse", "main"),
+    status: git(repo, "status", "--porcelain"),
+    config: configOf(repo),
+  });
+
+  it("aborts nothing through a link planted as the abort's first probe step exits", async () => {
+    const s = scene("land-abort-probe");
+    // The branch adds a file the operator's checkout ignores, so the status
+    // reads clean, `--no-overwrite-ignore` makes git refuse the merge, and
+    // `unwind` follows it.
+    fs.writeFileSync(path.join(s.slot, "new.txt"), "branch\n");
+    git(s.slot, "add", "new.txt");
+    git(s.slot, "commit", "-qm", "the run adds a file");
+    fs.appendFileSync(path.join(s.repo, ".git", "info", "exclude"), "new.txt\n");
+    fs.writeFileSync(path.join(s.repo, "new.txt"), "the operator's\n");
+    const p = atRepo(s);
+    // `conflictedFiles`' read is the last child before the abort.
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(s.repo, (args, cwd) => cwd === s.repo && args.includes("--diff-filter=U")),
+    };
+
+    const landed = await land.landRun(s.runId, "merge");
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(landed)}`);
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.deepEqual(stateOf(p.target), stateOf(p.aside), "the link's target changed");
+    assert.equal(landed.ok, false);
+    assert.match(landed.ok ? "" : landed.reason, theUndoSentence);
+  });
+
+  it("retries the abort through no link planted as the retry's first probe step exits", async () => {
+    const s = scene("land-abort-retry-probe");
+    // `main` has a commit of its own, so the merge is a real one. Held at the
+    // index lock, git writes MERGE_HEAD and stops, and the abort needs the
+    // lock too: it is refused, and `unwind` waits and asks again.
+    fs.writeFileSync(path.join(s.repo, "main-only.txt"), "main\n");
+    git(s.repo, "add", "main-only.txt");
+    git(s.repo, "commit", "-qm", "main moves on");
+    fs.writeFileSync(path.join(s.repo, ".git", "index.lock"), "");
+    const p = atRepo(s);
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(s.repo, (args, cwd) => cwd === s.repo && args.includes("--abort")),
+    };
+
+    const landed = await land.landRun(s.runId, "merge");
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(landed)}`);
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.deepEqual(stateOf(p.target), stateOf(p.aside), "the link's target changed");
+    assert.equal(landed.ok, false);
+    assert.match(landed.ok ? "" : landed.reason, theUndoSentence);
+  });
+
+  it("resets nothing through a link planted as the reset's first probe step exits", async () => {
+    const s = scene("land-reset-probe");
+    // Another process holds `main`'s ref: the squash stages the branch's tree,
+    // its commit is refused, and `reset --merge` takes the staging back out.
+    fs.writeFileSync(path.join(s.repo, ".git", "refs", "heads", "main.lock"), "");
+    const p = atRepo(s);
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(s.repo, (args, cwd) => cwd === s.repo && args.includes("commit")),
+    };
+
+    const landed = await land.landRun(s.runId, "squash");
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(landed)}`);
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.notEqual(git(p.target, "status", "--porcelain"), "", "the copy holds no squash to be reset");
+    assert.deepEqual(stateOf(p.target), stateOf(p.aside), "the squash was reset in the link's target");
+    assert.equal(landed.ok, false);
+    assert.match(landed.ok ? "" : landed.reason, theUndoSentence);
+  });
+
+  it("takes a fast-forward back out through no link planted as the undo's first probe step exits", async () => {
+    const s = scene("land-undo-ff-probe");
+    // Another process holds `main`'s ref: git writes the branch's tree into
+    // the checkout, then cannot move `main`, and leaves no merge to abort.
+    fs.writeFileSync(path.join(s.repo, ".git", "refs", "heads", "main.lock"), "");
+    const p = atRepo(s);
+    // The abort finds no merge. After it, `unwind` reads MERGE_HEAD and then
+    // `checkoutStateOf` does, which is the last child before the undo.
+    const theCheckoutReadAfterTheAbort = () => {
+      let aborted = false;
+      let reads = 0;
+      return (args: string[], cwd: string) => {
+        aborted ||= cwd === s.repo && args.includes("--abort");
+        return aborted && cwd === s.repo && args.includes("MERGE_HEAD") && ++reads === 2;
+      };
+    };
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.repo, theCheckoutReadAfterTheAbort()) };
+
+    const landed = await land.landRun(s.runId, "merge");
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(landed)}`);
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.notEqual(git(p.target, "status", "--porcelain"), "", "the copy holds no fast-forward to be taken back out");
+    assert.deepEqual(stateOf(p.target), stateOf(p.aside), "the fast-forward was taken back out of the link's target");
+    assert.equal(landed.ok, false);
+    assert.match(landed.ok ? "" : landed.reason, theUndoSentence);
+  });
+});
+
 /** The resolution's `run_reviews` row once it has settled, or null when none was written. */
 async function settled(runId: string): Promise<{ status: string; error: string | null } | null> {
   const read = () =>
@@ -660,6 +770,15 @@ const theMergeIn = (slot: string) => (args: string[], cwd: string) =>
 /** `markerlessRefusal`'s read of the stages git left: the last git before the resolver is spawned. */
 const theStagesReadIn = (checkout: string) => (args: string[], cwd: string) =>
   cwd === checkout && args.includes("ls-files") && args.includes("-u") && args.includes("-z");
+
+/** The tip read `startResolution` takes after `resolveCheckout`, whose status read in the slot comes first. */
+const theTipReadAfterTheCheckout = (s: Scene) => {
+  let slotRead = false;
+  return (args: string[], cwd: string) => {
+    slotRead ||= cwd === s.slot && args.includes("status");
+    return slotRead && cwd === s.repo && args.includes(`refs/heads/${s.branch}`);
+  };
+};
 
 describe("a conflict resolution re-proves its checkout and repository before the resolver and its commit", () => {
   for (const where of ["slot", "repository root"] as const) {
@@ -1089,6 +1208,118 @@ describe("a conflict resolution re-proves its checkout and repository before eve
   });
 });
 
+describe("a conflict resolution asks before every child git spawns for a write, its probe steps included", () => {
+  const noMergeOpened = /the checkout this resolution works in, is no longer a directory in the checkout store, so no merge was opened in it and no git was run through it\.$/;
+  const notRolledBack = /the checkout this resolution works in, is no longer a directory in the checkout store, so the merge was not rolled back and no git was run through it/;
+  const notCommitted = /so the resolution was not committed and nothing was rolled back through it/;
+
+  it("opens no merge through a link at the slot planted as the merge's first probe step exits", async () => {
+    const s = scene("resolve-merge-probe", { conflicting: true });
+    const p = atSlot(s);
+    const tip = git(s.repo, "rev-parse", s.branch);
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.slot, theTipReadAfterTheCheckout(s)) };
+
+    const outcome = await land.resolveConflicts(s.runId);
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+    assert.deepEqual(resolvers, []);
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(git(p.target, "rev-parse", s.branch), tip, "the branch moved in the link's target");
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.reason, noMergeOpened);
+    assert.equal(await settled(s.runId), null, "a resolution was recorded as started");
+  });
+
+  it("aborts nothing through a link at the slot planted as an unresolvable merge's abort's first probe step exits", async () => {
+    const s = scene("resolve-unresolvable-probe", { conflicting: true });
+    // An untracked file in the slot that `main` now tracks: the merge stops
+    // before writing anything and leaves no conflict to resolve.
+    fs.writeFileSync(path.join(s.repo, "new.txt"), "main\n");
+    git(s.repo, "add", "new.txt");
+    git(s.repo, "commit", "-qm", "main adds a file");
+    fs.writeFileSync(path.join(s.slot, "new.txt"), "untracked\n");
+    const p = atSlot(s);
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(s.slot, (args, cwd) => cwd === s.slot && args.includes("--diff-filter=U")),
+    };
+
+    const outcome = await land.resolveConflicts(s.runId);
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(outcome.ok, false);
+    const reason = outcome.ok ? "" : outcome.reason;
+    assert.match(reason, /^git could not merge main into uf\/resolve-unresolvable-probe: /);
+    assert.match(reason, notRolledBack);
+  });
+
+  it("rolls nothing back through a link at the slot planted as the rollback's abort's first probe step exits", async () => {
+    const s = scene("resolve-rollback-probe", { conflicting: true, markerless: true });
+    const p = atSlot(s);
+    const tip = git(s.repo, "rev-parse", s.branch);
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.slot, theStagesReadIn(s.slot)) };
+
+    const outcome = await land.resolveConflicts(s.runId);
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+    assert.deepEqual(resolvers, [], "a resolver was spawned on a markerless conflict");
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(git(p.target, "rev-parse", s.branch), tip, "the branch moved in the link's target");
+    assert.equal(outcome.ok, false);
+    const reason = outcome.ok ? "" : outcome.reason;
+    assert.match(reason, /git left none in 1 file\./);
+    assert.match(reason, notRolledBack);
+    assert.equal(await settled(s.runId), null, "a resolution was recorded as started");
+  });
+
+  it("stages nothing through a link at the slot planted as after's add's first probe step exits", async () => {
+    const s = scene("resolve-add-probe", { conflicting: true });
+    const p = atSlot(s);
+    const tip = git(s.repo, "rev-parse", s.branch);
+    // The last child before the resolver is spawned, and `after`'s `add` is the next.
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.slot, theStagesReadIn(s.slot)) };
+
+    const outcome = await land.resolveConflicts(s.runId);
+    const row = await settled(s.runId);
+
+    assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.reason);
+    assert.deepEqual(resolvers, [s.slot], "the resolver was not spawned in the checkout expected");
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(git(p.target, "rev-parse", s.branch), tip, "the resolution was committed through the link");
+    assert.equal(git(p.target, "status", "--porcelain"), git(p.aside, "status", "--porcelain"), "the link's target was staged");
+    assert.equal(row?.status, "failed");
+    assert.match(row?.error ?? "", notCommitted);
+  });
+
+  it("commits nothing through a link at the slot planted as after's commit's first probe step exits", async () => {
+    const s = scene("resolve-commit-probe", { conflicting: true });
+    const p = atSlot(s);
+    const tip = git(s.repo, "rev-parse", s.branch);
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(
+        s.slot,
+        (args, cwd) => cwd === s.slot && args.includes("ls-files") && args.includes("-u") && !args.includes("-z"),
+      ),
+    };
+
+    const outcome = await land.resolveConflicts(s.runId);
+    const row = await settled(s.runId);
+
+    assert.equal(outcome.ok, true, outcome.ok ? "" : outcome.reason);
+    assert.ok(isPlanted(p), "the link was never planted, so the window was not exercised");
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(git(p.target, "rev-parse", s.branch), tip, "the resolution was committed through the link");
+    assert.equal(row?.status, "failed");
+    const error = row?.error ?? "";
+    assert.match(error, notCommitted);
+    // The commit never ran, so the sentence is the ask's and not a failed commit's.
+    assert.doesNotMatch(error, /could not be committed/);
+  });
+});
+
 describe("Land and a conflict resolution past a squash re-prove before each write", () => {
   /**
    * `scene`'s run, squash-landed into `main`, and a second link of its chain
@@ -1277,6 +1508,85 @@ describe("Land and a conflict resolution past a squash re-prove before each writ
       assert.equal(await settled(s.runId), null, "a resolution was recorded as started");
     });
   }
+
+  it("opens no merge past a squash through a link at the slot planted as the merge's first probe step exits", async () => {
+    const s = await pastSquash("resolve-past-squash-probe-first-merge", { conflicting: true });
+    const p = atSlot(s);
+    const tip = git(s.repo, "rev-parse", s.branch);
+    watch = { ...p, atExitOf: theFirstProbeStepIn(s.slot, theTipReadAfterTheCheckout(s)) };
+
+    const outcome = await land.resolveConflicts(s.runId);
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+    assert.deepEqual(resolvers, [], "a resolver was spawned after the link was planted");
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(git(p.target, "rev-parse", s.branch), tip, "the branch moved in the link's target");
+    assert.equal(outcome.ok, false);
+    assert.match(
+      outcome.ok ? "" : outcome.reason,
+      /the checkout this resolution works in, is no longer a directory in the checkout store, so no merge was opened in it and no git was run through it\.$/,
+    );
+    assert.equal(await settled(s.runId), null, "a resolution was recorded as started");
+  });
+
+  it("stages no conflict past a squash through a link at the slot planted as the stages' first probe step exits", async () => {
+    const s = await pastSquash("resolve-past-squash-probe-index-info", { conflicting: true });
+    const p = atSlot(s);
+    const tip = git(s.repo, "rev-parse", s.branch);
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(s.slot, (args, cwd) => cwd === s.slot && args.includes("read-tree")),
+    };
+
+    const outcome = await land.resolveConflicts(s.runId);
+
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+    assert.deepEqual(resolvers, [], "a resolver was spawned after the link was planted");
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(git(p.target, "rev-parse", s.branch), tip, "the branch moved in the link's target");
+    assert.equal(git(p.target, "status", "--porcelain"), git(p.aside, "status", "--porcelain"), "the link's target was staged");
+    assert.equal(outcome.ok, false);
+    assert.match(
+      outcome.ok ? "" : outcome.reason,
+      /the checkout this resolution works in, is no longer a directory in the checkout store, so the merge was not rolled back and no git was run through it/,
+    );
+    assert.equal(await settled(s.runId), null, "a resolution was recorded as started");
+  });
+
+  it("commits a clean merge past a squash through no link at the slot planted as the commit's first probe step exits", async () => {
+    const s = await pastSquash("resolve-past-squash-probe-clean-commit", { conflicting: true });
+    const p = atSlot(s);
+    const tip = git(s.repo, "rev-parse", s.branch);
+    // The preview this press took reads a conflict. Once the tip is read, `main`
+    // takes the change the branch makes, so the merge opened next is clean and
+    // `openMergePastSquash` commits it.
+    const afterTheTipRead = theTipReadAfterTheCheckout(s);
+    let agreed = false;
+    watch = {
+      ...p,
+      atExitOf: theFirstProbeStepIn(s.slot, (args, cwd) => {
+        if (!agreed && afterTheTipRead(args, cwd)) {
+          agreed = true;
+          fs.writeFileSync(path.join(s.repo, "shared.txt"), "the second link's\n");
+          git(s.repo, "commit", "-qam", "main makes the branch's change");
+        }
+        return cwd === s.slot && args.includes("read-tree");
+      }),
+    };
+
+    const outcome = await land.resolveConflicts(s.runId);
+
+    assert.ok(agreed, "main was not changed, so the merge was not clean");
+    assert.ok(isPlanted(p), `the link was never planted, so the window was not exercised: ${JSON.stringify(outcome)}`);
+    assert.deepEqual(resolvers, [], "a resolver was spawned after the link was planted");
+    assert.deepEqual(through, [], "a probe step ran through the link");
+    assert.equal(git(p.target, "rev-parse", s.branch), tip, "the merge was committed in the link's target");
+    assert.equal(outcome.ok, false);
+    assert.match(
+      outcome.ok ? "" : outcome.reason,
+      /the checkout this resolution works in, is no longer a directory in the checkout store, so the merge was not rolled back and no git was run through it/,
+    );
+  });
 
   /** `git count-objects -v` in `repo`, which an object written into its store changes. */
   const objectsIn = (repo: string) => git(repo, "count-objects", "-v");

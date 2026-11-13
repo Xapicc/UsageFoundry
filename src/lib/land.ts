@@ -2963,7 +2963,10 @@ export type Unwound = "restored" | "mid-merge" | "changed";
  * in the folder: through a link planted at it, each of these undos discards
  * the target's own staged or merged state. `"moved"` is the answer when it
  * says yes, with no more git run, and the land's half-made merge left where
- * it was made.
+ * it was made. Each write hands it to `git()` as `stands`, which asks it again
+ * before every child the write spawns, the probe's included: the steps after
+ * a link planted as one of them exited ran in the link's target first (board
+ * task `6f87ef6a`).
  *
  * Exported for `landUnwind.test.ts`, `conflictedFiles`' precedent: what has to
  * be pinned is what git does to a real checkout.
@@ -2974,18 +2977,19 @@ export async function unwind(
   wrote: boolean,
   hasMoved: () => boolean,
 ): Promise<Unwound | "moved"> {
+  const undoing = refusingWhenMoved(hasMoved);
   // Least of all these: a rollback killed part-way through leaves the
   // operator's own checkout mid-merge.
   if (strategy !== "squash") {
-    if (hasMoved()) return "moved";
     // Asked again while it meets the lock that refused the merge: given up
     // after one, a land left the checkout mid-merge, and the next row in the
     // queue walked into it.
-    let abort = await git(folder, ["merge", "--abort"], NO_CLOCK);
+    let abort = await git(folder, ["merge", "--abort"], { ...NO_CLOCK, stands: undoing.stands });
+    if (undoing.refusal()) return "moved";
     for (let tries = 1; !abort.ok && passingRefusal(abort.stderr) && tries < PASSING_ATTEMPTS; tries++) {
       await afterPassingRefusal(tries);
-      if (hasMoved()) return "moved";
-      abort = await git(folder, ["merge", "--abort"], NO_CLOCK);
+      abort = await git(folder, ["merge", "--abort"], { ...NO_CLOCK, stands: undoing.stands });
+      if (undoing.refusal()) return "moved";
     }
     if (abort.ok) return "restored";
     if (wrote) return (await resetDespiteRef(folder)) ? "restored" : "mid-merge";
@@ -3000,9 +3004,19 @@ export async function unwind(
     return undoFastForward(folder, hasMoved);
   }
   if (!wrote) return "restored";
-  if (hasMoved()) return "moved";
-  if ((await git(folder, ["reset", "--merge"], NO_CLOCK)).ok) return "restored";
+  const reset = await git(folder, ["reset", "--merge"], { ...NO_CLOCK, stands: undoing.stands });
+  if (undoing.refusal()) return "moved";
+  if (reset.ok) return "restored";
   return (await resetDespiteRef(folder)) ? "restored" : "changed";
+}
+
+/**
+ * `hasMoved` as `git()`'s `stands` for one of `unwind`'s writes, remembering
+ * whether it was the ask that stopped the call: a write it refused ran
+ * nothing, which `"moved"` says, and one git ran and failed is read as git's.
+ */
+function refusingWhenMoved(hasMoved: () => boolean) {
+  return askingBeforeEachChild(() => (hasMoved() ? "moved" : null));
 }
 
 /**
@@ -3048,8 +3062,9 @@ async function undoFastForward(
   hasMoved: () => boolean,
 ): Promise<"restored" | "changed" | "moved"> {
   if (!(await checkoutStateOf(folder)).dirty) return "restored";
-  if (hasMoved()) return "moved";
-  const undo = await git(folder, ["read-tree", "-m", "-u", "HEAD"], NO_CLOCK);
+  const undoing = refusingWhenMoved(hasMoved);
+  const undo = await git(folder, ["read-tree", "-m", "-u", "HEAD"], { ...NO_CLOCK, stands: undoing.stands });
+  if (undoing.refusal()) return "moved";
   return undo.ok && !(await checkoutStateOf(folder)).dirty ? "restored" : "changed";
 }
 
@@ -3345,10 +3360,12 @@ async function rollBackResolution(
   branch: string,
   tipBefore: string,
 ): Promise<Rollback> {
-  // Every caller has awaited git since the checkout was proved.
-  const moved = resolutionMovedRefusal(repoRoot, checkout, branch, "rollback");
+  // Every caller has awaited git since the checkout was proved, so `git()`
+  // asks again before each child it spawns for the abort, the probe's included.
+  const aborting = askingBeforeEachChild(() => resolutionMovedRefusal(repoRoot, checkout, branch, "rollback"));
+  const abort = await git(checkout.path, ["merge", "--abort"], { ...NO_CLOCK, stands: aborting.stands });
+  const moved = aborting.refusal();
   if (moved) return { clean: false, sentence: moved };
-  const abort = await git(checkout.path, ["merge", "--abort"], NO_CLOCK);
   const kept = await discardCheckout(repoRoot, checkout);
   if (kept) return { clean: false, sentence: `${kept} ${mergeMayBeOpen(checkout, branch)}` };
 
@@ -3696,10 +3713,14 @@ async function startResolution(
   // clean merge was written by no model. `-m` restates the subject git would
   // have written, because a message given to `merge` is the whole of it.
   const resolutionTrailers = runTrailers(run, { withModel: false });
-  const movedBeforeMerge = resolutionMovedRefusal(repoRoot, checkout, branch, "merge");
-  if (movedBeforeMerge) return { ok: false, reason: movedBeforeMerge };
+  // Asked before the merge's first child, with nothing awaited since the checkout
+  // was proved, and again before each child after it, the probe's included: a
+  // link planted as one probe step exited had the steps after it run in the
+  // link's target (board task `6f87ef6a`). A merge the ask refused opened
+  // nothing, which the sentence for one that did would not say.
+  const opening = askingBeforeEachChild(() => resolutionMovedRefusal(repoRoot, checkout, branch, "merge"));
   const merge = squashedAt
-    ? await openMergePastSquash(repoRoot, checkout.path, squashedAt, target, branch, resolutionTrailers)
+    ? await openMergePastSquash(repoRoot, checkout.path, squashedAt, target, branch, resolutionTrailers, opening.stands)
     : await git(
         checkout.path,
         [
@@ -3711,8 +3732,10 @@ async function startResolution(
           trailerParagraph(resolutionTrailers),
           target,
         ],
-        NO_CLOCK,
+        { ...NO_CLOCK, stands: opening.stands },
       );
+  const notOpened = opening.refusal();
+  if (notOpened) return { ok: false, reason: notOpened };
   if (merge.ok) {
     // The preview was stale — the branches agree after all. The merge commit is
     // real and useful: landing is now a fast-forward.
@@ -3733,9 +3756,11 @@ async function startResolution(
   const conflicted = await conflictedFiles(checkout.path);
   const unresolvable = unresolvableMerge(target, branch, merge.stderr, conflicted);
   if (unresolvable) {
-    const moved = resolutionMovedRefusal(repoRoot, checkout, branch, "rollback");
+    // `git()` asks it before each child it spawns for the abort, the probe's included.
+    const aborting = askingBeforeEachChild(() => resolutionMovedRefusal(repoRoot, checkout, branch, "rollback"));
+    await git(checkout.path, ["merge", "--abort"], { ...NO_CLOCK, stands: aborting.stands });
+    const moved = aborting.refusal();
     if (moved) return { ok: false, reason: `${unresolvable} ${moved}` };
-    await git(checkout.path, ["merge", "--abort"], NO_CLOCK);
     const kept = await discardCheckout(repoRoot, checkout);
     return { ok: false, reason: kept ? `${unresolvable} ${kept}` : unresolvable };
   }
@@ -3835,10 +3860,15 @@ async function startResolution(
       const staged = await git(
         checkout.path,
         ["add", "--", ...conflicted.map((p) => `:(top,literal)${p}`)],
-        NO_CLOCK,
+        {
+          ...NO_CLOCK,
+          stands: () => resolutionMovedRefusal(repoRoot, checkout, branch, "commit") === null,
+        },
       );
-      // The ask at the top covers `add` alone: it awaited, and so does each
-      // git below it.
+      // The ask at the top came before `add` with nothing awaited between, and
+      // `git()` asks it again before each child `add` spawns. This one is for
+      // the reads below it, and it also answers for an `add` that was refused:
+      // the same sentence, and the same path still moved.
       const movedAfterAdd = resolutionMovedRefusal(repoRoot, checkout, branch, "commit");
       if (movedAfterAdd) return { status: "failed" as const, error: movedAfterAdd };
       const unmerged = await git(checkout.path, ["ls-files", "-u"], NO_CLOCK);
@@ -3854,8 +3884,12 @@ async function startResolution(
       // leaves that with `# Conflicts:` comment lines after the `-m` paragraph
       // that already carries the trailers, so `--trailer` on top of it wrote
       // them twice, the second block not being last in the message.
-      const movedBeforeCommit = resolutionMovedRefusal(repoRoot, checkout, branch, "commit");
-      if (movedBeforeCommit) return { status: "failed" as const, error: movedBeforeCommit };
+      //
+      // Asked before the commit's first child, with nothing awaited since the
+      // reads above, and again before each child after it, the probe's included.
+      // A commit the ask refused made none, so it is not rolled back through the
+      // checkout it refused.
+      const committing = askingBeforeEachChild(() => resolutionMovedRefusal(repoRoot, checkout, branch, "commit"));
       const commit = await git(
         checkout.path,
         [
@@ -3865,8 +3899,10 @@ async function startResolution(
           "-m",
           trailerParagraph(resolutionTrailers),
         ],
-        NO_CLOCK,
+        { ...NO_CLOCK, stands: committing.stands },
       );
+      const movedBeforeCommit = committing.refusal();
+      if (movedBeforeCommit) return { status: "failed" as const, error: movedBeforeCommit };
       if (!commit.ok) {
         const rollback = await rollBackResolution(repoRoot, checkout, branch, tipBefore.stdout);
         return {
@@ -3928,6 +3964,12 @@ async function startResolution(
  * `after` and `merge --abort` each meet the state a `git merge` would leave.
  *
  * `ok` is `git merge`'s: true only once a clean merge has been committed.
+ *
+ * `standsForMerge` is the caller's proof of the checkout for the first write,
+ * which `git()` asks before every child it spawns for the merge. The caller
+ * reads what it refused with, so that a merge that never opened is not told as
+ * one that did; every write after it is asked here, and refused as a failed
+ * step the caller asks about again.
  */
 async function openMergePastSquash(
   repoRoot: string,
@@ -3936,12 +3978,13 @@ async function openMergePastSquash(
   target: string,
   branch: string,
   trailers: readonly Trailer[],
+  standsForMerge: () => boolean,
 ): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   // `--no-ff`, or a branch the target already contains would be moved onto it.
   const record = await git(
     checkoutPath,
     ["merge", "-s", "ours", "--no-ff", "--no-commit", target],
-    NO_CLOCK,
+    { ...NO_CLOCK, stands: standsForMerge },
   );
   if (!record.ok) return record;
   const failed = (stderr: string) => ({ ok: false, stdout: "", stderr });
@@ -3969,7 +4012,7 @@ async function openMergePastSquash(
   // Each write from here follows an awaited git, so each asks again first; the
   // caller asks once more on the failure a refusal returns, and stops there.
   //
-  // Both are also `git()`'s `stands`, asked before each child it spawns for the
+  // Each is also `git()`'s `stands`, asked before each child it spawns for the
   // write, the probe's included: the checkout's location is a probe site, but a
   // link planted as one probe step exited had the steps after it run in the
   // link's target first.
@@ -3991,13 +4034,14 @@ async function openMergePastSquash(
     return git(
       checkoutPath,
       ["commit", "-m", mergeSubject(target, branch), "-m", trailerParagraph(trailers)],
-      NO_CLOCK,
+      { ...NO_CLOCK, stands },
     );
   }
 
   const staged = await git(checkoutPath, ["update-index", "-z", "--index-info"], {
     ...NO_CLOCK,
     input: conflictStages(merged.output),
+    stands,
   });
   if (!staged.ok) return staged;
   // Git's own sentences about each path, one to a line, for `markerlessRefusal`.

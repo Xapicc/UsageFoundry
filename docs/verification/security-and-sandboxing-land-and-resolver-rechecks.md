@@ -327,13 +327,17 @@
   isolated run, with `landVerifyCommand` set to the test's `plantingCommand`
   script. Then `POST /api/runs/<id>/land`, and compare `git rev-parse main` in
   the copy and in the moved-aside checkout.
-- **A link planted inside `git()`'s probe window, for the writes that still ask
-  only ahead of it.** Land's, Deliver's and the resolver's listed in *Verified*
-  (board task `ad20f0a0`) ask before every child. `unwind`'s `merge --abort`
-  and `reset --merge`, `undoFastForward`'s `read-tree`, `rollBackResolution`'s
-  `merge --abort`, `startResolution`'s own merge, its abort of a merge with
-  nothing to resolve and `after`'s `add` and `commit`, and
-  `openMergePastSquash`'s `merge -s ours` and `update-index --index-info`
-  do not. Inferred from the code, not driven. Planting at the first probe
-  step in the folder after the child before each, as the cases above do, would
-  settle it.
+- **A link planted inside `git()`'s probe window, for the two slot switches.**
+  `runOnSwitchedBranch`'s `checkout` and `switchBack`'s ask `isSlotDirectory`
+  ahead of `git()` only. Every other write named here, and in [the
+  continuation](security-and-sandboxing-land-and-resolver-probe-steps.md),
+  asks before every child. Inferred from the code, not driven. Planting at the
+  first probe step in the slot after the child before each would settle it.
+- **Each door's `stands` between its `log` and its `ls-tree`.** Only the
+  handoff's was driven there. Land, Deliver and the two cards were driven
+  at the callee's first ask, and the callee's per-`ls-tree` ask is driven
+  directly, so a caller's argument that held for the first ask and not the
+  second would pass both. To settle it: plant the link as `seededOnBranch`'s
+  `log` exits in `landResolverRechecks.test.ts`' Land and Deliver scenes, on
+  a branch whose `.env` arrived after `landState`'s read, and read that no
+  `ls-tree` was spawned through it and the press refused.
