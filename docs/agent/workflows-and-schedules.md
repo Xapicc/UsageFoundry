@@ -5,7 +5,7 @@
 > whose violation is silent — nothing throws, nothing fails to typecheck.
 > **Read before editing src/lib/workflows.ts, schedules.ts, canvasGraph.ts.**
 
-The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one topic file per heading below. Find the rule by its lead claim and open the file its heading links to.
+The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one topic file per heading below. Find the rule by its lead claim and open the file its heading links to. A paragraph that only goes on with the rule above it (its figures, its limits, the tests that pin it) has no line of its own.
 
 ## [Workflow nodes and instantiation](workflows-and-schedules/nodes-and-instantiation.md)
 
@@ -46,6 +46,7 @@ The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one top
 - A halt that arrives before a branch's push refuses the push, and one that arrives after it lets it finish.
 - A shutdown holds a deliver block at its claim, and does not hold a merge block.
 - A branch refused because a land or a run holds its checkout is failed, not waited for, and that was decided.
+- Each of the merge block's save-time refusals was decided for delivery rather than copied.
 
 ## [Halting and status of a workflow instance](workflows-and-schedules/instance-lifecycle.md)
 

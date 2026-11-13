@@ -5,7 +5,7 @@
 > whose violation is silent — nothing throws, nothing fails to typecheck.
 > **Read before editing src/lib/land.ts, mergeQueue.ts, and resolveIsolation/ensureWorktree in orchestrator.ts.**
 
-Each paragraph now lives in the topic file its heading links to: find the rule by its claim below and open that one file. A line number cited elsewhere as `docs/agent/isolation-and-landing.md:N` counts lines of this file before it was split on 2026-09-27; each entry ends with the line its paragraph started on at the split, and a citation older than that may be off by a few lines.
+Each paragraph now lives in the topic file its heading links to: find the rule by its claim below and open that one file. A line number cited elsewhere as `docs/agent/isolation-and-landing.md:N` counts lines of this file before it was split on 2026-09-27; each entry ends with the line its paragraph started on at the split, and a citation older than that may be off by a few lines. A paragraph that only goes on with the rule above it (its figures, its limits, the tests that pin it) has no line of its own, and a bolded step or sub-claim under a lead is listed beneath it.
 
 ## [Worktrees, seeding and slots](isolation-and-landing/worktrees-and-branch-chains.md)
 
@@ -37,10 +37,14 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 
 ## [Commit trailers: which run wrote this](isolation-and-landing/commit-trailers.md)
 
-- A commit names its run, tasks, night and model in its message, and never in its author.
-- The app's own commits take their trailers where they are made; the agent's are stamped by this server after each cycle, with `interpret-trailers` over `commit-tree`.
-- Not a hook, and not at land: a stamp changes SHAs, and a review's `head_sha`, a verify proof and `squashBase` all read one.
-- What is never rewritten, and every commit that goes unlabelled and what says so.
+- Every commit on a run's branch used to carry the one identity the container is configured with, and now names its run, tasks, night and model in its message, and never in its author.
+- Two routes, split by who makes the commit.
+  - The app's own commits take their trailers where they are made.
+  - The agent's own commits are stamped by this server after the cycle that made them.
+- Why not a hook, and why not at land: a stamp changes SHAs, and a review's `head_sha`, a verify proof and `squashBase` all read one.
+- What `stampBranchCommits` never rewrites.
+- What it cannot cover, and what says so.
+- The stamp changes SHAs, so it runs where no SHA has been read.
 
 ## [Another git process in the operator's checkout](isolation-and-landing/another-git-in-the-checkout.md)
 
@@ -63,8 +67,15 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - The exclusion runs from the other side too, because `holdSlot` and `borrowSlot` only keep out what asks them (decided 2026-10-20, board tasks 92ffa0e0 and f6983243).
 - A pass is not recorded over a tree something wrote to.
 - The switch back is best effort and never a verdict.
-- What the check still cannot tell from the work, and the options not taken.
+- What the check still cannot tell from the work.
+- Options not taken, and why, for whoever reopens it.
 - Land and Deliver switch a slot a later run took over, as the block does (decided 2026-10-08, board task 4b2c2080; a concurrency change).
+  - The card says what the press will do.
+  - A press during another's switch is refused, not waited for.
+  - The merge queue is unchanged.
+  - The `landing` claim and the borrow compose without a cycle.
+  - The switch is undone before anything is merged.
+  - Two runs whose slots hold each other's branches are refused, not worked around.
 
 ## [Deliver, and what may leave](isolation-and-landing/deliver.md)
 

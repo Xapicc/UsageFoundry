@@ -50,6 +50,7 @@ The paragraphs themselves live in `docs/agent/taskboard/`, one topic file per he
 - `comment_on_task` takes a task id and is deliberately not held to `complete_task`'s rule, but a run is held to `get_my_task`'s scope.
 - The cap is stated where it is met, and a run that holds the task is not told to file a new one.
 - The comment count is on `TaskDTO` and is passed rather than read.
+- Notes that share a millisecond are ordered by `rowid`, never by `id`.
 
 ## [Dependencies between tasks](taskboard/task-dependencies.md)
 
@@ -112,6 +113,7 @@ The paragraphs themselves live in `docs/agent/taskboard/`, one topic file per he
 - The editor is never filled from a list row.
 - On an existing task, operator-only is its own press and never a field of the draft.
 - On an existing task, the project is sent only when the form changed it.
+- The mount root has its own spelling, `MOUNT_ROOT_FOLDER` (`"."`), and the picker offers it rather than the scan listing it.
 - The thread is drawn on the task's own page, and it does not poll either.
 - The task's own page draws the neighbourhood, and the canvas draws while the form writes.
 - The assembly is in `src/lib` rather than beside the component because a graph assembled wrongly draws a plausible picture — an arrow the wrong way round is a readable drawing of the opposite…
@@ -136,6 +138,7 @@ The paragraphs themselves live in `docs/agent/taskboard/`, one topic file per he
 - What the judge is shown is the branch, and uncommitted work is named as not delivered.
 - The validator is started where a reviewer is, and never in a slot that has stopped being the run's.
 - An unfinished verdict buys work cycles, and it may extend exactly one guard.
+- A branch diff, empty or not, is read beside commits the server finds already in its history, never beside the run's word.
 
 ## [The validator's budget, its verdict row and what kind of verifier it is](taskboard/completion-validation-verifier.md)
 
@@ -152,3 +155,4 @@ The paragraphs themselves live in `docs/agent/taskboard/`, one topic file per he
 - What this does not cover, so a person still closes these.
 - The measurement, 2026-11-08, and what it does and does not show.
 - The measurement for a diff with files, 2026-11-08, and what it does and does not show.
+- To measure again (the prompt is an instrument, so any edit to `historyEvidence` or the preamble needs it).

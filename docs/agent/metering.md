@@ -17,6 +17,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - Naming the plan is not setting a ceiling.
 - Reserved headroom is applied in exactly one place.
 - Codex's percentages are a second provider's reading, read through its own CLI, and they guard only Codex runs.
+- The toolbar's readout states the same two percentages as what is left, and adds no reading of its own.
 
 ## [Pricing, unpriced models and cache multipliers](metering/pricing.md)
 
@@ -58,6 +59,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - A killed cycle's spend is reconciled, into its own column.
 - The cycle in flight is on the row, in its own column, and it is not a count.
 - What a run is spending *now* is a third reading on the dashboard, never a correction to the meters.
+- A batch the ingest route read but could not write is answered 503 and logged, never 200.
 - Nothing a telemetry record says may lower a spend figure, because whoever posts it is not trusted to be the exporter.
 - A Codex run's spend is tokens wherever a report shows spend, and it is never folded into a dollar figure.
 - A loop's cost limit is checked on the guard figure and its card shows the floor with the pass blocks' turns added, and the card says so rather than showing the difference.
@@ -73,6 +75,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - The loop banks that reading into `spent_tokens_est` when the cycle did not report, and into nothing else.
 - A cycle no loop came back for is read from its thread's rollout, from where it began.
 - The ending says the count is understated, and the sentence outlives the segment that lost the flag.
+- What is not covered: a cycle whose `runIteration` throws rather than returns is dropped with its reading, and the in-flight request's tokens are never in a rollout.
 
 ## [Attribution by agent](metering/attribution.md)
 
@@ -89,6 +92,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 
 ## [Where the bill goes, and this engine against a script loop](metering/cost-measurements.md)
 
+- Winnow was removed on 2026-11-08.
 - Where a bill went, and why a token chart does not show it.
 - Why cache writes are half the bill, and why that is not a defect.
 - The cost follows from the multipliers rather than from any waste.

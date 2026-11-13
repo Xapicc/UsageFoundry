@@ -25,6 +25,7 @@ The paragraphs themselves live in `docs/agent/chat/`, one topic file per heading
 ## [Replacing and deciding proposals](chat/replacing-and-deciding-proposals.md)
 
 - A proposal still waiting can be replaced by a corrected one in a single tool call, and a decided one can never be.
+- Proposals that share a millisecond are ordered by `rowid`, never by `id`.
 - A replaced proposal is drawn in the decided list and nowhere else, and every count on the panel excludes it by construction rather than by remembering to.
 - A refused decision is drawn after the row it refused has gone.
 

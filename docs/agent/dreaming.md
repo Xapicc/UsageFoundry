@@ -8,7 +8,7 @@
 > The reasoning behind the shape is `git show a74a1bb:"proposals/implemented - Dreaming/"`, whose figures every
 > constant here comes from.
 
-This file is an index. Each line below is the lead claim of one paragraph, and the paragraph itself is in the topic file its heading links to.
+This file is an index. Each line below is the lead claim of one paragraph, and the paragraph itself is in the topic file its heading links to. A paragraph that only goes on with the rule above it (its figures, its limits, the tests that pin it) has no line of its own.
 
 ## [Two halves, the corpus, signatures and the write policy](dreaming/halves-and-write-policy.md)
 
@@ -28,6 +28,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 ## [The ledger: claiming, reconciling and retracting notes](dreaming/the-ledger.md)
 
 - The ledger is the retraction mechanism, and that is why the feature can ship.
+- What a person retracts with depends on the vault, and the Settings notice says both.
 - Signatures are claimed before the run writes, not after it reports.
 - `reconcileDreamingNotes` is keyed on the run and never on the night.
 - `reconcileDreamingNotes` maps `NOTE n` on the stored `prompt_item`, never on a row's position among the run's rows that are left.
