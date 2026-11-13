@@ -986,6 +986,62 @@ async function plantedAtGitSpawn(
   return planted;
 }
 
+/**
+ * Run `body`, and call `plant` as the first git child `matches` accepts
+ * exits. Not at its spawn, as `plantedAtGitSpawn` does: git finds its
+ * repository from the path of its working directory, re-read after it starts,
+ * so a link planted then races the child's own setup, which can meet the
+ * repository moved aside and the link not yet made and fail in git rather
+ * than in the check under test. At `exit` the read is whole, and nothing after
+ * it has run, because `spawnGit` settles on `close`, which follows. Returns
+ * that child's argv, or null when none matched.
+ */
+async function plantedAtGitExit(
+  matches: (cwd: string, args: string[]) => boolean,
+  plant: () => void,
+  body: () => Promise<unknown>,
+): Promise<string | null> {
+  const real = childProcess.spawn as (...args: unknown[]) => EventEmitter;
+  let matched = false;
+  let planted: string | null = null;
+  childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
+    const child = real(command, ...rest);
+    const args = (rest[0] as string[] | undefined) ?? [];
+    const cwd = (rest[1] as { cwd?: string } | undefined)?.cwd ?? "";
+    if (!matched && command === config.GIT_BIN && matches(cwd, args)) {
+      matched = true;
+      child.once("exit", () => {
+        planted = `${cwd}: git ${args.filter((arg) => !arg.includes("=")).join(" ")}`;
+        plant();
+      });
+    }
+    return child;
+  };
+  try {
+    await body();
+  } finally {
+    childProcess.spawn = real;
+  }
+  return planted;
+}
+
+/**
+ * The first probe step `git()` spawns in `cwd` once `after` has been spawned:
+ * the read that opens the filter probe of the next content call there, and so
+ * the first child between the caller's last ask and that call
+ * (`landResolverRechecks.test.ts`' helper of the name, for `plantedAtGitExit`).
+ */
+function theFirstProbeStepIn(cwd: string, after: (args: string[], cwd: string) => boolean) {
+  let armed = false;
+  return (at: string, args: string[]) => {
+    if (!armed) {
+      armed = after(args, at);
+      return false;
+    }
+    return at === cwd && args.includes("--show-cdup");
+  };
+}
+
 describe("a link planted at a switched slot once switchBlocker has read it", () => {
   const land = require("./land") as typeof import("./land");
 
@@ -1055,48 +1111,149 @@ describe("a link planted at a switched slot once switchBlocker has read it", () 
   });
 });
 
+/**
+ * A link planted at a switched slot **as a probe step of the switch's or the
+ * switch back's `checkout` exits**, which the ask ahead of `git()` cannot
+ * refuse: `checkout` is a probed subcommand, so `git()` awaits a `rev-parse`, a
+ * `config` and an `ls-files` first, and the steps after the plant ran in the
+ * link's target. Each `checkout` hands its ask to `git()` as `stands`.
+ */
+describe("a link planted at a switched slot as a probe step of its checkout exits", () => {
+  const land = require("./land") as typeof import("./land");
+  const SLOT_LINKED =
+    "the checkout is no longer a directory standing at its own path inside a workspace mount";
+
+  /** A finished run's branch, and the slot a later run took over and holds `holds` in. */
+  function switchedSlot(tag: string) {
+    const repo = makeRepo(path.join(tmp, "workspace", tag));
+    const slot = path.join(orchestrator.worktreeStore(repo)!, `${orchestrator.repoSlug(repo)}-1`);
+    const branch = `uf/${tag}`;
+    sh(repo, "worktree", "add", "-q", "-b", branch, slot);
+    fs.writeFileSync(path.join(slot, "work.txt"), "work\n");
+    sh(slot, "add", "-A");
+    sh(slot, "commit", "-q", "-m", "work");
+    const holds = `uf/later-${tag}`;
+    sh(slot, "switch", "-q", "-c", holds, "main");
+    const id = `switched-probe-${tag}`;
+    dbMod
+      .db()
+      .prepare(
+        `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations,
+                           created_at, finished_at, isolation, repo_root, worktree_path,
+                           worktree_branch, worktree_base, worktree_base_branch)
+         VALUES (?, ?, 'work', 'completed', '{"maxIterations":1}', 1, 1, ?, ?,
+                 'worktree', ?, ?, ?, ?, 'main')`,
+      )
+      .run(id, repo, Date.now(), Date.now(), repo, slot, branch, sh(repo, "rev-parse", "main"));
+    // Outside every checkout, because a file in the slot would be uncommitted work.
+    const marker = path.join(tmp, `${tag}-ran`);
+    const script = path.join(tmp, `${tag}-verify.js`);
+    fs.writeFileSync(script, `require("node:fs").writeFileSync(process.argv[2], process.cwd());\n`);
+    return {
+      slot,
+      branch,
+      holds,
+      marker,
+      far: path.join(tmp, `elsewhere-${tag}`),
+      run: orchestrator.getRun(id)!,
+      command: `${process.execPath} ${script} ${marker}`,
+    };
+  }
+
+  it("is not where the switch's checkout runs once its probe has begun", async () => {
+    const { slot, branch, holds, marker, far, run, command } = switchedSlot("probe-switch");
+    let through: string[] = [];
+    const outcomes: Array<Awaited<ReturnType<typeof land.verifyBranchForReview>>> = [];
+    // `switchBlocker`'s last child, then the next probe step in the slot: the
+    // first read of the switch's own `checkout`.
+    const firstStep = theFirstProbeStepIn(
+      slot,
+      (args, cwd) => cwd === slot && args.includes("diff-tree") && args.includes(`refs/heads/${branch}`),
+    );
+
+    const planted = await plantedAtGitExit(
+      firstStep,
+      () => {
+        linkSlotToAnotherCheckout(slot, far);
+        // So that a checkout of the run's branch sent through the link succeeds.
+        sh(far, "branch", branch);
+      },
+      async () => {
+        through = await gitSpawnedThrough(slot, far, async () => {
+          outcomes.push(await land.verifyBranchForReview(run, command));
+        });
+      },
+    );
+
+    assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+    assert.ok(planted!.includes("--show-cdup"), `planted at ${planted}, not at a probe step`);
+    assert.ok(fs.lstatSync(slot).isSymbolicLink(), "the fixture's link is gone");
+    assert.deepEqual(through, [], "git was run through the link after it was planted");
+    assert.equal(sh(far, "rev-parse", "--abbrev-ref", "HEAD"), holds, "the switch moved the far checkout's branch");
+    assert.equal(fs.existsSync(marker), false, "the verify command ran");
+    const [outcome] = outcomes;
+    assert.equal(outcome.passed, false, "a check whose slot became a link passed");
+    assert.match(
+      outcome.reason,
+      new RegExp(`It was not switched back to ${branch} for the check, because ${SLOT_LINKED}\\.`),
+    );
+  });
+
+  it("is not where the switch back's checkout runs once its probe has begun", async () => {
+    const { slot, branch, holds, marker, far, run, command } = switchedSlot("probe-back");
+    let through: string[] = [];
+    const outcomes: Array<Awaited<ReturnType<typeof land.verifyBranchForReview>>> = [];
+    // The switch back's own `status`, which follows its read of HEAD's branch and
+    // follows the command: the first probe step after it is the `checkout`'s.
+    let readHead = false;
+    const firstStep = theFirstProbeStepIn(slot, (args, cwd) => {
+      if (cwd !== slot || !fs.existsSync(marker)) return false;
+      if (args.includes("--abbrev-ref")) readHead = true;
+      return readHead && args.includes("status");
+    });
+    const warnings: string[] = [];
+    const realWarn = console.warn;
+    console.warn = (...parts: unknown[]) => void warnings.push(parts.join(" "));
+
+    let planted: string | null;
+    try {
+      planted = await plantedAtGitExit(
+        firstStep,
+        () => {
+          linkSlotToAnotherCheckout(slot, far);
+          sh(far, "branch", holds);
+          // Clean, so that nothing but the link's being followed can stop the
+          // switch back reading it as the command's leftovers.
+          fs.rmSync(path.join(far, ".bashrc"));
+        },
+        async () => {
+          through = await gitSpawnedThrough(slot, far, async () => {
+            outcomes.push(await land.verifyBranchForReview(run, command));
+          });
+        },
+      );
+    } finally {
+      console.warn = realWarn;
+    }
+
+    assert.ok(fs.existsSync(marker), "the verify command never ran, so the switch back was not reached");
+    assert.notEqual(planted, null, "the link was never planted, so this proves nothing");
+    assert.ok(planted!.includes("--show-cdup"), `planted at ${planted}, not at a probe step`);
+    assert.ok(fs.lstatSync(slot).isSymbolicLink(), "the fixture's link is gone");
+    assert.deepEqual(through, [], "git was run through the link after it was planted");
+    assert.equal(sh(far, "rev-parse", "--abbrev-ref", "HEAD"), branch, "the switch back moved the far checkout's branch");
+    assert.equal(outcomes[0].passed, true, `the check did not pass: ${JSON.stringify(outcomes[0])}`);
+    assert.deepEqual(
+      warnings,
+      [`A verify command left ${slot} on ${branch} rather than ${holds}: ${SLOT_LINKED}.`],
+      "a refused switch back was told as one git ran and failed",
+    );
+  });
+});
+
 describe("a link planted at a repository once seededOnBranch has read its log", () => {
   const land = require("./land") as typeof import("./land");
   const { repoPathFor } = require("./diff") as typeof import("./diff");
-
-  /**
-   * Run `body`, and call `plant` as the first git child `matches` accepts
-   * exits. Not at its spawn, as `plantedAtGitSpawn` does: git finds its
-   * repository from the path of its working directory, re-read after it starts,
-   * so a link planted then races the child's own setup, which can meet the
-   * repository moved aside and the link not yet made and fail in git rather
-   * than in the check under test. At `exit` the read is whole, and nothing after
-   * it has run, because `spawnGit` settles on `close`, which follows. Returns
-   * that child's argv, or null when none matched.
-   */
-  async function plantedAtGitExit(
-    matches: (cwd: string, args: string[]) => boolean,
-    plant: () => void,
-    body: () => Promise<unknown>,
-  ): Promise<string | null> {
-    const real = childProcess.spawn as (...args: unknown[]) => EventEmitter;
-    let matched = false;
-    let planted: string | null = null;
-    childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
-      const child = real(command, ...rest);
-      const args = (rest[0] as string[] | undefined) ?? [];
-      const cwd = (rest[1] as { cwd?: string } | undefined)?.cwd ?? "";
-      if (!matched && command === config.GIT_BIN && matches(cwd, args)) {
-        matched = true;
-        child.once("exit", () => {
-          planted = `${cwd}: git ${args.filter((arg) => !arg.includes("=")).join(" ")}`;
-          plant();
-        });
-      }
-      return child;
-    };
-    try {
-      await body();
-    } finally {
-      childProcess.spawn = real;
-    }
-    return planted;
-  }
 
   it("is not where the target's files are listed", async () => {
     const tag = "seeded-log";

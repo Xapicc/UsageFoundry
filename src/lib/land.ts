@@ -5388,17 +5388,24 @@ async function runOnSwitchedBranch(
   if (blocker) return notRun(unswitchedReason(taken, blocker, asker));
   // `slotState` proved the slot ahead of `switchBlocker`'s reads, each a child
   // of its own: a link planted while they ran would have the `checkout` below
-  // switch the far checkout's branch, and the command then run there.
-  if (!isSlotDirectory(slot)) return notRun(unswitchedReason(taken, SLOT_LINKED_WHY, asker));
+  // switch the far checkout's branch, and the command then run there. `git()`
+  // asks again before every child it spawns for the `checkout`, the probe's
+  // included, since a link planted as one probe step exited had the steps after
+  // it run in the link's target.
+  const switching = askingBeforeEachChild(() => (isSlotDirectory(slot) ? null : SLOT_LINKED_WHY));
 
   // `--no-overwrite-ignore` because git's default replaces an ignored file, and
   // a seeded `.env` or `local.settings.json` the later run holds at a path this
   // branch tracks would be overwritten here and deleted by the switch back. The
   // blocker above has already looked for the ones at a path the branch adds; this
   // is what refuses one written since that read, or one it did not name.
-  const switched = await git(slot, ["checkout", "-q", "--no-overwrite-ignore", branch, "--"], NO_CLOCK);
+  const switched = await git(slot, ["checkout", "-q", "--no-overwrite-ignore", branch, "--"], {
+    ...NO_CLOCK,
+    stands: switching.stands,
+  });
   if (!switched.ok) {
-    const why = `git would not switch it: ${checkoutRefusalLine(switched.stderr)}`;
+    // A refusal by the ask ran no `checkout`, so it is not told as one git refused.
+    const why = switching.refusal() ?? `git would not switch it: ${checkoutRefusalLine(switched.stderr)}`;
     return notRun(unswitchedReason(taken, why, asker));
   }
   try {
@@ -5424,7 +5431,8 @@ async function switchBack(slot: string, branch: string, holds: string): Promise<
     console.warn(`A verify command left ${slot} on ${branch} rather than ${holds}: ${why}.`);
   // Asked before each of the three, because this runs after the whole command
   // and a link planted at the slot since would have the `checkout` below switch
-  // the far checkout's branch rather than this one's.
+  // the far checkout's branch rather than this one's. The `checkout`'s is
+  // `git()`'s `stands`, which also asks before each of the probe's children.
   if (!isSlotDirectory(slot)) return left(SLOT_LINKED_WHY);
   const head = await headBranchOf(slot, NO_CLOCK);
   if (head.branch !== branch) return left("its HEAD was moved while the command ran");
@@ -5433,8 +5441,13 @@ async function switchBack(slot: string, branch: string, holds: string): Promise<
   if (!status.ok || status.stdout !== "") {
     return left("the command left uncommitted paths in it, or git could not read them");
   }
-  if (!isSlotDirectory(slot)) return left(SLOT_LINKED_WHY);
-  const back = await git(slot, ["checkout", "-q", "--no-overwrite-ignore", holds, "--"], NO_CLOCK);
+  const switching = askingBeforeEachChild(() => (isSlotDirectory(slot) ? null : SLOT_LINKED_WHY));
+  const back = await git(slot, ["checkout", "-q", "--no-overwrite-ignore", holds, "--"], {
+    ...NO_CLOCK,
+    stands: switching.stands,
+  });
+  const refused = switching.refusal();
+  if (refused) return left(refused);
   if (!back.ok) left(`git would not switch it back: ${checkoutRefusalLine(back.stderr)}`);
 }
 

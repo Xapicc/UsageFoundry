@@ -1,8 +1,8 @@
-# Verification: Security and sandboxing, the writes of Land's undo and a conflict resolution that ask before every git child
+# Verification: Security and sandboxing, the writes of Land's undo, a conflict resolution and the verify command's slot switch that ask before every git child
 
 [← Verification index](../verification.md)
 
-Kept apart from [security-and-sandboxing-land-and-resolver-rechecks.md](security-and-sandboxing-land-and-resolver-rechecks.md), which this continues and which was past 20 KB: its entry of 2026-11-13 (board task `ad20f0a0`) handed Land's merge and commit, `applyMergedTree`'s writes, Deliver's push and Commit's pair to `git()` as `stands`, and its open bullet named the writes below. Same harness (`landResolverRechecks.test.ts`, `theFirstProbeStepIn`).
+Kept apart from [security-and-sandboxing-land-and-resolver-rechecks.md](security-and-sandboxing-land-and-resolver-rechecks.md), which this continues and which was past 20 KB: its entry of 2026-11-13 (board task `ad20f0a0`) handed Land's merge and commit, `applyMergedTree`'s writes, Deliver's push and Commit's pair to `git()` as `stands`, and its open bullet named the writes below. Same harness (`landResolverRechecks.test.ts`, `theFirstProbeStepIn`), except for the slot switch's entry, which is on `slotLinkAfterCycle.test.ts`' with a copy of that helper.
 
 ## Verified
 
@@ -58,8 +58,47 @@ Kept apart from [security-and-sandboxing-land-and-resolver-rechecks.md](security
     compiled build and not in the source, run against `landResolverRechecks`
     and `landUnwind` rather than the whole suite.
 
+- **The verify command's two slot-switch `checkout`s ran a probe step in a
+  link's target when it was planted as one of their probe steps exited; each
+  now asks before every child, 2026-11-13.** Board task `fa4bd714`, git
+  2.39.5, Node 22.23.4, against `1837441a`.
+  - Two cases in `slotLinkAfterCycle.test.ts`' describe "a link planted at a
+    switched slot as a probe step of its checkout exits", on a recorded run
+    whose slot a later run holds, through `verifyBranchForReview`. The link
+    goes to another repository's checkout that has the run's branch name out,
+    planted as the first `--show-cdup` spawned in the slot exits after
+    `switchBlocker`'s `diff-tree` (the switch) or after the switch back's own
+    `status` (the switch back).
+  - Without the change (each `stands` off alone in the compiled `land.js`) both
+    failed on the first assertion: the probe's `config` read ran in the link.
+    Read past it with that assertion neutralised in a copy of the compiled
+    test, the `checkout` itself was not spawned through the link in either
+    case: the probe's own location watch refused it after that one read. The
+    far checkout's HEAD did not move and the verify command did not run, so
+    the write was already refused here, as the other doors' were. What
+    differed is the sentence: the switch said "git would not switch it: The
+    filter probe …" in place of the slot's clause, and the switch back's
+    warning said "git would not switch it back: The filter probe …".
+  - With the change nothing ran in the link or its target, the far HEAD stayed
+    where it was, the command did not run in the switch's case, and the
+    refusal is `unswitchedReason`'s ending "because the checkout is no longer
+    a directory standing at its own path inside a workspace mount" and, for the
+    switch back, a `console.warn` carrying that clause and not git's.
+  - Each `stands` switched off alone failed its own case, and the older case
+    whose synchronous ask `stands` replaced: "is not where the switch's checkout
+    runs" for the switch, "is not switched back through a link that lands after
+    its status is read" for the switch back. Nothing else failed across
+    `slotLinkAfterCycle`, `landAfterVerify`, `reviewBlockRun`, `deliverRun`,
+    `landResolverRechecks`, `midOperationSlot`, `mergeQueue` and `landGate`
+    (320 tests).
+  - Caveat: in-process harness, not run as root; the mutations are in the
+    compiled build and not in the source. The `checkout` measurement above is
+    not the one [the slot-step file's open
+    item](security-and-sandboxing-slot-step-rechecks.md) asks for, which is an
+    `update-ref`, so that item stands.
+
 ## Not yet verified by hand
 
 - **Through the built app and a real press, as root.** The item of that name in
   [the file this continues](security-and-sandboxing-land-and-resolver-rechecks.md)
-  covers these writes as well.
+  covers these writes, and the two slot switches', as well.
