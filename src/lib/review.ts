@@ -1322,15 +1322,7 @@ async function spawnAssistWith(id: string, req: SpawnedAssist, env: NodeJS.Proce
       stdio: ["ignore", "pipe", "pipe", ...credentials.values.map((): "pipe" => "pipe")],
       detached: getSettings().killProcessGroup && process.platform !== "win32",
     });
-    credentials.values.forEach((value, index) => {
-      const pipe = child.stdio[ASSIST_FIRST_CREDENTIAL_FD + index];
-      if (!(pipe instanceof Writable)) return;
-      // A child that dies before reading makes this write fail with EPIPE, and
-      // an unhandled stream error would take the server down. Its exit already
-      // settles the assist as failed, with its stderr.
-      pipe.on("error", () => {});
-      pipe.end(value);
-    });
+    writeCredentialPipes(child, credentials.values);
     // Asked for as pipes above. The credential pipes cost `spawn` the overload
     // whose type knew that, so it is checked rather than asserted.
     if (!child.stdout || !child.stderr) {
@@ -1876,6 +1868,24 @@ export function assistCredentialPipes(env: NodeJS.ProcessEnv): AssistCredentialP
 }
 
 /**
+ * Write each of `values` to the pipe `assistCredentialPipes` named for it, on
+ * a child spawned with one `"pipe"` slot per value after its stdio. Shared by
+ * every child handed a credential that way, so the descriptor layout is known
+ * in one place.
+ */
+export function writeCredentialPipes(child: ChildProcess, values: readonly string[]): void {
+  values.forEach((value, index) => {
+    const pipe = child.stdio[ASSIST_FIRST_CREDENTIAL_FD + index];
+    if (!(pipe instanceof Writable)) return;
+    // A child that dies before reading makes this write fail with EPIPE, and
+    // an unhandled stream error would take the server down. Its exit already
+    // settles it as failed, with its stderr.
+    pipe.on("error", () => {});
+    pipe.end(value);
+  });
+}
+
+/**
  * The provider switches under which a judge signs in with AWS keys, and the
  * keys themselves.
  *
@@ -1894,15 +1904,34 @@ const AWS_KEY_NAMES = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSIO
  * nowhere else, beside the switches under which a judge signs in with it.
  *
  * Read out of 2.1.319: the Bedrock and Mantle clients take the bearer from
- * `process.env` only, and the Foundry client its key, and the alternatives
- * each offers (`ANTHROPIC_CUSTOM_HEADERS`, `ANTHROPIC_FOUNDRY_AUTH_TOKEN`) are
- * variables too. So under its switch a judge keeps it where its `Bash` can
- * read it back, and that is left open
+ * `process.env` only, the Anthropic-on-AWS client its key, and the Foundry
+ * client its key or its token, and the alternative each offers,
+ * `ANTHROPIC_CUSTOM_HEADERS`, is a variable too. So under its switch a judge
+ * keeps it where its `Bash` can read it back, and that is left open
  * (`docs/agent/security/assist-read-boundary.md`).
+ *
+ * The five Azure variables are `DefaultAzureCredential`'s, which the CLI
+ * builds for a judge only under Foundry and only with neither Foundry
+ * variable set: a client secret, a certificate's password and a user's
+ * password for its environment source, and App Service's and Machine
+ * Learning's managed-identity secrets. Each signed a Foundry judge in against
+ * a loopback stub. gcloud's and Terraform's Google tokens sign no judge in at
+ * all: Vertex and Anthropic on Google Cloud take Google's default credentials,
+ * which read neither, and a Vertex judge with both and nothing else was not
+ * signed in. So no switch keeps them.
  */
 const ENV_ONLY_PROVIDER_CREDENTIALS = [
   ["AWS_BEARER_TOKEN_BEDROCK", ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_MANTLE"]],
+  ["ANTHROPIC_AWS_API_KEY", ["CLAUDE_CODE_USE_ANTHROPIC_AWS"]],
   ["ANTHROPIC_FOUNDRY_API_KEY", ["CLAUDE_CODE_USE_FOUNDRY"]],
+  ["ANTHROPIC_FOUNDRY_AUTH_TOKEN", ["CLAUDE_CODE_USE_FOUNDRY"]],
+  ["AZURE_CLIENT_SECRET", ["CLAUDE_CODE_USE_FOUNDRY"]],
+  ["AZURE_CLIENT_CERTIFICATE_PASSWORD", ["CLAUDE_CODE_USE_FOUNDRY"]],
+  ["AZURE_PASSWORD", ["CLAUDE_CODE_USE_FOUNDRY"]],
+  ["IDENTITY_HEADER", ["CLAUDE_CODE_USE_FOUNDRY"]],
+  ["MSI_SECRET", ["CLAUDE_CODE_USE_FOUNDRY"]],
+  ["CLOUDSDK_AUTH_ACCESS_TOKEN", []],
+  ["GOOGLE_OAUTH_ACCESS_TOKEN", []],
 ] as const;
 
 /**
@@ -1946,7 +1975,8 @@ export interface AssistProviderCredentials {
  * 2.1.319 through `startAssist` against a loopback Bedrock stub: a
  * validator's `grep -R` through such links printed the three AWS keys and
  * `ANTHROPIC_FOUNDRY_API_KEY` out of every one of those, and
- * `AWS_BEARER_TOKEN_BEDROCK` out of each under the managed sandbox.
+ * `AWS_BEARER_TOKEN_BEDROCK` out of each under the managed sandbox, as it did
+ * the nine further provider credentials the CLI's own scrub list names.
  * Under no switch that signs in with one, a credential does nothing for a
  * judge but sit there, so it goes. A judge's keys are not spawned with it at
  * all: served once from loopback, every request carried a SigV4 signature
