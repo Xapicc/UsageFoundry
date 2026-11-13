@@ -274,7 +274,7 @@ describe("settleOnExit", () => {
  * agents' `PATH` arrives, in the position it was put at.
  *
  * `reviewEnv()` is the whole of what the spawn site passes — the one `env` it
- * builds, with nothing taken from it but the provider credentials
+ * builds, with nothing taken from it but the credentials
  * `assistProviderCredentials` scopes, and nothing merged over it but an AWS
  * key endpoint's address and the credentials `assistCredentialPipes` moves
  * onto pipes, whose cases below pin that they touch no other variable — so
@@ -480,6 +480,50 @@ describe("assistProviderCredentials — the provider credentials a judge is spaw
     for (const [what, environment] of stillServed) {
       const { awsKeys } = assistProviderCredentials({ NODE_ENV: "test", ...AWS, ...environment });
       assert.deepEqual(awsKeys, { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "aws-secret", sessionToken: "aws-session" }, what);
+    }
+  });
+
+  /**
+   * The same links print every variable in a judge's environment, not only a
+   * provider's, and `reviewEnv`'s strip list closes this app's own names and
+   * nothing a registry, a secrets store or a webhook hands out. One of each
+   * kind the CLI's own scrub list names, beside what a judge does sign in with
+   * through no switch and the paths a provider signs in through, which stay.
+   */
+  it("takes every credential the CLI's scrub list names that signs no judge in, under every switch", () => {
+    const UNUSED = {
+      NODE_AUTH_TOKEN: "registry-token",
+      CARGO_REGISTRY_TOKEN: "cargo-token",
+      TWINE_PASSWORD: "pypi-password",
+      HF_TOKEN: "hugging-face-token",
+      VAULT_TOKEN: "vault-token",
+      SLACK_WEBHOOK_URL: "https://hooks.example/secret",
+      CLAUDE_CODE_OAUTH_REFRESH_TOKEN: "refresh-token",
+      CLAUDE_CODE_MEMORY_API_TOKEN: "memory-token",
+      SSH_SIGNING_KEY: "signing-key",
+    };
+    const SIGN_IN = {
+      ANTHROPIC_CUSTOM_HEADERS: "Authorization: Bearer gateway-token",
+      ANTHROPIC_IDENTITY_TOKEN: "oidc-token",
+      GOOGLE_APPLICATION_CREDENTIALS: "/secrets/google.json",
+      AWS_WEB_IDENTITY_TOKEN_FILE: "/var/run/aws-token",
+    };
+    for (const on of [{}, { CLAUDE_CODE_USE_BEDROCK: "1" }, { CLAUDE_CODE_USE_FOUNDRY: "1" }, { CLAUDE_CODE_USE_VERTEX: "1" }]) {
+      const { env } = assistProviderCredentials({ NODE_ENV: "test", ...on, ...UNUSED, ...SIGN_IN });
+      assert.deepEqual(env, { NODE_ENV: "test", ...on, ...SIGN_IN }, `switch ${JSON.stringify(on)}`);
+    }
+  });
+
+  it("leaves the AWS container provider's bearer to an AWS judge alone", () => {
+    // A Bedrock judge on ECS or EKS signs in with it; without that switch it is
+    // the operator's task-role bearer.
+    const container = { AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.23/v1/credentials", AWS_CONTAINER_AUTHORIZATION_TOKEN: "task-role-token" };
+    assert.deepEqual(assistProviderCredentials({ NODE_ENV: "test", ...container }).env, {
+      NODE_ENV: "test",
+      AWS_CONTAINER_CREDENTIALS_FULL_URI: container.AWS_CONTAINER_CREDENTIALS_FULL_URI,
+    });
+    for (const on of [{ CLAUDE_CODE_USE_BEDROCK: "1" }, { CLAUDE_CODE_USE_ANTHROPIC_AWS: "1" }, { CLAUDE_CODE_USE_MANTLE: "1" }]) {
+      assert.deepEqual(assistProviderCredentials({ NODE_ENV: "test", ...on, ...container }).env, { NODE_ENV: "test", ...on, ...container });
     }
   });
 });

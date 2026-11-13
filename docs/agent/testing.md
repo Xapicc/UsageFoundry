@@ -337,6 +337,12 @@ The git this app runs and the filter probe in front of it, landing, delivery and
 |---|---|
 | `review.test.ts` | [argv] |
 
+## [Which credentials a judge is spawned with](testing/assist-credential-scope.md)
+
+| Test file | Also in |
+|---|---|
+| `review.test.ts` | [argv] |
+
 ## [Names a dropped child runs, and what the chat child loads](testing/chat-child-lookups-and-config.md)
 
 | Test file | Also in |
