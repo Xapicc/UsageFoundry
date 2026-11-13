@@ -2449,8 +2449,8 @@ async function mergeIntoCheckout(job: {
         : ["commit", "--no-edit", ...trailerFlags(mergeTrailers)],
       { ...NO_CLOCK, stands },
     );
-    // A commit the ask refused is told apart from one git refused by `unwind`,
-    // which asks again before it writes and answers "moved".
+    // A commit the ask refused falls into `unwind` like any other failure, and
+    // `unwind` asks again before it writes and answers "moved".
     if (!commit.ok) {
       const unwound = await unwind(folder, strategy, true, hasMoved);
       if (unwound === "moved") return movedAfterMerge();
@@ -2637,7 +2637,9 @@ async function mergePastSquash(
  *
  * Each step after the first follows an awaited one, so `hasMoved` is asked
  * before it, and a refusal returns as a failed step with no more git run; the
- * caller asks again and says so.
+ * caller asks again and says so. Each write is also `git()`'s `stands`, which
+ * asks it again before every child the write spawns, the probe's included
+ * (board task `ad20f0a0`).
  */
 async function applyMergedTree(
   folder: string,

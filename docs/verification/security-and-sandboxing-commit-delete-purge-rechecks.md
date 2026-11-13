@@ -78,6 +78,25 @@
     one case above and its own new one.
   - Caveat: in-process harness, not run as root.
 
+- **Commit ran `add -A`'s and `commit`'s probe steps in another checkout
+  through a link planted as a probe step exited, and now refuses before each
+  child, 2026-11-13.** Board task `ad20f0a0`, git 2.39.5, Node 22.23.4.
+  - Harness: as above. `theFirstProbeStepIn` plants `atSlotTo` at the first
+    probe step in the slot after `slotState`'s last read, or after `add -A` is
+    spawned.
+  - Without the change (`b956f007`): the probe's `config` read ran in the other
+    checkout after the plant in both cases, and the probe's own watch then
+    refused the write. Neither branch moved and the staged change was still
+    staged. The outcome carried the probe's sentence, "git could not stage the
+    changes: The filter probe … did not read …" or "git refused the commit: …",
+    where the door's would have said what was staged or left.
+  - With `stands`: both are refused with the door's sentence, no git child had
+    the link or the other checkout as cwd after the plant, and nothing moved.
+  - Each of the two `stands` switched off alone in the compiled `land.js`
+    failed its own case, and the older case at the same write, whose ask it now
+    is.
+  - Caveat: in-process harness, not run as root.
+
 ## Not yet verified by hand
 
 - **Through the built app and a real press, as root.** Every result above is
@@ -89,11 +108,6 @@
   before and after `POST /api/runs/<id>/land` with `action: "commit"`. The
   same with the link at the repository root and `action: "delete"` or
   `"purge"`, comparing the copy's branch, settles Delete and Purge.
-- **A link planted inside `git()`'s probe window, for Commit.** Delete's and
-  Purge's writes ask before each probe step (*Verified*, board task
-  `3a361500`). Commit's `add -A` and `commit` ask `isSlotDirectory` only
-  before `git()` is called. Planting `atSlotTo` at the first probe step in
-  the slot after `slotState`'s reads (`theFirstProbeStepIn`) would settle it.
 - **Delete's `config --list` through a link planted during `update-ref -d`.**
   It is a read and is left unguarded, so it runs through such a link before
   the ask in front of `--remove-section` refuses. Inferred from the code, not
