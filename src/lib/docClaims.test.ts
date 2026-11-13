@@ -654,7 +654,11 @@ describe("docs/agent/testing's \"Also in\" cells", () => {
 
 describe("docs/verification.md's index", () => {
   const doc = "docs/verification.md";
-  const index = read(doc);
+  // The table is on two pages, as docs/agent/testing's is on three, because one
+  // page outgrew the 20 KB every doc keeps to: the security and sandboxing
+  // files, which split most often and so add the most rows, are on the second.
+  const pages = [doc, "docs/verification-security-and-sandboxing.md"];
+  const index = pages.map(read).join("\n");
   const SECTIONS = ["Verified", "Not yet verified by hand"] as const;
 
   // The table names a file per area and carries no counts, on purpose: every
@@ -669,7 +673,7 @@ describe("docs/verification.md's index", () => {
   const rows = [...index.matchAll(rowPattern)].map((row) => path.join("docs", row[1]));
 
   it("has exactly one row for every file under docs/verification/", () => {
-    assert.ok(rows.length > 0, unpinned(doc, rowPattern));
+    assert.ok(rows.length > 0, unpinned(pages.join(" and "), rowPattern));
     const filed = fs
       .readdirSync(path.join(root, "docs", "verification"))
       .filter((name) => name.endsWith(".md"))
@@ -680,14 +684,14 @@ describe("docs/verification.md's index", () => {
     assert.deepEqual(
       listed,
       filed,
-      stale(doc, `the table names ${listed.length} files`, `docs/verification/ holds ${filed.length}: ${filed.join(", ")}`),
+      stale(pages.join(" and "), `the table names ${listed.length} files`, `docs/verification/ holds ${filed.length}: ${filed.join(", ")}`),
     );
   });
 
   it("links every row to a file that exists", () => {
     const missing = rows.filter((rel) => !fs.existsSync(path.join(root, rel)));
 
-    assert.deepEqual(missing, [], stale(doc, `rows link to ${missing.join(", ")}`, "none of those files exists"));
+    assert.deepEqual(missing, [], stale(pages.join(" and "), `rows link to ${missing.join(", ")}`, "none of those files exists"));
   });
 
   it("gives each file the two sections its entries are filed under", () => {
