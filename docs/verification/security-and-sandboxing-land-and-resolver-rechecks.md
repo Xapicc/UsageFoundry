@@ -337,11 +337,3 @@
   do not. Inferred from the code, not driven. Planting at the first probe
   step in the folder after the child before each, as the cases above do, would
   settle it.
-- **Each door's `stands` between its `log` and its `ls-tree`.** Only the
-  handoff's was driven there. Land, Deliver and the two cards were driven
-  at the callee's first ask, and the callee's per-`ls-tree` ask is driven
-  directly, so a caller's argument that held for the first ask and not the
-  second would pass both. To settle it: plant the link as `seededOnBranch`'s
-  `log` exits in `landResolverRechecks.test.ts`' Land and Deliver scenes, on
-  a branch whose `.env` arrived after `landState`'s read, and read that no
-  `ls-tree` was spawned through it and the press refused.
