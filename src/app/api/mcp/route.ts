@@ -143,7 +143,7 @@ import {
   githubRemotes,
   scanWorkspace,
 } from "../../../lib/workspace";
-import { mountById } from "../../../lib/config";
+import { mountById, PUBLIC_URL } from "../../../lib/config";
 import { fmtUSD } from "../../../lib/format";
 import { isJsonObject, notStringRefusal } from "../../../lib/http";
 import { readReceipts } from "../../../lib/stacks";
@@ -154,7 +154,6 @@ import {
 } from "../../../lib/stackRequests";
 import { auditMutation, sourceAddress } from "../../../lib/requestLog";
 import { opsLog } from "../../../lib/ops";
-import { requestSource } from "../../../lib/requestSource";
 
 /**
  * What one `get_run_diff` may return.
@@ -282,6 +281,40 @@ const PROTOCOL_VERSION = "2025-06-18";
  * revisions this file had never read.
  */
 const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", PROTOCOL_VERSION];
+
+/**
+ * The hostname a request may name as its `Origin` and still reach this
+ * endpoint: the loopback names and the operator's configured public URL.
+ *
+ * This is a machine endpoint, not a browser one: its only callers are this
+ * app's own children, which connect to its own address, and a curl, and neither
+ * sends an `Origin`. No page in a browser calls it, so a request that names an
+ * origin the app does not serve itself is a page, and it is refused with a 403
+ * before the capability is read.
+ *
+ * The list is deliberately **not** the request's `Host` — and this is the
+ * difference from the gate's origin rule in `middleware.ts`, which *does*
+ * compare the origin's host against `Host`. The gate guards a *cookie*, and
+ * there the comparison is right. Here it is the DNS-rebinding hole: a page the
+ * attacker rebound onto this machine sends `Origin: http://<attacker>:port`
+ * with `Host: <attacker>:port`, so the two match and a `Host` comparison lets
+ * the request through. Matching the origin's hostname against a fixed list
+ * never depends on `Host`, so a rebound name cannot match. The port is not
+ * compared, because an origin whose *hostname* is loopback or the app's own is
+ * served by this machine whatever port it names, and such a page still answers
+ * to the capability check below.
+ */
+function originHost(value: string): string {
+  try {
+    return new URL(value).hostname;
+  } catch {
+    return "";
+  }
+}
+
+const MCP_ORIGIN_HOSTS = new Set<string>(
+  ["localhost", "127.0.0.1", "::1", originHost(PUBLIC_URL)].filter((host) => host !== ""),
+);
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -2246,24 +2279,20 @@ function subjectRefusal(subject: CapabilitySubject, name: string): string {
  * that is the burst somebody comes looking for afterwards.
  */
 export async function POST(req: Request) {
-  // The Streamable HTTP transport's Origin rule, first in the handler. The
-  // DNS-rebinding case — a page on another site that names this endpoint —
-  // is refused before the capability is read, so the refusal neither
-  // authenticates nor is audited, and the bearer branch below is untouched.
-  // What is refused is the rule the gate applies: `Sec-Fetch-Site` where the
-  // browser sent it, else the Origin's host against this app's own hosts. A
-  // request that names no origin at all is not a page in a browser — every
-  // browser names one on a POST — so it passes, the way the app's own CLI
-  // children and a curl do.
+  // The Streamable HTTP transport's Origin rule, first in the handler. It runs
+  // before the capability is read, so a refusal neither authenticates nor is
+  // audited, and the bearer branch below is untouched.
+  //
+  // A browser names an `Origin` on every POST; this endpoint has no browser
+  // callers, so a present origin is refused unless it is one the app serves
+  // itself (loopback, or its configured public URL) — see MCP_ORIGIN_HOSTS for
+  // why the comparison never uses the request's Host, the DNS-rebinding case.
+  // A request that names no origin is not a page in a browser, and it is the
+  // app's own CLI children and a curl, so it passes on to the capability.
   const site = req.headers.get("sec-fetch-site");
   const origin = req.headers.get("origin");
-  if (requestSource(req) === "elsewhere") {
-    const seen =
-      site !== null
-        ? `Sec-Fetch-Site: ${site}`
-        : origin !== null
-          ? `Origin: ${origin}`
-          : "no Origin header";
+  if (origin !== null && !MCP_ORIGIN_HOSTS.has(originHost(origin))) {
+    const seen = origin + (site !== null ? ` and Sec-Fetch-Site: ${site}` : "");
     opsLog("warn", "mcp.cross-origin", { seen, address: sourceAddress(req.headers) });
     return NextResponse.json(
       {

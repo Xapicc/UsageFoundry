@@ -2389,6 +2389,47 @@ test("a request from another origin is refused before any capability is read", a
   assert.equal(after, before, "the refusal wrote a request_log row");
 });
 
+/**
+ * The DNS-rebinding shape the Origin rule must close, and the one a `Host`
+ * comparison gets wrong: the attacker's page sits at the name it rebound onto
+ * this machine, so the request's `Origin` and its `Host` are the *same* foreign
+ * name. A rule that asks "does the origin match the host I was addressed on?"
+ * reads the two as agreeing and lets it through — the gate's rule, which is
+ * right for a cookie. This request's hostname is not one the app serves itself,
+ * so it must still be refused. Checked failing against the `Host` comparison it
+ * replaces, where the matched pair answered with the tool list.
+ */
+test("a request whose origin and host are one foreign name is refused", async () => {
+  const { token } = seedRun(HERE);
+
+  const before = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+
+  const res = await route.POST(
+    new Request("http://evil.example:3000/api/mcp", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        // The URL addresses the attacker's rebound name, so `Host` is it; the
+        // Origin names it too. They agree — which is exactly what a Host
+        // comparison would be fooled by.
+        origin: "http://evil.example:3000",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    }),
+  );
+  assert.equal(res.status, 403, "a rebound origin matching the host was not refused");
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /Cross-origin request refused/, body.error);
+
+  const after = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+  assert.equal(after, before, "the refusal wrote a request_log row");
+});
+
 test("a request from the app's own origin passes, and one that names none does too", async () => {
   const { token } = seedRun(HERE);
 

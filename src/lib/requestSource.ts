@@ -19,11 +19,18 @@
  * anybody's cookie. `UF_PUBLIC_URL` covers a proxy that rewrites `Host` and
  * forwards nothing.
  *
- * One rule, two callers: the gate in `src/middleware.ts` and the Origin check
- * in `src/app/api/mcp`. Edge-safe by construction — string and URL handling,
- * no imports — so the middleware's edge runtime may import it the way it
- * imports `lib/sessionToken`. A plain `Request` is the whole of what the
- * function needs, and a `NextRequest` is a `Request`.
+ * The rule the sign-in gate in `src/middleware.ts` applies to a cookie. Do not
+ * point `/api/mcp` at it: that route guards a capability, not a cookie, and its
+ * threat is a DNS-rebound page, whose `Origin` and `Host` are the attacker's —
+ * so the `Host` comparison here lets it through, where the gate's own origin
+ * check needs exactly that comparison to find the app's pages behind a proxy.
+ * The route answers its origin with a fixed loopback-and-public list of its own
+ * (`MCP_ORIGIN_HOSTS` in `route.ts`); the two rules stay apart on purpose.
+ *
+ * Edge-safe by construction — string and URL handling, no imports — so the
+ * middleware's edge runtime may import it the way it imports `lib/sessionToken`.
+ * A plain `Request` is the whole of what the function needs, and a
+ * `NextRequest` is a `Request`.
  */
 
 function hostOf(url: string): string | null {
@@ -40,9 +47,8 @@ export function requestSource(req: Request): "own" | "elsewhere" | "unstated" {
 
   const origin = req.headers.get("origin");
   if (origin === null) return "unstated";
-  // `hostOf(req.url)` is the entry the middleware used to take from
-  // `req.nextUrl` — the same value, since a `NextRequest`'s `nextUrl` is the
-  // request's URL — written for the one caller a plain `Request` is handed.
+  // `req.url`'s host rather than `req.nextUrl`'s: the same value, and it keeps
+  // the function on a plain `Request`, which the gate's `NextRequest` is.
   const ownHosts = [
     hostOf(req.url),
     req.headers.get("host"),

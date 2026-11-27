@@ -4,7 +4,8 @@ import { NextResponse, type NextRequest } from "next/server";
 // without a database it cannot reach — see the note in that file.
 import { SESSION_COOKIE, readSessionCookie } from "./lib/sessionToken";
 // Edge-safe for the same reason: string and URL handling, and no imports. It
-// is the rule the Origin branches below apply, shared with `/api/mcp`.
+// is the rule the Origin branches below apply. `/api/mcp` does not use it —
+// see that note in `lib/requestSource.ts`.
 import { requestSource } from "./lib/requestSource";
 // Edge-safe for the same reason: the limiter's decision is pure, and the state
 // it decides from lives in this runtime's own memory.
