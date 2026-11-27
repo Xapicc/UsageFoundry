@@ -1594,7 +1594,8 @@ export function buildArgs(opts: {
    */
   forwardSubAgentText?: boolean;
   /**
-   * `--effort`, from `settings.runEffort` and nowhere else. Passed on every
+   * `--effort`, from `settings.runEffort`, or `settings.localRunEffort` for a
+   * local run (`cycleEffort`), and nowhere else. Passed on every
    * cycle including a resumed one, `--plugin-dir`'s rule — whether `--resume`
    * restores it is not measured, and a cycle that lost it would run at whatever
    * the CLI resolves on its own, which on Opus 5.5 is `medium`, with nothing

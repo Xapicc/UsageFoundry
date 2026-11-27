@@ -253,6 +253,20 @@ describe("probeLocalEndpoint", () => {
   });
 });
 
+describe("cycleEffort", () => {
+  const settings = { runEffort: "xhigh", localRunEffort: "medium" } as const;
+
+  it("gives a local cycle the local level, never the one set for Claude", () => {
+    assert.equal(mod.cycleEffort("local", settings), "medium");
+    assert.equal(mod.cycleEffort("local", { ...settings, localRunEffort: null }), null);
+  });
+
+  it("gives every other cycle the install's level", () => {
+    assert.equal(mod.cycleEffort(null, settings), "xhigh");
+    assert.equal(mod.cycleEffort("claude", settings), "xhigh");
+  });
+});
+
 describe("probeToolReferences", () => {
   const signIn = { baseUrl: "http://h:1234", token: "tok", model: "m", contextTokens: null };
   const answering = (status: number, body: string, seen?: { body?: string }) =>

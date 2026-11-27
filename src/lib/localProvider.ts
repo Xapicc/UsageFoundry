@@ -3,6 +3,7 @@ import path from "node:path";
 import { CLAUDE_CONFIG_DIR, LOCAL_CLAUDE_CONFIG_DIR } from "./config";
 import { db } from "./db";
 import { chownForChild } from "./privsep";
+import type { Settings } from "./settings";
 
 /**
  * The local provider: a model behind an Anthropic-compatible API that the
@@ -467,6 +468,22 @@ export function localCycleEnv(
     env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(signIn.contextTokens);
   }
   return env;
+}
+
+/**
+ * The `--effort` a work cycle of a run on `provider` gets.
+ *
+ * A local cycle takes `localRunEffort` and never `runEffort`: that one is
+ * chosen for the frontier model, and a local run inheriting it spent every
+ * cycle at whatever an operator picked for Claude (`xhigh` on this install,
+ * 2026-11-27). Codex has its own field on its own scale, read by
+ * `buildCodexArgs` rather than here.
+ */
+export function cycleEffort(
+  provider: string | null,
+  settings: Pick<Settings, "runEffort" | "localRunEffort">,
+): Settings["runEffort"] {
+  return provider === "local" ? settings.localRunEffort : settings.runEffort;
 }
 
 /**

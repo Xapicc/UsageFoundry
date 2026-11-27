@@ -572,6 +572,18 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
     patch.runEffort = body.runEffort;
   }
 
+  if ("localRunEffort" in body) {
+    // Refused rather than coerced, `runEffort`'s reason: the value reaches
+    // every local cycle's argv.
+    if (body.localRunEffort !== null && !isEffortLevel(body.localRunEffort)) {
+      return NextResponse.json(
+        { error: `localRunEffort must be null or one of ${EFFORT_LEVELS.join(", ")}` },
+        { status: 400 },
+      );
+    }
+    patch.localRunEffort = body.localRunEffort;
+  }
+
   if ("codexRunEffort" in body) {
     // Refused rather than coerced, `runEffort`'s reason: the value reaches
     // every Codex cycle's argv.

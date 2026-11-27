@@ -123,6 +123,7 @@ const PROBES: Record<keyof Settings, Probe> = {
   includeSidechains: { send: false },
   forwardSubAgentText: { send: false },
   runEffort: { send: "xhigh" },
+  localRunEffort: { send: "low" },
   readGuard: { send: true },
   runAutoMemory: { send: true },
   tokenEconomizer: { send: true },

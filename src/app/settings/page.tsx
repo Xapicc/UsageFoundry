@@ -361,6 +361,7 @@ const EDITABLE_PATHS = [
   "defaultAgentId",
   "forwardSubAgentText",
   "runEffort",
+  "localRunEffort",
   "defaultPermissionMode",
   "maxConcurrentRuns",
   "maxConcurrentAssists",
@@ -4231,6 +4232,32 @@ export default function SettingsPage() {
                 onChange={(e) =>
                   patch({
                     runEffort: (e.target.value || null) as EffortLevel | null,
+                  })
+                }
+              >
+                <option value="">CLI default</option>
+                {EFFORT_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            htmlFor="localeffort"
+            edited={isEdited("localRunEffort")}
+            label="Local model reasoning effort"
+            description="Local-model work cycles run at this level instead of the one above"
+          >
+            <div className="w-48">
+              <Select
+                id="localeffort"
+                value={effective.localRunEffort ?? ""}
+                onChange={(e) =>
+                  patch({
+                    localRunEffort: (e.target.value || null) as EffortLevel | null,
                   })
                 }
               >

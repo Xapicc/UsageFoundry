@@ -4202,6 +4202,8 @@ export interface SettingsDTO {
   forwardSubAgentText: boolean;
   /** Every work cycle's `--effort`; `null` leaves it to the CLI. See `settings.runEffort`. */
   runEffort: EffortLevel | null;
+  /** A local-provider work cycle's `--effort`, in place of `runEffort`. See `settings.localRunEffort`. */
+  localRunEffort: EffortLevel | null;
   /**
    * Refuse a `Read` this session has already made, and cap one whole read.
    * Off by default — see `settings.readGuard`, which states what is measured

@@ -153,6 +153,7 @@ import {
   takeCodexSampleAdvance,
 } from "./codexRollout";
 import {
+  cycleEffort,
   ensureLocalConfigDir,
   getLocalSignIn,
   localCycleEnv,
@@ -13307,8 +13308,9 @@ export async function startRun(id: string): Promise<void> {
         forwardSubAgentText: settings.forwardSubAgentText,
         // Off the same segment-fixed `settings` read, and from nowhere else on
         // purpose: no proposal, template, agent or workflow node carries an
-        // effort, so nothing the orchestrator chat writes can move it.
-        effort: settings.runEffort,
+        // effort, so nothing the orchestrator chat writes can move it. A local
+        // run reads its own field; `cycleEffort` says why.
+        effort: cycleEffort(run.provider, settings),
         // Codex's own scale, from the same segment-fixed read and for the
         // same reason; `buildArgs` ignores it and `buildCodexArgs` ignores
         // `effort`, so neither level can reach the other CLI.

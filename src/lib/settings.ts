@@ -251,6 +251,22 @@ export interface Settings {
    */
   runEffort: EffortLevel | null;
   /**
+   * The reasoning effort a local-provider work cycle runs at, in place of
+   * `runEffort`, or `null` for whatever the CLI resolves on its own.
+   *
+   * `runEffort`'s terms (install-wide, carried by nothing the orchestrator
+   * chat writes) on Claude's scale, which a local cycle's CLI takes, but its
+   * own field because the trade differs: a local cycle costs time on the
+   * operator's machine rather than plan, and `runEffort` is set for the
+   * frontier model. `medium` by default, measured 2026-11-27 on 96 small
+   * graded tasks against Qwen3.8-27B: `xhigh` passed 48 of 48 and `medium`
+   * 47 of 48, with `xhigh` taking 87 s a task to `medium`'s 49
+   * (`docs/verification/other-providers-local-tool-search.md`). Those tasks
+   * sat below the model's limit, so this is a price chosen with no measured
+   * quality cost there, not a measurement of harder work.
+   */
+  localRunEffort: EffortLevel | null;
+  /**
    * Refuse a `Read` this session has already made, and cap one whole read.
    *
    * Delivered as a generated hook plugin — `readGuard.ts` carries the argument
@@ -1128,6 +1144,7 @@ export const DEFAULTS: Settings = {
   includeSidechains: true,
   forwardSubAgentText: true,
   runEffort: null,
+  localRunEffort: "medium",
   readGuard: false,
   readGuardMaxTokens: null,
   runAutoMemory: false,
