@@ -52,6 +52,12 @@ process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude");
 process.env.CLAUDE_BIN = path.join(root, "no-such-claude");
 process.env.CODEX_BIN = path.join(root, "no-such-codex");
 process.env.CODEX_HOME = path.join(root, "codex");
+// `route.ts` builds its origin allowlist from these at module load, so pin
+// both and the cases below can name the install's own origins exactly: the
+// self address its children dial, the loopback names on the same port, and
+// one public URL.
+process.env.MCP_SELF_URL = "http://127.0.0.1:3000/api/mcp";
+process.env.UF_PUBLIC_URL = "https://foundry.example";
 
 /** The id is `slug(label)` and never the label — `parseMounts` in `config.ts`. */
 const MOUNT = "main";
@@ -2433,19 +2439,64 @@ test("a request whose origin and host are one foreign name is refused", async ()
 test("a request from the app's own origin passes, and one that names none does too", async () => {
   const { token } = seedRun(HERE);
 
-  // The request's own host, as a page served by the app would name it.
-  const own = await route.POST(
-    new Request("http://localhost/api/mcp", {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, origin: "http://localhost", "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
-    }),
-  );
-  assert.equal(own.status, 200, "a request from the app's own origin was refused");
-  assert.deepEqual((await own.json()) as { result: unknown }, { jsonrpc: "2.0", id: 1, result: {} });
+  // Each of the install's own origins, as a page served by the app would name
+  // it: the self address its children dial, the loopback names on the same
+  // port — including the bracketed IPv6 one, which `URL` keeps bracketed on
+  // both sides of the comparison — and the configured public URL.
+  const ownOrigins = [
+    "http://127.0.0.1:3000",
+    "http://localhost:3000",
+    "http://[::1]:3000",
+    "https://foundry.example",
+  ];
+  for (const origin of ownOrigins) {
+    const own = await route.POST(
+      new Request("http://127.0.0.1:3000/api/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, origin, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      }),
+    );
+    assert.equal(own.status, 200, `a request from the app's own origin ${origin} was refused`);
+    assert.deepEqual((await own.json()) as { result: unknown }, { jsonrpc: "2.0", id: 1, result: {} });
+  }
 
   // No origin and no Sec-Fetch-Site at all: not a page in a browser.
   const unstated = await postRaw(token, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }));
   assert.equal(unstated.status, 200, "a header-less request was refused for naming no origin");
   assert.deepEqual((await unstated.json()) as { result: unknown }, { jsonrpc: "2.0", id: 1, result: {} });
+});
+
+/**
+ * The port half of the rule: a loopback *hostname* on a port the app does not
+ * serve. A page on `localhost:5173` — an agent's dev server the operator
+ * opened, the attacker the gate's own rule names — sends a loopback origin
+ * with a foreign port, and a rule that compares the hostname alone lets it
+ * through with its no-preflight POST. The origin must match on the port as
+ * well, so the page is refused like any other foreign one.
+ */
+test("a loopback page on a port the app does not serve is refused", async () => {
+  const { token } = seedRun(HERE);
+
+  const before = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+
+  for (const origin of ["http://localhost:5173", "http://127.0.0.1:5173", "http://[::1]:5173"]) {
+    const res = await route.POST(
+      new Request("http://127.0.0.1:3000/api/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, origin, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+    assert.equal(res.status, 403, `a page on ${origin} was not refused`);
+    const body = (await res.json()) as { error: string };
+    assert.match(body.error, /Cross-origin request refused/, body.error);
+  }
+
+  const after = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+  assert.equal(after, before, "the refusal wrote a request_log row");
 });

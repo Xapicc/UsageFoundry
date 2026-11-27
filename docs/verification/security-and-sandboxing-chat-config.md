@@ -216,13 +216,18 @@ The rules these entries back are `docs/agent/security/chat-child-config-files.md
 
 - **The app's own MCP children send no `Origin` or `Sec-Fetch-*` header,
   2026-11-27, Claude Code 2.1.319.** The origin rule in `/api/mcp` is narrow —
-  a present `Origin` is refused unless its hostname is loopback or
-  `UF_PUBLIC_URL`, deliberately not the request's `Host` — and it must not
-  starve the children it serves. Measured two ways: a Node `Request` built the
-  way the client builds one (a `content-type` and an `Authorization` only)
-  emits neither header, and the pinned binary references `Sec-Fetch`/`Origin`
-  only in an HTTP/2 header-name table and its OAuth callback reader, never in
-  the streamable-HTTP transport. So the present-`Origin` refusal turns away
+  a present `Origin` is refused unless its whole origin (scheme, host, port)
+  is one this install serves itself, deliberately never the request's `Host` —
+  and it must not starve the children it serves. Measured two ways. A Node
+  `Request` built the way the client builds one (a `content-type`, an
+  `Authorization` and an `accept` only) emits exactly those headers and no
+  `Origin` and no `Sec-Fetch-*` (node v22.23.5). The pinned binary, a 339 MB
+  single file read the same day, names `Sec-Fetch` only inside an HTTP/2
+  header-name table, and every quoted `Origin` occurrence is the http2 field
+  classifier, the Node inspector's own origin check, a CORS header-name list,
+  a transcript JSON marker, a TUI label or a read of a *response* header —
+  none of them sets the header on a request the CLI builds, and there is no
+  `set`/`append` of either name. So the present-`Origin` refusal turns away
   only a page — the app's own children and a curl name no origin and pass to
   the capability. Caveat: the binary reading is of this pin; a CLI that later
   adopted a browser-style fetch would need it re-checked, and the Codex child's

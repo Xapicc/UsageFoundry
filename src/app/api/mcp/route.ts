@@ -143,7 +143,7 @@ import {
   githubRemotes,
   scanWorkspace,
 } from "../../../lib/workspace";
-import { mountById, PUBLIC_URL } from "../../../lib/config";
+import { MCP_SELF_URL, mountById, PUBLIC_URL } from "../../../lib/config";
 import { fmtUSD } from "../../../lib/format";
 import { isJsonObject, notStringRefusal } from "../../../lib/http";
 import { readReceipts } from "../../../lib/stacks";
@@ -283,38 +283,75 @@ const PROTOCOL_VERSION = "2025-06-18";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", PROTOCOL_VERSION];
 
 /**
- * The hostname a request may name as its `Origin` and still reach this
- * endpoint: the loopback names and the operator's configured public URL.
+ * The origins a request may name as its `Origin` and still reach this
+ * endpoint: the origins this install serves itself, compared as *whole*
+ * origins — scheme, host and port.
  *
  * This is a machine endpoint, not a browser one: its only callers are this
- * app's own children, which connect to its own address, and a curl, and neither
- * sends an `Origin`. No page in a browser calls it, so a request that names an
- * origin the app does not serve itself is a page, and it is refused with a 403
- * before the capability is read.
+ * app's own children, which connect to `MCP_SELF_URL` and send no `Origin`,
+ * and a curl, and neither sends one. No page in a browser calls it, so a
+ * request that names an origin the install does not serve is a page, and it
+ * is refused with a 403 before the capability is read.
  *
- * The list is deliberately **not** the request's `Host` — and this is the
- * difference from the gate's origin rule in `middleware.ts`, which *does*
- * compare the origin's host against `Host`. The gate guards a *cookie*, and
- * there the comparison is right. Here it is the DNS-rebinding hole: a page the
- * attacker rebound onto this machine sends `Origin: http://<attacker>:port`
- * with `Host: <attacker>:port`, so the two match and a `Host` comparison lets
- * the request through. Matching the origin's hostname against a fixed list
- * never depends on `Host`, so a rebound name cannot match. The port is not
- * compared, because an origin whose *hostname* is loopback or the app's own is
- * served by this machine whatever port it names, and such a page still answers
- * to the capability check below.
+ * The list is built from the config, never from the request, and the two
+ * choices in that are the difference from the gate's origin rule in
+ * `middleware.ts`, which compares the origin's *host* to the request's
+ * `Host`, with no port. The gate guards a *cookie*, where that is right: a
+ * page the operator opened behind a proxy is the app's own page. Here the
+ * never-read `Host` is the DNS-rebinding defence — a page the attacker
+ * rebound onto this machine sends `Origin: http://<attacker>:port` with
+ * `Host: <attacker>:port`, so a `Host` comparison reads the two as agreeing
+ * — and the compared port turns away the other attacker this repo's security
+ * docs name: a page on `localhost:5173`, an agent's dev server the operator
+ * opened, names a loopback hostname with a port the app does not serve, so a
+ * hostname-only rule lets it through. Both halves fail closed: an origin not
+ * in the list is a 403, whatever `Host` and whatever port it carries.
  */
-function originHost(value: string): string {
+function originOf(value: string): string | null {
   try {
-    return new URL(value).hostname;
+    return new URL(value).origin;
   } catch {
-    return "";
+    return null;
   }
 }
 
-const MCP_ORIGIN_HOSTS = new Set<string>(
-  ["localhost", "127.0.0.1", "::1", originHost(PUBLIC_URL)].filter((host) => host !== ""),
+/**
+ * `MCP_SELF_URL`'s own origin plus its loopback siblings on the same port:
+ * one app, addressed by the name its children dial or by whatever loopback
+ * name a page on this machine uses. `URL` keeps the brackets in an IPv6
+ * hostname, so `[::1]` is what both sides of the comparison carry.
+ */
+function selfOrigins(): string[] {
+  let self: URL;
+  try {
+    self = new URL(MCP_SELF_URL);
+  } catch {
+    // An unparseable self address already breaks the children's dial; an
+    // install that misconfigured it refuses every origin rather than guess.
+    return [];
+  }
+  const port = self.port ? `:${self.port}` : "";
+  return [self.hostname, "localhost", "127.0.0.1", "[::1]"]
+    .filter((host, index, all) => all.indexOf(host) === index)
+    .map((host) => `${self.protocol}//${host}${port}`);
+}
+
+const MCP_ORIGINS = new Set<string>(
+  [...selfOrigins(), originOf(PUBLIC_URL)].filter((origin): origin is string => origin !== null),
 );
+
+/**
+ * The check `POST` applies: the header parses as a URL and its whole origin
+ * is in the list. `URL` lowercases and IDNA-encodes both sides, so the set
+ * holds the canonical form the header resolves to.
+ */
+function mcpOriginAllowed(origin: string): boolean {
+  try {
+    return MCP_ORIGINS.has(new URL(origin).origin);
+  } catch {
+    return false;
+  }
+}
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -2284,14 +2321,15 @@ export async function POST(req: Request) {
   // audited, and the bearer branch below is untouched.
   //
   // A browser names an `Origin` on every POST; this endpoint has no browser
-  // callers, so a present origin is refused unless it is one the app serves
-  // itself (loopback, or its configured public URL) — see MCP_ORIGIN_HOSTS for
-  // why the comparison never uses the request's Host, the DNS-rebinding case.
+  // callers, so a present origin is refused unless its whole origin — scheme,
+  // host and port — is one this install serves itself: `MCP_SELF_URL`, the
+  // loopback names on the same port, or `UF_PUBLIC_URL`. See `MCP_ORIGINS`
+  // for why the request's `Host` is never read, and why the port is.
   // A request that names no origin is not a page in a browser, and it is the
   // app's own CLI children and a curl, so it passes on to the capability.
   const site = req.headers.get("sec-fetch-site");
   const origin = req.headers.get("origin");
-  if (origin !== null && !MCP_ORIGIN_HOSTS.has(originHost(origin))) {
+  if (origin !== null && !mcpOriginAllowed(origin)) {
     const seen = origin + (site !== null ? ` and Sec-Fetch-Site: ${site}` : "");
     opsLog("warn", "mcp.cross-origin", { seen, address: sourceAddress(req.headers) });
     return NextResponse.json(
