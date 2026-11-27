@@ -214,6 +214,20 @@ The rules these entries back are `docs/agent/security/chat-child-config-files.md
   settings files was not planted: `--setting-sources user` is taken to drop
   them, as it does for hooks.
 
+- **The app's own MCP children send no `Origin` or `Sec-Fetch-*` header,
+  2026-11-27, Claude Code 2.1.319.** The origin rule in `/api/mcp` is narrow —
+  a present `Origin` is refused unless its hostname is loopback or
+  `UF_PUBLIC_URL`, deliberately not the request's `Host` — and it must not
+  starve the children it serves. Measured two ways: a Node `Request` built the
+  way the client builds one (a `content-type` and an `Authorization` only)
+  emits neither header, and the pinned binary references `Sec-Fetch`/`Origin`
+  only in an HTTP/2 header-name table and its OAuth callback reader, never in
+  the streamable-HTTP transport. So the present-`Origin` refusal turns away
+  only a page — the app's own children and a curl name no origin and pass to
+  the capability. Caveat: the binary reading is of this pin; a CLI that later
+  adopted a browser-style fetch would need it re-checked, and the Codex child's
+  HTTP client was not inspected (it is not in the tree).
+
 ## Not yet verified by hand
 
 - **No booted image has run a chat turn with its own `HOME`.** Unmeasured:
@@ -263,3 +277,17 @@ The rules these entries back are `docs/agent/security/chat-child-config-files.md
   stayed denied beside the overlay's (the stand-in for the managed policy's own
   `denyRead`, which an overlay that replaced it would drop). Exit 2 means
   nothing was measured, and the output says which part.
+
+- **The origin check's 403 and `initialize`'s version answer, against a real
+  client rather than a synthetic `Request`.** `route.test.ts` drives
+  `route.POST` with `Request`s, so a foreign `Origin` — including the
+  DNS-rebinding case where `Origin` and `Host` are one name — and the version
+  echo are pinned from the wire only as far as a synthetic request goes;
+  nothing has been answered by a browser page on another origin, or by a real
+  client that asks for a revision newer than 2025-06-18 and accepts the
+  2025-06-18 answer. To settle the origin half, in a booted container, serve a
+  page on a second origin that POSTs to `/api/mcp` and observe a 403 with no
+  `request_log` row; to settle the version half, point a client whose
+  `protocolVersion` is a newer revision at a booted `/api/mcp` and confirm it
+  proceeds on the 2025-06-18 answer rather than ending the session. Board task
+  `fff1ef9d`.
