@@ -154,6 +154,7 @@ import {
 } from "../../../lib/stackRequests";
 import { auditMutation, sourceAddress } from "../../../lib/requestLog";
 import { opsLog } from "../../../lib/ops";
+import { requestSource } from "../../../lib/requestSource";
 
 /**
  * What one `get_run_diff` may return.
@@ -2245,6 +2246,33 @@ function subjectRefusal(subject: CapabilitySubject, name: string): string {
  * that is the burst somebody comes looking for afterwards.
  */
 export async function POST(req: Request) {
+  // The Streamable HTTP transport's Origin rule, first in the handler. The
+  // DNS-rebinding case — a page on another site that names this endpoint —
+  // is refused before the capability is read, so the refusal neither
+  // authenticates nor is audited, and the bearer branch below is untouched.
+  // What is refused is the rule the gate applies: `Sec-Fetch-Site` where the
+  // browser sent it, else the Origin's host against this app's own hosts. A
+  // request that names no origin at all is not a page in a browser — every
+  // browser names one on a POST — so it passes, the way the app's own CLI
+  // children and a curl do.
+  const site = req.headers.get("sec-fetch-site");
+  const origin = req.headers.get("origin");
+  if (requestSource(req) === "elsewhere") {
+    const seen =
+      site !== null
+        ? `Sec-Fetch-Site: ${site}`
+        : origin !== null
+          ? `Origin: ${origin}`
+          : "no Origin header";
+    opsLog("warn", "mcp.cross-origin", { seen, address: sourceAddress(req.headers) });
+    return NextResponse.json(
+      {
+        error: `Cross-origin request refused: this endpoint is for the app's own children, and this request came with ${seen}.`,
+      },
+      { status: 403 },
+    );
+  }
+
   const header = req.headers.get("authorization") ?? "";
   const bearer = header.startsWith("Bearer ") ? header.slice(7) : "";
   const subject = subjectForCapability(bearer);

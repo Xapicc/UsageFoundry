@@ -2346,3 +2346,65 @@ test("initialize echoes a version it implements and answers any other with its o
   assert.equal(await version("not-a-version"), "2025-06-18", "a version of no recognised shape was echoed");
   assert.equal(await version(null), "2025-06-18", "a missing version was not answered with one");
 });
+
+/**
+ * The Streamable HTTP transport's Origin rule: a page on another site that
+ * names this endpoint is refused with a 403 before any capability is read, a
+ * page on this app's own origin passes, and a client that names no origin at
+ * all — the app's own CLI children, a curl — is not a page in a browser and
+ * passes as before.
+ */
+test("a request from another origin is refused before any capability is read", async () => {
+  const { token } = seedRun(HERE);
+
+  const before = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+
+  const origins: Array<Record<string, string>> = [
+    { origin: "https://evil.example" },
+    // The header every browser sends with one; the rule reads it first.
+    { "sec-fetch-site": "cross-site", origin: "https://evil.example" },
+    // An opaque origin — a file-loaded page — names no host at all.
+    { origin: "null" },
+  ];
+  for (const headers of origins) {
+    const res = await route.POST(
+      new Request("http://localhost/api/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+    assert.equal(res.status, 403, `a request with ${JSON.stringify(headers)} was not refused`);
+    const body = (await res.json()) as { error: string };
+    assert.match(body.error, /Cross-origin request refused/, body.error);
+  }
+
+  // "Touches nothing": the refusal answered before the capability was read, so
+  // neither the lookup nor the audit wrapper ran — no row for the path.
+  const after = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+  assert.equal(after, before, "the refusal wrote a request_log row");
+});
+
+test("a request from the app's own origin passes, and one that names none does too", async () => {
+  const { token } = seedRun(HERE);
+
+  // The request's own host, as a page served by the app would name it.
+  const own = await route.POST(
+    new Request("http://localhost/api/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, origin: "http://localhost", "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+    }),
+  );
+  assert.equal(own.status, 200, "a request from the app's own origin was refused");
+  assert.deepEqual((await own.json()) as { result: unknown }, { jsonrpc: "2.0", id: 1, result: {} });
+
+  // No origin and no Sec-Fetch-Site at all: not a page in a browser.
+  const unstated = await postRaw(token, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }));
+  assert.equal(unstated.status, 200, "a header-less request was refused for naming no origin");
+  assert.deepEqual((await unstated.json()) as { result: unknown }, { jsonrpc: "2.0", id: 1, result: {} });
+});
