@@ -3,10 +3,6 @@ import { NextResponse, type NextRequest } from "next/server";
 // and no lib/config. That is what lets the gate below decide about a cookie
 // without a database it cannot reach — see the note in that file.
 import { SESSION_COOKIE, readSessionCookie } from "./lib/sessionToken";
-// Edge-safe for the same reason: string and URL handling, and no imports. It
-// is the rule the Origin branches below apply. `/api/mcp` does not use it —
-// see that note in `lib/requestSource.ts`.
-import { requestSource } from "./lib/requestSource";
 // Edge-safe for the same reason: the limiter's decision is pure, and the state
 // it decides from lives in this runtime's own memory.
 import { checkBearerAllowed, recordBearerFailure } from "./lib/bearerLimiter";
@@ -48,20 +44,50 @@ function changesState(req: NextRequest): boolean {
   return req.method !== "GET" && req.method !== "HEAD";
 }
 
-// `requestSource` is in `lib/requestSource` — the one rule the gate and
-// `/api/mcp` both apply. The reason it stands there rather than here: the
-// cookie cannot answer where a request came from. `SameSite=Lax` is decided
-// by *site*, and a site ignores the port, so a page on `localhost:5173` — an
-// agent's dev server the operator opened — gets the cookie attached to its
-// `no-cors` POST, and a `text/plain` body needs no preflight to be sent.
-// `Sec-Fetch-Site` comes first because the browser computes it from the URLs
-// it actually holds, so no proxy in between can make it wrong; it is only sent
-// to a trustworthy origin, though, so a LAN install over plain http never sees
-// it and falls through to `Origin`, compared against the host the browser
-// addressed (`Host`, a proxy's `x-forwarded-host` or `UF_PUBLIC_URL`). Trusting
-// those headers costs nothing: a page cannot set either one without a
-// preflight this app never answers, and a client that can is not borrowing
-// anybody's cookie.
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).host;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where the browser says a request came from: this app's own pages, a page
+ * somewhere else, or nothing said at all.
+ *
+ * The cookie cannot answer this. `SameSite=Lax` is decided by *site*, and a
+ * site ignores the port, so a page on `localhost:5173` — an agent's dev server
+ * the operator opened — gets the cookie attached to its `no-cors` POST, and a
+ * `text/plain` body needs no preflight to be sent.
+ *
+ * `Sec-Fetch-Site` comes first because the browser computes it from the URLs
+ * it actually holds, so no proxy in between can make it wrong. It is only sent
+ * to a trustworthy origin, though, so a LAN install over plain http never sees
+ * it and falls through to `Origin`. That is compared against the host the
+ * browser addressed — `Host`, or a proxy's `x-forwarded-host`, as Next's own
+ * server-action check does — and not against `nextUrl`, which in production is
+ * the server's bind address rather than anything a browser typed. Trusting
+ * those headers costs nothing here: a page cannot set either one without a
+ * preflight this app never answers, and a client that can is not borrowing
+ * anybody's cookie. `UF_PUBLIC_URL` covers a proxy that rewrites `Host` and
+ * forwards nothing.
+ */
+function requestSource(req: NextRequest): "own" | "elsewhere" | "unstated" {
+  const site = req.headers.get("sec-fetch-site");
+  if (site !== null) return site === "same-origin" || site === "none" ? "own" : "elsewhere";
+
+  const origin = req.headers.get("origin");
+  if (origin === null) return "unstated";
+  const ownHosts = [
+    req.nextUrl.host,
+    req.headers.get("host"),
+    req.headers.get("x-forwarded-host")?.split(",")[0].trim(),
+    hostOf(process.env.UF_PUBLIC_URL ?? ""),
+  ].filter((host): host is string => !!host).map((host) => host.toLowerCase());
+  const host = hostOf(origin);
+  return host !== null && ownHosts.includes(host) ? "own" : "elsewhere";
+}
 
 function crossOriginRefusal(req: NextRequest) {
   const site = req.headers.get("sec-fetch-site");
