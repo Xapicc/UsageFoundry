@@ -38,8 +38,16 @@ export interface LocalSignIn {
    * leaves the CLI assuming 200,000 for a model it does not know.
    */
   contextTokens: number | null;
+  /**
+   * Whether the server answered a `tool_reference` block at sign-in, which is
+   * what decides `ENABLE_TOOL_SEARCH` for its cycles (see `localCycleEnv`).
+   */
+  resolvesToolReferences: boolean;
   signedInAt: number;
 }
+
+/** What the form gives; the sign-in's probes find the rest. */
+export type LocalSignInForm = Omit<LocalSignIn, "signedInAt" | "resolvesToolReferences">;
 
 /**
  * The smallest context window the sign-in takes.
@@ -61,7 +69,7 @@ export function parseLocalSignIn(input: {
   token?: unknown;
   model?: unknown;
   contextTokens?: unknown;
-}): Parsed<Omit<LocalSignIn, "signedInAt">> {
+}): Parsed<LocalSignInForm> {
   const rawUrl = typeof input.baseUrl === "string" ? input.baseUrl.trim() : "";
   if (!rawUrl) return { ok: false, error: "A base URL is required." };
   let url: URL;
@@ -140,6 +148,7 @@ interface LocalProviderRow {
   token: string | null;
   model: string;
   context_tokens: number | null;
+  tool_references: number | null;
   signed_in_at: number;
 }
 
@@ -155,7 +164,7 @@ interface LocalProviderRow {
 export function getLocalSignIn(): LocalSignIn | null {
   const row = db()
     .prepare(
-      "SELECT base_url, token, model, context_tokens, signed_in_at FROM local_provider WHERE id = 1",
+      "SELECT base_url, token, model, context_tokens, tool_references, signed_in_at FROM local_provider WHERE id = 1",
     )
     .get() as LocalProviderRow | undefined;
   if (!row) return null;
@@ -164,6 +173,9 @@ export function getLocalSignIn(): LocalSignIn | null {
     token: row.token,
     model: row.model,
     contextTokens: row.context_tokens,
+    // Null on a row signed in before the probe existed: such a server was never
+    // shown to resolve a reference, so its cycles keep tool search off.
+    resolvesToolReferences: row.tool_references === 1,
     signedInAt: row.signed_in_at,
   };
 }
@@ -172,14 +184,22 @@ export function saveLocalSignIn(value: Omit<LocalSignIn, "signedInAt">): LocalSi
   const signedInAt = Date.now();
   db()
     .prepare(
-      `INSERT INTO local_provider (id, base_url, token, model, context_tokens, signed_in_at)
-       VALUES (1, ?, ?, ?, ?, ?)
+      `INSERT INTO local_provider (id, base_url, token, model, context_tokens, tool_references, signed_in_at)
+       VALUES (1, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET base_url = excluded.base_url,
          token = excluded.token, model = excluded.model,
          context_tokens = excluded.context_tokens,
+         tool_references = excluded.tool_references,
          signed_in_at = excluded.signed_in_at`,
     )
-    .run(value.baseUrl, value.token, value.model, value.contextTokens, signedInAt);
+    .run(
+      value.baseUrl,
+      value.token,
+      value.model,
+      value.contextTokens,
+      value.resolvesToolReferences ? 1 : 0,
+      signedInAt,
+    );
   return { ...value, signedInAt };
 }
 
@@ -226,7 +246,7 @@ const PROBE_TIMEOUT_MS = 120_000;
  * saying what came back.
  */
 export async function probeLocalEndpoint(
-  value: Omit<LocalSignIn, "signedInAt">,
+  value: LocalSignInForm,
   fetchImpl: typeof fetch = fetch,
 ): Promise<string | null> {
   let res: Response;
@@ -264,6 +284,68 @@ export async function probeLocalEndpoint(
     return `${value.baseUrl} answered 200 but not with an Anthropic message, so Claude Code could not read it.`;
   }
   return null;
+}
+
+/**
+ * Whether the endpoint takes a `ToolSearch` result, the one request tool search
+ * adds: a `tool_result` whose content is a `tool_reference` block naming a tool
+ * the request offers.
+ *
+ * Asked at sign-in rather than assumed from the server's name, because the
+ * answer is a property of the server's parser: LM Studio refused exactly this
+ * shape with a 400 and ended the first real local run (2026-09-28), while
+ * Splash renders a reference as text naming the tool. False on anything but an
+ * Anthropic message — a refusal, an unreachable server, a timeout — because
+ * false is the setting every local cycle had before this probe existed; the
+ * endpoint probe has already said whether the server works at all.
+ */
+export async function probeToolReferences(
+  value: LocalSignInForm,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const tool = (name: string, description: string) => ({
+    name,
+    description,
+    input_schema: { type: "object", properties: { query: { type: "string" } } },
+  });
+  try {
+    const res = await fetchImpl(`${value.baseUrl}/v1/messages`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+        authorization: `Bearer ${value.token ?? LOCAL_TOKEN_PLACEHOLDER}`,
+      },
+      body: JSON.stringify({
+        model: value.model,
+        max_tokens: 1,
+        tools: [tool("ToolSearch", "Find a tool by name."), tool("Read", "Read a file.")],
+        messages: [
+          { role: "user", content: "Find the tool that reads a file." },
+          {
+            role: "assistant",
+            content: [{ type: "tool_use", id: "toolu_probe", name: "ToolSearch", input: { query: "read" } }],
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "toolu_probe",
+                content: [{ type: "tool_reference", tool_name: "Read" }],
+              },
+            ],
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+    if (!res.ok) return false;
+    const parsed: unknown = JSON.parse(await res.text());
+    return (parsed as { type?: unknown } | null)?.type === "message";
+  } catch {
+    return false;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -323,7 +405,7 @@ const LOCAL_MODEL_ROLES = [
  * up on it and retries from scratch.
  *
  * A local server is silent while it reads the prompt, and a local cycle's prompt
- * carries every tool's schema (see `ENABLE_TOOL_SEARCH` below); a run queued
+ * can carry every tool's schema (see `ENABLE_TOOL_SEARCH` below); a run queued
  * behind another on the same server is silent too. The CLI reads both as a dead
  * connection. Two variables, because either alone leaves a shorter bound in
  * force — read out of the pinned 2.1.280 binary: `CLAUDE_STREAM_IDLE_TIMEOUT_MS`
@@ -343,7 +425,7 @@ const LOCAL_IDLE_TIMEOUT_MS = 15 * 60_000;
  */
 export function localCycleEnv(
   base: NodeJS.ProcessEnv,
-  signIn: Pick<LocalSignIn, "baseUrl" | "token" | "contextTokens">,
+  signIn: Pick<LocalSignIn, "baseUrl" | "token" | "contextTokens" | "resolvesToolReferences">,
   model: string,
   configDir: string = LOCAL_CLAUDE_CONFIG_DIR,
 ): NodeJS.ProcessEnv {
@@ -360,14 +442,17 @@ export function localCycleEnv(
   // Update checks, error reporting and the like, all of which go to Anthropic.
   // A run the operator pointed at their own machine has no business there.
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
-  // Off whatever the server's environment says: an operator who set
-  // `ENABLE_TOOL_SEARCH=1` for a proxied Anthropic endpoint would otherwise hand
-  // it to a server that cannot resolve a `tool_reference`. LM Studio answered
-  // the first `ToolSearch` result with "400 request.messages.3.content.0
-  // .content.0.type: Invalid literal value, expected \"text\"" and the run
-  // ended there. Off, every tool's schema rides every request, which is what a
-  // server that cannot resolve a reference needs.
-  env.ENABLE_TOOL_SEARCH = "false";
+  // Decided by the sign-in's probe and never by the server's environment: an
+  // operator who set `ENABLE_TOOL_SEARCH=1` for a proxied Anthropic endpoint
+  // would otherwise hand it to a server that cannot resolve a `tool_reference`.
+  // LM Studio answered the first `ToolSearch` result with "400
+  // request.messages.3.content.0.content.0.type: Invalid literal value,
+  // expected \"text\"" and the run ended there. Off, every tool's schema rides
+  // every request; on, deferred tools stay out of the prompt until the model
+  // searches for them, which leaves a small window room for the work. `true`
+  // rather than unset, because the CLI turns deferral off by itself for a base
+  // URL that is not Anthropic's.
+  env.ENABLE_TOOL_SEARCH = signIn.resolvesToolReferences ? "true" : "false";
   env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = String(LOCAL_IDLE_TIMEOUT_MS);
   env.API_TIMEOUT_MS = String(LOCAL_IDLE_TIMEOUT_MS);
   // For a model id it does not know the CLI assumes a 200,000-token window and

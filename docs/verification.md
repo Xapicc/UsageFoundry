@@ -63,6 +63,7 @@ measurement under *Verified* and cut the item down to what is still open.
 | Git and review | [git-and-review-command-keys.md](verification/git-and-review-command-keys.md): which git configuration keys run a command, for the run's git-directory check |
 | Agents, templates and models | [agents-templates-and-models.md](verification/agents-templates-and-models.md) |
 | Other providers | [other-providers.md](verification/other-providers.md) — Codex, and the local provider |
+| Other providers | [other-providers-local-tool-search.md](verification/other-providers-local-tool-search.md) — whether a local server takes a tool search result, and the switch it sets |
 | Other providers | [codex-account-and-models.md](verification/codex-account-and-models.md) — Codex's usage windows and model list, read through `codex app-server` |
 | Knowledge and plugins | [knowledge-and-plugins.md](verification/knowledge-and-plugins.md) |
 | Dreaming | [dreaming.md](verification/dreaming.md) |

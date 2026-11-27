@@ -4220,6 +4220,7 @@ describe("cycleEnvPins — the endpoint a checkout's settings cannot move", () =
       token: null,
       model: "qwen",
       contextTokens: null,
+      resolvesToolReferences: false,
       signedInAt: 0,
     };
     const local = cycleEnvPins(cycleEnv({}, { signIn, model: "qwen" }));
@@ -6780,7 +6781,7 @@ describe("every env that spawns claude — no session may reach another", () => 
       "a local cycle's env over childEnv": () =>
         localCycleEnv(
           childEnv(),
-          { baseUrl: "http://127.0.0.1:1234", token: null, contextTokens: null },
+          { baseUrl: "http://127.0.0.1:1234", token: null, contextTokens: null, resolvesToolReferences: false },
           "m",
           "/c",
         ),
@@ -6816,7 +6817,7 @@ describe("childEnv — how long a work cycle waits for its background tasks", ()
     assert.equal(
       localCycleEnv(
         childEnv({ [KEY]: "0" }),
-        { baseUrl: "http://127.0.0.1:1234", token: null, contextTokens: null },
+        { baseUrl: "http://127.0.0.1:1234", token: null, contextTokens: null, resolvesToolReferences: false },
         "m",
         "/c",
       )[KEY],

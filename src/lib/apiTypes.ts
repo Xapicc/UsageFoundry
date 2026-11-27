@@ -1030,6 +1030,8 @@ export interface LocalProviderDTO {
   hasToken: boolean;
   /** The model's context window in tokens, or null when none was given. */
   contextTokens: number | null;
+  /** Whether the server took a tool search result at sign-in; its cycles search for tools when it did. */
+  resolvesToolReferences: boolean;
   signedInAt: number | null;
 }
 

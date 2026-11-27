@@ -3183,6 +3183,10 @@ function migrate(db: Database.Database) {
   // The server's context window, or null for the CLI's own assumption. A row
   // signed in before this column existed keeps working exactly as it did.
   addColumn(db, "local_provider", "context_tokens", "INTEGER");
+  // 1 when the server took a `tool_reference` at sign-in. Null on a row signed
+  // in before the probe existed, which reads as no: its cycles keep tool search
+  // off, as every local cycle had it.
+  addColumn(db, "local_provider", "tool_references", "INTEGER");
 
   // One row per branch a workflow's review block is judging: which run the
   // branch started from, which link of it is current, how many fix rounds it

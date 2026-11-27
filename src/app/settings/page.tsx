@@ -2377,6 +2377,7 @@ function LocalModelAccount() {
               ? ` · ${state.contextTokens.toLocaleString("en-US")}-token window`
               : ""}
             {state.hasToken ? " · token set" : ""}
+            {state.resolvesToolReferences ? " · tool search" : ""}
           </span>
           <Button variant="secondary" onClick={begin}>
             Change

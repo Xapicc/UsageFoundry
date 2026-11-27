@@ -122,7 +122,7 @@ describe("localCycleEnv", () => {
   it("points the cycle at the local server, past any base URL the server carries", () => {
     const env = mod.localCycleEnv(
       claudeCycle,
-      { baseUrl: "http://192.168.0.190:1234", token: "lm-studio", contextTokens: null },
+      { baseUrl: "http://192.168.0.190:1234", token: "lm-studio", contextTokens: null, resolvesToolReferences: false },
       "qwen3",
       "/home/node/.claude-local",
     );
@@ -133,7 +133,7 @@ describe("localCycleEnv", () => {
   });
 
   it("carries no Anthropic credential and no route around the base URL", () => {
-    const env = mod.localCycleEnv(claudeCycle, { baseUrl: "http://h", token: "t", contextTokens: null }, "m", "/c");
+    const env = mod.localCycleEnv(claudeCycle, { baseUrl: "http://h", token: "t", contextTokens: null, resolvesToolReferences: false }, "m", "/c");
     for (const key of [
       "ANTHROPIC_API_KEY",
       "CLAUDE_CODE_OAUTH_TOKEN",
@@ -149,29 +149,41 @@ describe("localCycleEnv", () => {
   it("turns off a tool search the server's environment switched on, whose references a local server rejects", () => {
     const env = mod.localCycleEnv(
       { ...claudeCycle, ENABLE_TOOL_SEARCH: "1" },
-      { baseUrl: "http://h", token: "t", contextTokens: null },
+      { baseUrl: "http://h", token: "t", contextTokens: null, resolvesToolReferences: false },
       "m",
       "/c",
     );
     assert.equal(env.ENABLE_TOOL_SEARCH, "false");
   });
 
+  it("switches tool search on only for a server the sign-in saw resolve a reference", () => {
+    const env = mod.localCycleEnv(
+      claudeCycle,
+      { baseUrl: "http://h", token: "t", contextTokens: null, resolvesToolReferences: true },
+      "m",
+      "/c",
+    );
+    // "true", not unset: the CLI turns deferral off by itself for a base URL
+    // that is not Anthropic's.
+    assert.equal(env.ENABLE_TOOL_SEARCH, "true");
+  });
+
   it("sets a token even when the server wants none, so the OAuth login is never the fallback", () => {
-    const env = mod.localCycleEnv(claudeCycle, { baseUrl: "http://h", token: null, contextTokens: null }, "m", "/c");
+    const env = mod.localCycleEnv(claudeCycle, { baseUrl: "http://h", token: null, contextTokens: null, resolvesToolReferences: false }, "m", "/c");
     assert.equal(env.ANTHROPIC_AUTH_TOKEN, mod.LOCAL_TOKEN_PLACEHOLDER);
   });
 
   it("names the model's window to the CLI only when the sign-in gives one", () => {
     const sized = mod.localCycleEnv(
       claudeCycle,
-      { baseUrl: "http://h", token: "t", contextTokens: 131072 },
+      { baseUrl: "http://h", token: "t", contextTokens: 131072, resolvesToolReferences: false },
       "m",
       "/c",
     );
     assert.equal(sized.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "131072");
     const unsized = mod.localCycleEnv(
       claudeCycle,
-      { baseUrl: "http://h", token: "t", contextTokens: null },
+      { baseUrl: "http://h", token: "t", contextTokens: null, resolvesToolReferences: false },
       "m",
       "/c",
     );
@@ -179,7 +191,7 @@ describe("localCycleEnv", () => {
   });
 
   it("names the local model for every role Claude Code picks a model for", () => {
-    const env = mod.localCycleEnv(claudeCycle, { baseUrl: "http://h", token: "t", contextTokens: null }, "qwen3", "/c");
+    const env = mod.localCycleEnv(claudeCycle, { baseUrl: "http://h", token: "t", contextTokens: null, resolvesToolReferences: false }, "qwen3", "/c");
     for (const key of [
       "ANTHROPIC_MODEL",
       "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -193,14 +205,14 @@ describe("localCycleEnv", () => {
   });
 
   it("leaves the Claude cycle's own environment untouched", () => {
-    mod.localCycleEnv(claudeCycle, { baseUrl: "http://h", token: "t", contextTokens: null }, "m", "/c");
+    mod.localCycleEnv(claudeCycle, { baseUrl: "http://h", token: "t", contextTokens: null, resolvesToolReferences: false }, "m", "/c");
     assert.equal(claudeCycle.ANTHROPIC_API_KEY, "sk-ant-account-key");
     assert.equal(claudeCycle.ANTHROPIC_BASE_URL, "http://127.0.0.1:8789");
   });
 });
 
 describe("probeLocalEndpoint", () => {
-  const signIn = { baseUrl: "http://h:1234", token: "tok", model: "m", contextTokens: null };
+  const signIn = { baseUrl: "http://h:1234", token: "tok", model: "m", contextTokens: null, resolvesToolReferences: false };
   const answering =
     (status: number, body: string, seen?: { url?: string; auth?: string | null }) =>
     (async (url: string | URL | Request, init?: RequestInit) => {
@@ -238,6 +250,54 @@ describe("probeLocalEndpoint", () => {
       throw Object.assign(new TypeError("fetch failed"), { cause: { code: "EHOSTUNREACH" } });
     }) as typeof fetch;
     assert.match((await mod.probeLocalEndpoint(signIn, unreachable)) ?? "", /EHOSTUNREACH/);
+  });
+});
+
+describe("probeToolReferences", () => {
+  const signIn = { baseUrl: "http://h:1234", token: "tok", model: "m", contextTokens: null };
+  const answering = (status: number, body: string, seen?: { body?: string }) =>
+    (async (_url: string | URL | Request, init?: RequestInit) => {
+      if (seen) seen.body = String(init?.body);
+      return new Response(body, { status });
+    }) as typeof fetch;
+
+  it("asks with a ToolSearch result holding a tool_reference to a tool the request offers", async () => {
+    const seen: { body?: string } = {};
+    assert.equal(
+      await mod.probeToolReferences(signIn, answering(200, JSON.stringify({ type: "message" }), seen)),
+      true,
+    );
+    const request = JSON.parse(seen.body ?? "{}") as {
+      tools: { name: string }[];
+      messages: { content: unknown }[];
+    };
+    const result = (request.messages.at(-1)?.content as { content: { type: string; tool_name: string }[] }[])[0];
+    assert.deepEqual(result?.content, [{ type: "tool_reference", tool_name: "Read" }]);
+    assert.ok(request.tools.some((tool) => tool.name === "Read"));
+  });
+
+  it("says no to LM Studio's refusal, to a 200 that is not a message, and to no answer", async () => {
+    const lmStudio = JSON.stringify({
+      error: 'request.messages.3.content.0.content.0.type: Invalid literal value, expected "text"',
+    });
+    assert.equal(await mod.probeToolReferences(signIn, answering(400, lmStudio)), false);
+    assert.equal(await mod.probeToolReferences(signIn, answering(200, "<html>")), false);
+    const unreachable = (async () => {
+      throw new TypeError("fetch failed");
+    }) as typeof fetch;
+    assert.equal(await mod.probeToolReferences(signIn, unreachable), false);
+  });
+});
+
+describe("the stored sign-in", () => {
+  it("keeps tool search off for a row signed in before the probe existed", async () => {
+    const { db } = await import("./db");
+    const form = { baseUrl: "http://h", token: null, model: "m", contextTokens: null };
+    mod.saveLocalSignIn({ ...form, resolvesToolReferences: true });
+    assert.equal(mod.getLocalSignIn()?.resolvesToolReferences, true);
+    db().prepare("UPDATE local_provider SET tool_references = NULL WHERE id = 1").run();
+    assert.equal(mod.getLocalSignIn()?.resolvesToolReferences, false);
+    mod.clearLocalSignIn();
   });
 });
 
