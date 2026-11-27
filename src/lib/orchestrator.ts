@@ -11901,7 +11901,9 @@ function prepareRunTaskboard(
     }
     return {
       kind: "ready",
-      mcpConfigPath: writeMcpConfig(mintRunCapability(runId), null),
+      mcpConfigPath: writeMcpConfig(mintRunCapability(runId), null, {
+        alwaysLoad: provider === "local",
+      }),
     };
   } catch (err) {
     return {

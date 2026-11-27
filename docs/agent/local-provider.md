@@ -11,6 +11,7 @@ Each rule now lives in the topic file its heading links to, moved verbatim on 20
 - A local run is Claude Code pointed elsewhere, and the difference is the environment and nothing else.
 - A local cycle's base URL and tool-deferral switch are set on the child, because the server's environment no longer points anywhere.
 - A local cycle's reasoning effort is its own setting, `medium` by default.
+- A local cycle's own MCP server loads its tools up front, never behind tool search.
 - A local cycle waits fifteen minutes for a byte, not three.
 - One local run works at a time unless the operator says otherwise.
 - A local cycle compacts against the window the sign-in names, not the one the CLI assumes.
