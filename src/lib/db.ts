@@ -1305,6 +1305,12 @@ function migrate(db: Database.Database) {
   // always made.
   addColumn(db, "run_reviews", "asked_at", "INTEGER");
 
+  // Who wrote a review's verdict: null for a model, as every row before this
+  // column was, and 'command' for the verify command failing before any model
+  // was asked. Read by the land gate so a command's rejection is never worded,
+  // or counted, as a frontier model's.
+  addColumn(db, "run_reviews", "checked_by", "TEXT");
+
   // A run's `complete_task` claims waiting for that run's check in flight to
   // settle, oldest first. A run is checked one task at a time, and a second
   // claim used to be closed unchecked; queued instead, it is checked when the

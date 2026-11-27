@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { RunDTO, RunReviewDTO } from "@/lib/apiTypes";
+import Link from "next/link";
+import type { RunDTO, RunReviewDTO, RunReviewListDTO } from "@/lib/apiTypes";
 import { fmtDateTime, fmtUSD, pollFailureMessage } from "@/lib/format";
 import { actionFailureMessage, jsonRequest } from "@/lib/jsonRequest";
 import { startPoll } from "@/lib/poll";
@@ -15,12 +16,16 @@ import { Spinner } from "@/components/ui/Log";
 import { Markdown } from "@/components/Markdown";
 
 /**
- * An AI read of what the run changed — asked for, never automatic.
+ * An AI read of what the run changed — asked for, and automatic only for a
+ * local model's branch.
  *
- * The button is the whole point: a review is a billed Claude Code invocation,
- * and one that ran on its own would be spend nobody authorised. Its cost is
- * shown here and nowhere else — it is deliberately absent from the run's own
- * spend, which counts work cycles.
+ * The button is the whole point everywhere else: a review is a billed Claude
+ * Code invocation, and one that ran on its own would be spend nobody
+ * authorised. A branch a local model wrote cannot land without one, so while
+ * `localAutoReview` is on it is started when the run ends, and a rejection of
+ * it can be sent back for a fix from here. Its cost is shown here and nowhere
+ * else — it is deliberately absent from the run's own spend, which counts work
+ * cycles.
  *
  * The renderer this used to own now lives in `Markdown.tsx`, because a work
  * cycle's own final message is rendered with it too. It gained fenced code and
@@ -45,8 +50,13 @@ function ReviewBody({ review }: { review: RunReviewDTO }) {
             opens Land — so it is drawn where the reader looks first. */}
         {review.verdict === "approve" && <Badge tone="ok">approved for landing</Badge>}
         {review.verdict === "reject" && <Badge tone="danger">rejected</Badge>}
+        {review.verdict === "escalate" && <Badge tone="warn">needs your decision</Badge>}
+        {/* A command's rejection costs nothing and no model wrote it; the
+            usual "$0.00 · default model" would claim one did. */}
         <span>
-          {fmtUSD(review.costUSD)} · {review.model ?? "Claude Code's own default"}
+          {review.checkedBy === "command"
+            ? "verify command · no model asked"
+            : `${fmtUSD(review.costUSD)} · ${review.model ?? "Claude Code's own default"}`}
         </span>
       </div>
 
@@ -73,6 +83,17 @@ function ReviewBody({ review }: { review: RunReviewDTO }) {
 
 export function RunReview({ run }: { run: RunDTO }) {
   const [reviews, setReviews] = useState<RunReviewDTO[] | null>(null);
+  const [preReview, setPreReview] = useState<RunReviewListDTO["preReview"]>({
+    checking: false,
+    error: null,
+  });
+  const [sendBackOffer, setSendBackOffer] = useState<RunReviewListDTO["sendBack"]>(null);
+  const [sending, setSending] = useState(false);
+  const [sentRun, setSentRun] = useState<string | null>(null);
+  // Beside its own button rather than in the card's alert at the top: the
+  // press is at the bottom of a long review, and a refusal drawn up there
+  // reads as nothing having happened.
+  const [sendBackError, setSendBackError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -89,15 +110,15 @@ export function RunReview({ run }: { run: RunDTO }) {
   // flight no poll starts, so nothing would ever correct it.
   const load = useCallback(async () => {
     const ticket = ++loadRequest.current;
-    const res = await jsonRequest<{ reviews: RunReviewDTO[] }>(
-      `/api/runs/${run.id}/review`,
-    );
+    const res = await jsonRequest<RunReviewListDTO>(`/api/runs/${run.id}/review`);
     if (ticket !== loadRequest.current) return;
     if (!res.ok) {
       setReadError(pollFailureMessage(res.status, res.error));
       return;
     }
     setReviews(res.data.reviews);
+    setPreReview(res.data.preReview);
+    setSendBackOffer(res.data.sendBack);
     setReadError(null);
   }, [run.id]);
 
@@ -106,7 +127,8 @@ export function RunReview({ run }: { run: RunDTO }) {
   }, [load]);
 
   // Only while one is in flight — a finished run's page otherwise does no work.
-  const running = reviews?.some((r) => r.status === "running") ?? false;
+  // The verify command ahead of a review counts: no row exists yet to poll on.
+  const running = (reviews?.some((r) => r.status === "running") ?? false) || preReview.checking;
   useEffect(() => {
     if (!running) return;
     return startPoll(load, 3000);
@@ -126,6 +148,22 @@ export function RunReview({ run }: { run: RunDTO }) {
     }
   }
 
+  async function sendBack(reviewId: string) {
+    setSending(true);
+    setSendBackError(null);
+    try {
+      const res = await jsonRequest<{ runId: string }>(`/api/runs/${run.id}/review/send-back`, {
+        method: "POST",
+        body: { reviewId },
+      });
+      if (res.ok) setSentRun(res.data.runId);
+      else setSendBackError(actionFailureMessage(res, "Could not send it back."));
+      await load();
+    } finally {
+      setSending(false);
+    }
+  }
+
   const latest = reviews?.[0];
   const earlier = reviews?.slice(1) ?? [];
 
@@ -141,13 +179,20 @@ export function RunReview({ run }: { run: RunDTO }) {
           disabled={starting || running}
           variant="secondary"
         >
-          {running ? "Reviewing…" : reviews?.length ? "Review again" : "Review this run"}
+          {preReview.checking
+            ? "Checking…"
+            : running
+              ? "Reviewing…"
+              : reviews?.length
+                ? "Review again"
+                : "Review this run"}
         </Button>
       </CardTitle>
 
       <div role="alert">
         {readError && <Notice tone="danger">{readError}</Notice>}
         {error && <Notice tone="danger">{error}</Notice>}
+        {preReview.error && <Notice tone="danger">{preReview.error}</Notice>}
       </div>
 
       {/* Beside the button whether or not a review already exists: "Review
@@ -157,9 +202,43 @@ export function RunReview({ run }: { run: RunDTO }) {
         runs
       </Hint>
 
-      {!latest && <Empty>No review yet.</Empty>}
+      {preReview.checking && (
+        <div aria-live="polite">
+          <Empty>Running the verify command before the review.</Empty>
+        </div>
+      )}
+
+      {!latest && !preReview.checking && <Empty>No review yet.</Empty>}
 
       {latest && <ReviewBody review={latest} />}
+
+      {latest && sendBackOffer && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-line pt-3">
+          <Button
+            variant="secondary"
+            onClick={() => void sendBack(latest.id)}
+            disabled={sending || sendBackOffer.refusal !== null}
+          >
+            {sending ? "Sending…" : "Send back"}
+          </Button>
+          <Hint>
+            {sendBackOffer.refusal ??
+              `Fix round ${sendBackOffer.round} of ${sendBackOffer.maxRounds}: a new run on this branch, briefed with this review`}
+          </Hint>
+        </div>
+      )}
+
+      {sendBackError && (
+        <div role="alert">
+          <Notice tone="danger">{sendBackError}</Notice>
+        </div>
+      )}
+
+      {sentRun && (
+        <Notice tone="info" quiet>
+          Fix run <Link href={`/runs/${sentRun}`}>{sentRun.slice(0, 8)}</Link> carries this branch on.
+        </Notice>
+      )}
 
       {earlier.length > 0 && (
         // The kit's fold, for the touch target this call site did not carry.

@@ -58,6 +58,16 @@ export function nextReviewStep(
   }
   const verdict = parseCertificationVerdict(review.text);
   if (verdict === "approve") return { kind: "approve" };
+  // Before the fix round: an escalation is the reviewer saying no fix can earn
+  // an approval, so a round would be a billed run answering a question that is
+  // the operator's. Unmarked, because it is no judgement on the model.
+  if (verdict === "escalate") {
+    return {
+      kind: "set-aside",
+      reason: "the frontier review asked for the operator's decision",
+      needsFrontier: false,
+    };
+  }
   if (roundsUsed < fixRounds) return { kind: "fix", round: roundsUsed + 1 };
   const why =
     verdict === "reject" ? "rejected" : "given no clear APPROVE or REJECT";
@@ -205,11 +215,19 @@ export function fixRunPrompt(
   reviewText: string,
   round: number,
   fixRounds: number,
+  /**
+   * Who rejected it. A Send back of a branch whose verify command failed is
+   * briefed with the command's output, and calling that a frontier review
+   * would tell the run a model had read its work.
+   */
+  rejectedBy: "review" | "command" = "review",
 ): string {
   return [
     originalPrompt.trim(),
     "",
-    `## A frontier review rejected this work (fix round ${round} of ${fixRounds})`,
+    rejectedBy === "command"
+      ? `## The repository's verify command failed on this work (fix round ${round} of ${fixRounds})`
+      : `## A frontier review rejected this work (fix round ${round} of ${fixRounds})`,
     "",
     "The branch you are on already holds the previous attempt. Carry it on:",
     "fix every point the review below makes, commit, and change nothing it",

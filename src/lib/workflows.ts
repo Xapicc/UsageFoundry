@@ -29,6 +29,7 @@ import {
   statusVerdict,
 } from "./reviewBlock";
 import { addTaskComment } from "./taskComments";
+import { noteHandOver, reopenChainTasks, restoreClaims } from "./certifyingReview";
 import { installBudgetRefusal } from "./installBudget";
 import { notifyGateHeld } from "./notify";
 import {
@@ -10105,6 +10106,12 @@ async function driveReviewItem(
       return;
     }
     const stored = JSON.parse(prev.budget) as { permissionMode?: PermissionMode };
+    // The board's tasks go with the work, Send back's rule (`certifyingReview.ts`):
+    // reopened from every run of this branch's chain and linked to the fix run,
+    // whose start inside `createRun` claims them — nothing awaited from here to
+    // there. Left with the rejected run, the fix run could neither claim a task
+    // nor close it, and every fix round ended unable to report the work done.
+    const handOver = reopenChainTasks(reviewChainRuns(prev, originRunId));
     let fix: RunRow;
     try {
       fix = createRun({
@@ -10119,14 +10126,22 @@ async function driveReviewItem(
         dependsOn: [{ runId: prev.id, edge: "on-finish", continueBranch: true }],
         origin: instance.origin ?? "workflow",
         originRef: instance.originRef ?? instanceId,
+        taskIds: handOver.map((h) => h.taskId),
       });
     } catch (err) {
+      restoreClaims(handOver);
       updateReviewItem(instanceId, blockId, originRunId, {
         status: "set-aside",
         note: `its fix run could not be started: ${err instanceof Error ? err.message : String(err)}`,
       });
       return;
     }
+    noteHandOver(
+      handOver,
+      fix.id,
+      `“${node.name}” sent run ${prev.id.slice(0, 8)}'s branch back for fix round ${step.round} of ${fixRounds}. `,
+      { kind: "block" },
+    );
     recordMember(instanceId, {
       nodeId: `${blockId}#fix-${fix.id.slice(0, 8)}`,
       nodeName: `${node.name} · fix ${step.round}`,
@@ -10157,6 +10172,21 @@ async function driveReviewItem(
       run_id: run.id,
     });
   }
+}
+
+/**
+ * The runs of one branch under review, newest first: the run a fix round
+ * carries on, back over `continues_run` to the run the branch began with.
+ * Bounded by the walk reaching that run, or a link that is gone or repeats.
+ */
+function reviewChainRuns(last: RunRow, originRunId: string): string[] {
+  const ids = [last.id];
+  let run: RunRow | null = last;
+  while (run && run.id !== originRunId && run.continues_run && !ids.includes(run.continues_run)) {
+    run = getRun(run.continues_run);
+    if (run) ids.push(run.id);
+  }
+  return ids;
 }
 
 /**

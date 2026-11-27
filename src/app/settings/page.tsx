@@ -362,6 +362,8 @@ const EDITABLE_PATHS = [
   "forwardSubAgentText",
   "runEffort",
   "localRunEffort",
+  "localAutoReview",
+  "localFixRounds",
   "defaultPermissionMode",
   "maxConcurrentRuns",
   "maxConcurrentAssists",
@@ -4268,6 +4270,39 @@ export default function SettingsPage() {
                   </option>
                 ))}
               </Select>
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            edited={isEdited("localAutoReview")}
+            label="Review local model work when it ends"
+            description="A local model's branch cannot land without a frontier review. Each review is billed"
+          >
+            <Switch
+              checked={effective.localAutoReview}
+              onChange={(v) => patch({ localAutoReview: v })}
+              label="Review local model work when it ends"
+            />
+          </SettingRow>
+
+          <SettingRow
+            htmlFor="localfixrounds"
+            edited={isEdited("localFixRounds")}
+            label="Fix rounds per local branch"
+            description="How often a rejected branch can be sent back. Each round is a local run and another review"
+          >
+            <div className="w-32">
+              <Input
+                id="localfixrounds"
+                type="number"
+                min={0}
+                max={5}
+                step={1}
+                className="tabular-nums"
+                unit="rounds"
+                value={effective.localFixRounds}
+                onChange={(e) => patch({ localFixRounds: Number(e.target.value || 0) })}
+              />
             </div>
           </SettingRow>
 

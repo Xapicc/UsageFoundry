@@ -1379,3 +1379,48 @@ describe("a review block that judges by a verify command", () => {
     assert.equal(headOf(shared), "uf/wait-late");
   });
 });
+
+describe("a review block's fix round and the board", () => {
+  // A fix run started with no link to the task, while the rejected run still
+  // held it, could neither claim the task nor close it: every fix round ended
+  // unable to report its work done, and nothing threw.
+  it("hands the task the rejected run held to the fix run, which claims it", async () => {
+    reviewScene("inst-board", {
+      fixRounds: 1,
+      runs: [{ id: "board-origin", prompt: "Do it.", branch: "uf/repo-bad" }],
+    });
+    const db = dbMod.db();
+    db.prepare(
+      `INSERT INTO tasks (id, title, body, status, priority, origin, claimed_by_run_id,
+         completed_by_run_id, closed_at, created_at, updated_at)
+       VALUES ('task-board', 'The fix round task', 'brief', 'claimed', 'normal', 'operator',
+               'board-origin', NULL, NULL, 0, 0)`,
+    ).run();
+    db.prepare(
+      "INSERT INTO run_tasks (run_id, task_id, position, claim_asked) VALUES ('board-origin', 'task-board', 0, 1)",
+    ).run();
+
+    const driving = workflows.startReviewBlock("inst-board", "r", ["board-origin"]);
+    const fixOf = () =>
+      db.prepare("SELECT id FROM runs WHERE continues_run = 'board-origin'").get() as { id: string } | undefined;
+    await until("the fix run to be created", () => fixOf() !== undefined);
+    const fix = fixOf()!.id;
+
+    assert.deepEqual(db.prepare("SELECT task_id FROM run_tasks WHERE run_id = ?").all(fix), [
+      { task_id: "task-board" },
+    ]);
+    // The fix run is held in the queue; this is the call its start makes first.
+    orch.claimTasksForRun(fix);
+    const task = db
+      .prepare("SELECT status, claimed_by_run_id AS holder FROM tasks WHERE id = 'task-board'")
+      .get() as { status: string; holder: string | null };
+    assert.deepEqual(task, { status: "claimed", holder: fix });
+    const notes = (
+      db.prepare("SELECT body FROM task_comments WHERE task_id = 'task-board'").all() as Array<{ body: string }>
+    ).map((n) => n.body);
+    assert.match(notes.join("\n"), /sent run board-or's branch back for fix round 1 of 1/);
+
+    workflows.stopInstance("inst-board", { kind: "operator" });
+    await settledWithin(driving, 30_000, "startReviewBlock");
+  });
+});

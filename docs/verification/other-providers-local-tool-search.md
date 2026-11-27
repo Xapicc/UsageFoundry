@@ -17,3 +17,5 @@
 - **Whether tool search or effort changes outcomes on work near the model's limit.** The 96 trials above sat above it. To settle: replay tasks real local runs failed or needed review on, under each setting.
 
 - **The probe has not been sent to LM Studio.** Its "no" is pinned against LM Studio's recorded 400 in `localProvider.test.ts`, not against a live server. To settle: sign in to an LM Studio endpoint and check the panel does not read `tool search`.
+
+- **The automatic review, its verify command and Send back have not met a real local run (2026-11-27).** Only the pure decisions are pinned (`localCertification.test.ts`, `reviewBlock.test.ts`); nothing has run `afterRunEnded` from a run's end, the verify command in a local run's slot ahead of a review, a review answering `ESCALATE`, or a fix run's end starting the next review. To settle: with a verify command set for a scratch repository, start a local run on a task its test fails, and read the run's log for the check, the card for the command's rejection at $0, then Send back and watch the fix run's end start a frontier review on its own.

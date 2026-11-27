@@ -16,8 +16,17 @@ import { resolvePrice } from "./pricing";
  * wrong is a button that works when it should not, and nothing throws.
  */
 
-/** What an approving review has to say, exactly. */
-export type CertificationVerdict = "approve" | "reject";
+/**
+ * What a certifying review may say, exactly.
+ *
+ * `escalate` is neither a pass nor a request for a fix: it is the reviewer
+ * saying the work cannot be judged right or wrong without the operator — a
+ * task that contradicts itself, or a choice the brief left open. Read as a
+ * rejection it sends a local model back to fix what no fix can settle; read as
+ * an approval it lands work nobody decided on. So it certifies nothing and
+ * starts nothing.
+ */
+export type CertificationVerdict = "approve" | "reject" | "escalate";
 
 /**
  * The review row this decision reads, reduced to what it reads.
@@ -32,6 +41,13 @@ export interface CertifyingReview {
   verdict: string | null;
   headSha: string | null;
   model: string | null;
+  /**
+   * Who wrote the verdict. `command` is the verify command failing before any
+   * model was asked (`run_reviews.checked_by`), which can only ever reject:
+   * a passing command is never an approval, because no frontier model read
+   * the work.
+   */
+  checkedBy: "model" | "command";
 }
 
 export type CertificationState =
@@ -59,13 +75,16 @@ export const NOT_REQUIRED: CertificationState = { required: false };
 export const CERTIFICATION_PROMPT_LINES: readonly string[] = [
   "",
   "## Verdict",
-  "One line, exactly `APPROVE` or `REJECT`, and nothing else on it.",
+  "One line, exactly `APPROVE`, `REJECT` or `ESCALATE`, and nothing else on it.",
   "This work was written by a local model and cannot be merged until you approve it.",
   "Approve only if you would merge it yourself as it stands: it does what the task",
   "asked, nothing in the diff is wrong or unsafe, and nothing it needs is missing.",
   "If the diff above was cut short, read the files it left out before approving;",
-  "if you could not, REJECT. Anything short of an approval is REJECT, with the",
-  "reason under Risks.",
+  "if you could not, REJECT. ESCALATE only when no fix to the code could earn an",
+  "approval because the decision is the operator's: the task contradicts itself,",
+  "or it leaves open a choice the work cannot make on its own. Name that decision",
+  "under Risks. Anything else short of an approval is REJECT, with the reason",
+  "under Risks; the work may be sent back to be fixed with your review as its brief.",
 ];
 
 /**
@@ -97,6 +116,7 @@ export function parseCertificationVerdict(
   const word = answer.replace(/[*_`]/g, "").trim().toUpperCase();
   if (word === "APPROVE") return "approve";
   if (word === "REJECT") return "reject";
+  if (word === "ESCALATE") return "escalate";
   return null;
 }
 
@@ -166,6 +186,13 @@ export function certificationRefusal(
       `and the branch is at ${short(state.tip)} now. Review it again.`
     );
   }
+  // Before the frontier check, which a command row passes on its null model.
+  if (review.checkedBy === "command") {
+    return verdictOf(review.verdict) === "reject"
+      ? "The verify command failed on this tip, so no frontier model was asked. " +
+          "Send it back from the review card to have a run fix what it printed."
+      : "Only a frontier model's review certifies a local model's work. Review it again.";
+  }
   if (!isFrontierReviewModel(review.model)) {
     return (
       `The last review ran on ${review.model}, which is not a frontier model. ` +
@@ -173,10 +200,16 @@ export function certificationRefusal(
     );
   }
   const verdict = verdictOf(review.verdict);
+  if (verdict === "escalate") {
+    return (
+      "The frontier review says this needs your decision before it can be judged; " +
+      "what it is waiting on is under Risks on the review card."
+    );
+  }
   if (verdict === "reject") {
     return (
       "The frontier review rejected this work; its reasons are on the review card. " +
-      "Fix them in a run that carries this branch on, then review it again."
+      "Send it back from there to have a run fix them on this branch."
     );
   }
   if (verdict !== "approve") {
@@ -204,5 +237,203 @@ export function resolutionCertificationRefusal(state: CertificationState): strin
 
 /** The stored column, narrowed: anything but the two words is no verdict. */
 function verdictOf(stored: string | null): CertificationVerdict | null {
-  return stored === "approve" || stored === "reject" ? stored : null;
+  return stored === "approve" || stored === "reject" || stored === "escalate" ? stored : null;
+}
+
+/**
+ * The repository's verify command, run against the branch tip before a
+ * certifying review is asked for — Land's own command and Land's own check
+ * (`verifyBranchForReview`).
+ *
+ * Run first because a red check is a rejection no model needs to be paid to
+ * write, and because a reviewer in `--permission-mode plan` cannot run most
+ * checks itself: told nothing, it either reports them as unrun or guesses.
+ */
+export interface PreReviewCheck {
+  command: string;
+  ran: boolean;
+  passed: boolean;
+  /** How a command that ran and failed ended — `VerifyOutcome.ending`. */
+  ending: string;
+  tail: string;
+  /** Why it could not run, read when `ran` is false. */
+  reason: string;
+}
+
+/**
+ * What the reviewer is told about the check, or nothing when none ran.
+ *
+ * A check that could not run is said to have not run, never left out: left
+ * out, the reviewer cannot tell an install with no command from a branch
+ * whose command was refused, and the second is worth a line under Risks.
+ */
+export function preReviewCheckLines(check: PreReviewCheck | null): string[] {
+  if (!check) return [];
+  const command = "`" + check.command + "`";
+  if (check.ran && check.passed) {
+    return [
+      "",
+      `The repository's verify command, ${command}, ran on this branch's tip before you were`,
+      "asked, and passed. Do not report what it covers as unchecked; judge whether it is enough.",
+    ];
+  }
+  if (!check.ran) {
+    return [
+      "",
+      `The repository's verify command, ${command}, could not be run on this branch before you`,
+      `were asked: ${(check.reason || "no reason recorded").replace(/\.\s*$/, "")}. Nothing about its checks is known.`,
+    ];
+  }
+  return ["", `The repository's verify command, ${command}, ${check.ending} on this branch's tip.`];
+}
+
+/** A fence longer than any run of backticks in `text`, so the text cannot close it. */
+function fenceFor(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  return "`".repeat(Math.max(3, longest + 1));
+}
+
+/**
+ * The review text recorded when the verify command failed, under the same
+ * four headings a model's certifying review has, so the card, the land gate
+ * and a fix run's brief read it like any other rejection.
+ */
+export function checkRejectionText(check: PreReviewCheck): string {
+  const tail = check.tail.trim();
+  const fence = fenceFor(tail);
+  const command = "`" + check.command + "`";
+  return [
+    "## Summary",
+    `The repository's verify command, ${command}, ${check.ending || "failed"} on this branch's tip, so no model was asked to review it.`,
+    "",
+    "## Look at this first",
+    tail
+      ? "The command's output, under Risks."
+      : "The command printed nothing; run it in the branch's checkout to see why.",
+    "",
+    "## Risks",
+    ...(tail ? [fence, tail, fence] : ["The check fails."]),
+    "",
+    "## Verdict",
+    "REJECT",
+  ].join("\n");
+}
+
+/** What `autoReviewSkip` reads about a run that has just ended. */
+export interface AutoReviewCandidate {
+  /** `settings.localAutoReview`. */
+  enabled: boolean;
+  status: string;
+  /** The run worked on a branch of its own, in a repository. */
+  onBranch: boolean;
+  /** Runs on that branch spawned against the local provider. */
+  localRuns: number;
+  /** A workflow instance holds the run; its own blocks decide what reviews it. */
+  workflowMember: boolean;
+  landed: boolean;
+}
+
+/**
+ * Why a run that has just ended is not reviewed automatically, or null when it is.
+ *
+ * Only a branch a local model wrote: that branch cannot land without a frontier
+ * approval, so the review is a step the operator would otherwise always take
+ * by hand, and every other review stays a press. Only on `completed` and
+ * `needs-review`: a failed or stopped run is somebody's to look at first, and
+ * a parked one is not done. Never for a workflow member, whose review block —
+ * or the operator's choice of none — already decides, and a second review
+ * beside the block's would bill twice for one verdict.
+ */
+export function autoReviewSkip(c: AutoReviewCandidate): string | null {
+  if (!c.enabled) return "automatic review is off in Settings";
+  if (c.status !== "completed" && c.status !== "needs-review") return `the run ended ${c.status}`;
+  if (!c.onBranch) return "the run has no branch of its own";
+  if (c.localRuns === 0) return "no local model wrote on its branch";
+  if (c.workflowMember) return "its workflow decides what reviews it";
+  if (c.landed) return "it has already landed";
+  return null;
+}
+
+/** `runs.origin` of a run started by Send back. One of `RUN_ORIGINS`. */
+export const SEND_BACK_ORIGIN = "review-fix";
+
+/** One run in a send-back chain, reduced to what `sendBackChain` reads. */
+export interface ChainRun {
+  origin: string | null;
+  prompt: string;
+  continuesRun: string | null;
+}
+
+/**
+ * How many fix rounds the branch has had, the brief the first of them
+ * answered, and every run of the chain, newest first — walked back over
+ * `continues_run` while each link was a send-back.
+ *
+ * The runs are what a send-back hands the board's tasks over from: the task is
+ * linked to the run the chain began with and may be held by any link of it, a
+ * fix run started before send-back linked tasks included.
+ *
+ * The original brief rather than the run's own prompt, because a fix run's
+ * prompt already holds the review it answered, and a second round built on it
+ * would nest every earlier review inside the next.
+ */
+export function sendBackChain(
+  runId: string,
+  get: (id: string) => ChainRun | null,
+): { roundsUsed: number; originalPrompt: string | null; runIds: string[] } {
+  let run = get(runId);
+  let roundsUsed = 0;
+  const runIds = run ? [runId] : [];
+  while (run && run.origin === SEND_BACK_ORIGIN && run.continuesRun && !runIds.includes(run.continuesRun)) {
+    roundsUsed += 1;
+    const next = get(run.continuesRun);
+    if (next) runIds.push(run.continuesRun);
+    run = next;
+  }
+  return { roundsUsed, originalPrompt: run?.prompt ?? null, runIds };
+}
+
+/** What `sendBackRefusal` reads. */
+export interface SendBackState {
+  /** The branch carries a local model's work. */
+  required: boolean;
+  /** The review the press named, when it is this run's latest. */
+  review: Pick<CertifyingReview, "status" | "verdict" | "headSha"> | null;
+  tip: string | null;
+  terminal: boolean;
+  landed: boolean;
+  /** A run that already carries this branch on. */
+  carriedOnBy: string | null;
+  roundsUsed: number;
+  maxRounds: number;
+}
+
+/**
+ * Why a rejected review cannot be sent back for a fix, or null when it can.
+ *
+ * The round cap is asked last, so a press refused for a reason the operator
+ * can act on is told that reason rather than the cap.
+ */
+export function sendBackRefusal(s: SendBackState): string | null {
+  if (!s.required) return "Only a branch a local model wrote is sent back from here.";
+  if (!s.review) return "Only this run's latest review can be sent back.";
+  if (!s.terminal) return "This run is still going. Send it back once it has ended.";
+  if (s.landed) return "This run has already landed.";
+  if (s.carriedOnBy) return `Run ${s.carriedOnBy.slice(0, 8)} already carries this branch on.`;
+  if (s.review.status !== "completed") return "Only a finished review can be sent back.";
+  const verdict = verdictOf(s.review.verdict);
+  if (verdict === "escalate") {
+    return "The review asked for your decision, not a fix. Decide, then carry the branch on from the new-run form.";
+  }
+  if (verdict !== "reject") return "Only a rejected review is sent back for a fix.";
+  if (!s.tip || s.review.headSha !== s.tip) {
+    return "The branch has moved since this review. Review it again before sending it back.";
+  }
+  if (s.roundsUsed >= s.maxRounds) {
+    return (
+      `This branch has had ${s.roundsUsed} fix round(s), the most Settings allows. ` +
+      "Raise the limit, or carry it on from the new-run form."
+    );
+  }
+  return null;
 }

@@ -124,6 +124,8 @@ const PROBES: Record<keyof Settings, Probe> = {
   forwardSubAgentText: { send: false },
   runEffort: { send: "xhigh" },
   localRunEffort: { send: "low" },
+  localAutoReview: { send: false },
+  localFixRounds: { send: 4 },
   readGuard: { send: true },
   runAutoMemory: { send: true },
   tokenEconomizer: { send: true },

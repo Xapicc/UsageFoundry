@@ -267,6 +267,29 @@ export interface Settings {
    */
   localRunEffort: EffortLevel | null;
   /**
+   * Review a branch a local model wrote as soon as its run ends, rather than
+   * waiting for somebody to press Review.
+   *
+   * Such a branch cannot land or be delivered without a frontier approval
+   * (`localCertification.ts`), so the review is a step every one of them
+   * needs, and left to a press it was the step that did not happen: on this
+   * install, 6 of 21 finished local runs were never reviewed (2026-11-27). On
+   * by default because it spends only where the operator would have to spend
+   * anyway; it bills the plan, so it is a switch. Every other review stays a
+   * press. See `autoReviewSkip` for what it leaves alone.
+   */
+  localAutoReview: boolean;
+  /**
+   * How many times one local branch may be sent back for a fix from the
+   * review card, 0 to 5.
+   *
+   * Each round is a local run on the operator's machine and the frontier
+   * review that follows it, so an unbounded loop of presses is the one way
+   * this card can spend without anybody noticing the total. The workflow
+   * review block's `fixRounds` cap is the precedent, and 3 is its ceiling.
+   */
+  localFixRounds: number;
+  /**
    * Refuse a `Read` this session has already made, and cap one whole read.
    *
    * Delivered as a generated hook plugin — `readGuard.ts` carries the argument
@@ -1145,6 +1168,8 @@ export const DEFAULTS: Settings = {
   forwardSubAgentText: true,
   runEffort: null,
   localRunEffort: "medium",
+  localAutoReview: true,
+  localFixRounds: 2,
   readGuard: false,
   readGuardMaxTokens: null,
   runAutoMemory: false,
@@ -1205,6 +1230,9 @@ export const DEFAULTS: Settings = {
  * field is dropped in silence: the page sends it, the route answers 200 without
  * it, and the form reverts under a "Saved" confirmation.
  */
+/** The most `localFixRounds` may be set to. */
+export const MAX_LOCAL_FIX_ROUNDS = 5;
+
 export const SETTINGS_KEYS = Object.keys(DEFAULTS) as (keyof Settings)[];
 
 const KEY = "settings";

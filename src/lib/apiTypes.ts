@@ -1713,7 +1713,8 @@ export type RunOriginDTO =
   | "chat"
   | "workflow"
   | "orchestrator-block"
-  | "schedule";
+  | "schedule"
+  | "review-fix";
 
 /**
  * What a run records about the agent it was started as.
@@ -3142,17 +3143,35 @@ export interface RunReviewDTO {
   /** The files a resolution was handed. Empty for a review. */
   paths: string[];
   /**
-   * `approve` or `reject` from a review of a branch a local model wrote on,
-   * which is the answer Land and Deliver wait for. Null for every other review,
-   * and for one that gave no clear answer.
+   * `approve`, `reject` or `escalate` from a review of a branch a local model
+   * wrote on, which is the answer Land and Deliver wait for. Null for every
+   * other review, and for one that gave no clear answer.
    */
   verdict: string | null;
+  /**
+   * `command` when the verify command failed and wrote this rejection with no
+   * model asked; null for a model's review and for a resolution.
+   */
+  checkedBy: "command" | null;
   /**
    * What a completed resolution changed on the branch, against the branch as it
    * stood before the merge. Null while it is running, when it failed, and for a
    * review — and for resolutions made before this was recorded.
    */
   changed: ResolutionChangeDTO | null;
+}
+
+/** `GET /api/runs/[id]/review`. */
+export interface RunReviewListDTO {
+  reviews: RunReviewDTO[];
+  /** The verify command running ahead of a review, before any row exists. */
+  preReview: { checking: boolean; error: string | null };
+  /**
+   * Send back on the latest review: null when it is not a local model's
+   * rejected branch at all, so the card draws no control; otherwise the round a
+   * press would start and, when it cannot, why.
+   */
+  sendBack: { refusal: string | null; round: number; maxRounds: number } | null;
 }
 
 export interface ResolutionChangeDTO {
@@ -4204,6 +4223,10 @@ export interface SettingsDTO {
   runEffort: EffortLevel | null;
   /** A local-provider work cycle's `--effort`, in place of `runEffort`. See `settings.localRunEffort`. */
   localRunEffort: EffortLevel | null;
+  /** Review a local model's branch when its run ends. See `settings.localAutoReview`. */
+  localAutoReview: boolean;
+  /** Send-back rounds one local branch may have, 0–5. See `settings.localFixRounds`. */
+  localFixRounds: number;
   /**
    * Refuse a `Read` this session has already made, and cap one whole read.
    * Off by default — see `settings.readGuard`, which states what is measured

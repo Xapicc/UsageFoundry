@@ -16,8 +16,11 @@ import { dataDirRefusal } from "./serverLock";
 import { getSettings, newWorkPaused } from "./settings";
 import {
   CERTIFICATION_PROMPT_LINES,
+  checkRejectionText,
   isFrontierReviewModel,
   parseCertificationVerdict,
+  preReviewCheckLines,
+  type PreReviewCheck,
 } from "./localCertification";
 import { localRunsOnBranch } from "./localProvider";
 import { agentEnvironment, stackGrants } from "./stacks";
@@ -48,8 +51,12 @@ import {
  * **This is the third kind of child process this app spawns**, after the agent
  * and git, and it is deliberate rather than incidental:
  *
- *   - Neither is ever automatic. Both cost money, and spend nobody asked for is
- *     spend nobody authorised — so nothing in the run loop reaches this module.
+ *   - Neither is automatic unless a setting the operator can see says so. Both
+ *     cost money, and spend nobody asked for is spend nobody authorised — so
+ *     the run loop reaches this module only after a run has ended, and only
+ *     through `certifyingReview.ts` for a branch a local model wrote, which
+ *     cannot land without a review and is reviewed while `localAutoReview` is
+ *     on. A workflow's review and merge blocks are the other unattended callers.
  *   - Each gets the narrowest permission mode that can do its job: a review
  *     runs `--permission-mode plan`, with auto mode's check off, and is not
  *     meant to write at all; a resolution runs
@@ -187,6 +194,12 @@ export interface ReviewRow {
    * against a segment floor reads as `created_at`, never as zero.
    */
   asked_at: number | null;
+  /**
+   * `command` when the verify command wrote this review's rejection and no
+   * model was asked; null for every review a model wrote, and for every other
+   * kind. See `recordCheckRejection`.
+   */
+  checked_by: "command" | null;
 }
 
 /**
@@ -366,6 +379,13 @@ export async function startReview(
      * Haiku. Not asked of the Review button, whose review calls itself nothing.
      */
     requireFrontier?: boolean;
+    /**
+     * The verify command's result on this branch, told to the reviewer so it
+     * neither reports the checks as unrun nor guesses at them. Only
+     * `certifyingReview.ts` runs one; a failed check never gets here, it is
+     * recorded by `recordCheckRejection` instead.
+     */
+    preCheck?: PreReviewCheck | null;
   } = {},
 ): Promise<ReviewOutcome> {
   // A review is a billed child and a `run_reviews` row, so it is a write like
@@ -453,7 +473,7 @@ export async function startReview(
     // fails *open* when it does not. Its `Bash` needs `assistSettingsArgs` too:
     // `plan` hands a command it does not read as read-only to auto mode's check.
     permissionMode: "plan",
-    prompt: buildPrompt(run, diff, text, certifying),
+    prompt: buildPrompt(run, diff, text, certifying, opts.preCheck ?? null),
     counts: { files: diff.files.length, shown, truncated },
     // What the reviewer was shown, so an approval certifies that commit and
     // not whatever the branch has moved to since. After a merge of the target
@@ -468,6 +488,34 @@ export async function startReview(
             : undefined
       : undefined,
   });
+}
+
+/**
+ * Record a failed verify command as the review of the tip it ran on, with no
+ * model asked and nothing spent.
+ *
+ * A review row rather than a run event, because the land gate reads the
+ * latest review and a fix run is briefed from one: written anywhere else, the
+ * card would still offer the last model's approval of an earlier tip as the
+ * latest word, and Send back would have nothing to hand the fix. `checked_by`
+ * keeps it from ever being read as a frontier model's opinion.
+ */
+export function recordCheckRejection(
+  run: RunRow,
+  check: PreReviewCheck,
+  shown: { baseSha: string | null; headSha: string; files: number },
+): string {
+  const id = randomUUID();
+  const now = Date.now();
+  db()
+    .prepare(
+      `INSERT INTO run_reviews
+         (id, run_id, kind, created_at, finished_at, status, model, cost_usd, tokens,
+          text, diff_files, diff_shown, truncated, verdict, base_sha, head_sha, checked_by)
+       VALUES (?, ?, 'review', ?, ?, 'completed', NULL, 0, 0, ?, ?, 0, 0, 'reject', ?, ?, 'command')`,
+    )
+    .run(id, run.id, now, now, checkRejectionText(check), shown.files, shown.baseSha, shown.headSha);
+  return id;
 }
 
 export interface AssistRequest {
@@ -901,6 +949,7 @@ function buildPrompt(
   diff: RunDiff,
   diffText: string,
   certifying: boolean,
+  preCheck: PreReviewCheck | null,
 ): string {
   const ending = run.stop_reason
     ? `\nHow the run ended: ${run.stop_reason}\n`
@@ -928,6 +977,7 @@ function buildPrompt(
     "<diff>",
     diffText,
     "</diff>",
+    ...preReviewCheckLines(preCheck),
     "",
     `Write the review in markdown, under exactly these ${certifying ? "four" : "three"} headings and nothing else:`,
     "",

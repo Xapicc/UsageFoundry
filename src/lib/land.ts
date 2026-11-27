@@ -940,6 +940,7 @@ function certificationOf(run: RunRow, tip: string): CertificationState {
       verdict: review.verdict,
       headSha: review.head_sha,
       model: review.model,
+      checkedBy: review.checked_by === "command" ? "command" : "model",
     },
   };
 }

@@ -9,6 +9,7 @@ import {
   getSettings,
   isCodexEffortLevel,
   isEffortLevel,
+  MAX_LOCAL_FIX_ROUNDS,
   PERMISSION_MODES,
   sameValue,
   saveSettings,
@@ -582,6 +583,23 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
       );
     }
     patch.localRunEffort = body.localRunEffort;
+  }
+
+  if ("localAutoReview" in body) {
+    patch.localAutoReview = Boolean(body.localAutoReview);
+  }
+
+  if ("localFixRounds" in body) {
+    // Refused rather than clamped: a cap the operator typed and did not get is
+    // fix runs they did not expect, or none where they expected some.
+    const n = body.localFixRounds;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > MAX_LOCAL_FIX_ROUNDS) {
+      return NextResponse.json(
+        { error: `localFixRounds must be a whole number from 0 to ${MAX_LOCAL_FIX_ROUNDS}; got ${JSON.stringify(n)}.` },
+        { status: 400 },
+      );
+    }
+    patch.localFixRounds = n;
   }
 
   if ("codexRunEffort" in body) {

@@ -634,6 +634,12 @@ export const RUN_ORIGINS = [
   "orchestrator-block",
   /** A schedule firing with nobody present. `origin_ref` is the schedule. */
   "schedule",
+  /**
+   * Send back on a rejected review of a local model's branch: a person's press,
+   * answered by a run carrying that branch on. `origin_ref` is the review.
+   * Read by `sendBackChain` to count a branch's fix rounds.
+   */
+  "review-fix",
 ] as const;
 
 export type RunOrigin = (typeof RUN_ORIGINS)[number];
@@ -14521,6 +14527,16 @@ export async function startRun(id: string): Promise<void> {
     // on it can start. Must come after, or the promotion sees this run still
     // holding its own folder and parks the next one again.
     promoteQueued();
+
+    // Last, and not awaited, for the instance guard's reason above: a branch a
+    // local model wrote is reviewed now rather than when somebody remembers to
+    // press Review, and that review is minutes of a child this loop must not
+    // wait on. `autoReviewSkip` decides which endings and runs it applies to.
+    void import("./certifyingReview")
+      .then((m) => m.afterRunEnded(id, finalStatus))
+      .catch(() => {
+        /* a review we could not start is not a reason to fail a finished run */
+      });
   }
 }
 

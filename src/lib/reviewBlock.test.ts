@@ -44,6 +44,17 @@ describe("nextReviewStep", () => {
     assert.match(step.kind === "set-aside" ? step.reason : "", /after 2 fix round/);
   });
 
+  // A fix round would be a billed run answering a question that is the
+  // operator's, and the mark would blame the model for a task that could not
+  // be judged.
+  it("sets an escalation aside unmarked, with rounds left", () => {
+    assert.deepEqual(nextReviewStep(review("ESCALATE"), 0, 2), {
+      kind: "set-aside",
+      reason: "the frontier review asked for the operator's decision",
+      needsFrontier: false,
+    });
+  });
+
   it("never starts a fix round on a block with none", () => {
     const step = nextReviewStep(review("REJECT"), 0, 0);
     assert.equal(step.kind, "set-aside");
