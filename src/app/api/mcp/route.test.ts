@@ -2320,3 +2320,29 @@ test("a batch answers a member that is not an object in its slot and keeps the r
   assert.equal(replies[1].id, 2);
   assert.deepEqual(replies[1].result, {});
 });
+
+/**
+ * The `initialize` handshake, against the lifecycle rule it must keep: a
+ * client ends the connection over a version it does not support, so the
+ * server answers with the client's version only when it implements one, and
+ * with the newest it does otherwise. The shape test this replaced echoed any
+ * date-shaped version, claiming support for revisions this file never read.
+ */
+test("initialize echoes a version it implements and answers any other with its own", async () => {
+  const { token } = seedRun(HERE);
+
+  const version = async (asked: unknown): Promise<string> => {
+    const result = (await rpc(token, "initialize", {
+      protocolVersion: asked,
+      clientInfo: { name: "test", version: "0.0.0" },
+    })) as { protocolVersion: string };
+    return result.protocolVersion;
+  };
+
+  for (const implemented of ["2024-11-05", "2025-03-26", "2025-06-18"]) {
+    assert.equal(await version(implemented), implemented, `${implemented} is not echoed`);
+  }
+  assert.equal(await version("2099-01-01"), "2025-06-18", "a version the route does not implement was echoed");
+  assert.equal(await version("not-a-version"), "2025-06-18", "a version of no recognised shape was echoed");
+  assert.equal(await version(null), "2025-06-18", "a missing version was not answered with one");
+});

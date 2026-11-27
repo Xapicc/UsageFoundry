@@ -44,6 +44,7 @@ The paragraphs themselves live in `docs/agent/chat/`, one topic file per heading
 - The chat can read a project and cannot push or fetch one, and there is deliberately no tool or proposal kind that would.
 - The chat's tools run in this process, and that is a correctness requirement rather than a convenience.
 - The chat's child authenticates with a capability, never with `UF_AUTH_TOKEN`.
+- `initialize` answers with the client's version only when it implements one.
 
 ## [The chat child's permissions and sandbox](chat/child-permissions-and-sandbox.md)
 

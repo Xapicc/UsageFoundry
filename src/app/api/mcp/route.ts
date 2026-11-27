@@ -264,6 +264,24 @@ export const dynamic = "force-dynamic";
 
 const PROTOCOL_VERSION = "2025-06-18";
 
+/**
+ * The revisions this route implements — and the only ones `initialize` echoes.
+ *
+ * The lifecycle rule runs both ways: a client ends the connection over a
+ * version it does not support, so the server may not claim a revision it has
+ * not implemented — and it must answer with the client's version when it has,
+ * or it refuses a client this route does serve. What this route implements is
+ * the core every published revision shares: `initialize`, `ping`,
+ * `tools/list`, `tools/call`, and a notification that takes no reply. Each
+ * revision's additions are optional features it does not use — the GET stream
+ * and elicitation in 2025-03-26, structured tool output in 2025-06-18 — so all
+ * three of them are honestly supported, and nothing newer is: a revision
+ * published after 2025-06-18 falls to `PROTOCOL_VERSION` below. The shape test
+ * it replaced echoed every date-shaped version, which claimed support for
+ * revisions this file had never read.
+ */
+const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", PROTOCOL_VERSION];
+
 interface JsonRpcRequest {
   jsonrpc?: string;
   id?: string | number | null;
@@ -2338,13 +2356,12 @@ async function handle(
 
   switch (method) {
     case "initialize": {
-      // Echo a protocol version the client asked for when we recognise its
-      // shape, rather than insisting on ours: this file speaks a subset that
-      // has not changed across these revisions, and refusing a newer client
-      // over a version string would break the feature on a CLI bump.
+      // A client ends the connection over a version it does not support, so
+      // answer with the one it asked for when that is one this route
+      // implements, and with the newest one it does otherwise.
       const asked = String(msg.params?.protocolVersion ?? "");
       return ok({
-        protocolVersion: /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : PROTOCOL_VERSION,
+        protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "usagefoundry", version: "0.1.0" },
       });
