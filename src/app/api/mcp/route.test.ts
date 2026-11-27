@@ -52,6 +52,12 @@ process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude");
 process.env.CLAUDE_BIN = path.join(root, "no-such-claude");
 process.env.CODEX_BIN = path.join(root, "no-such-codex");
 process.env.CODEX_HOME = path.join(root, "codex");
+// `route.ts` builds its origin allowlist from these at module load, so pin
+// both and the cases below can name the install's own origins exactly: the
+// self address its children dial, the loopback names on the same port, and
+// one public URL.
+process.env.MCP_SELF_URL = "http://127.0.0.1:3000/api/mcp";
+process.env.UF_PUBLIC_URL = "https://foundry.example";
 
 /** The id is `slug(label)` and never the label — `parseMounts` in `config.ts`. */
 const MOUNT = "main";
@@ -2319,4 +2325,178 @@ test("a batch answers a member that is not an object in its slot and keeps the r
   assert.equal(replies[0].error?.code, -32600);
   assert.equal(replies[1].id, 2);
   assert.deepEqual(replies[1].result, {});
+});
+
+/**
+ * The `initialize` handshake, against the lifecycle rule it must keep: a
+ * client ends the connection over a version it does not support, so the
+ * server answers with the client's version only when it implements one, and
+ * with the newest it does otherwise. The shape test this replaced echoed any
+ * date-shaped version, claiming support for revisions this file never read.
+ */
+test("initialize echoes a version it implements and answers any other with its own", async () => {
+  const { token } = seedRun(HERE);
+
+  const version = async (asked: unknown): Promise<string> => {
+    const result = (await rpc(token, "initialize", {
+      protocolVersion: asked,
+      clientInfo: { name: "test", version: "0.0.0" },
+    })) as { protocolVersion: string };
+    return result.protocolVersion;
+  };
+
+  for (const implemented of ["2024-11-05", "2025-03-26", "2025-06-18"]) {
+    assert.equal(await version(implemented), implemented, `${implemented} is not echoed`);
+  }
+  assert.equal(await version("2099-01-01"), "2025-06-18", "a version the route does not implement was echoed");
+  assert.equal(await version("not-a-version"), "2025-06-18", "a version of no recognised shape was echoed");
+  assert.equal(await version(null), "2025-06-18", "a missing version was not answered with one");
+});
+
+/**
+ * The Streamable HTTP transport's Origin rule: a page on another site that
+ * names this endpoint is refused with a 403 before any capability is read, a
+ * page on this app's own origin passes, and a client that names no origin at
+ * all — the app's own CLI children, a curl — is not a page in a browser and
+ * passes as before.
+ */
+test("a request from another origin is refused before any capability is read", async () => {
+  const { token } = seedRun(HERE);
+
+  const before = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+
+  const origins: Array<Record<string, string>> = [
+    { origin: "https://evil.example" },
+    // The header every browser sends with one; the rule reads it first.
+    { "sec-fetch-site": "cross-site", origin: "https://evil.example" },
+    // An opaque origin — a file-loaded page — names no host at all.
+    { origin: "null" },
+  ];
+  for (const headers of origins) {
+    const res = await route.POST(
+      new Request("http://localhost/api/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+    assert.equal(res.status, 403, `a request with ${JSON.stringify(headers)} was not refused`);
+    const body = (await res.json()) as { error: string };
+    assert.match(body.error, /Cross-origin request refused/, body.error);
+  }
+
+  // "Touches nothing": the refusal answered before the capability was read, so
+  // neither the lookup nor the audit wrapper ran — no row for the path.
+  const after = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+  assert.equal(after, before, "the refusal wrote a request_log row");
+});
+
+/**
+ * The DNS-rebinding shape the Origin rule must close, and the one a `Host`
+ * comparison gets wrong: the attacker's page sits at the name it rebound onto
+ * this machine, so the request's `Origin` and its `Host` are the *same* foreign
+ * name. A rule that asks "does the origin match the host I was addressed on?"
+ * reads the two as agreeing and lets it through — the gate's rule, which is
+ * right for a cookie. This request's hostname is not one the app serves itself,
+ * so it must still be refused. Checked failing against the `Host` comparison it
+ * replaces, where the matched pair answered with the tool list.
+ */
+test("a request whose origin and host are one foreign name is refused", async () => {
+  const { token } = seedRun(HERE);
+
+  const before = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+
+  const res = await route.POST(
+    new Request("http://evil.example:3000/api/mcp", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        // The URL addresses the attacker's rebound name, so `Host` is it; the
+        // Origin names it too. They agree — which is exactly what a Host
+        // comparison would be fooled by.
+        origin: "http://evil.example:3000",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    }),
+  );
+  assert.equal(res.status, 403, "a rebound origin matching the host was not refused");
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /Cross-origin request refused/, body.error);
+
+  const after = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+  assert.equal(after, before, "the refusal wrote a request_log row");
+});
+
+test("a request from the app's own origin passes, and one that names none does too", async () => {
+  const { token } = seedRun(HERE);
+
+  // Each of the install's own origins, as a page served by the app would name
+  // it: the self address its children dial, the loopback names on the same
+  // port — including the bracketed IPv6 one, which `URL` keeps bracketed on
+  // both sides of the comparison — and the configured public URL.
+  const ownOrigins = [
+    "http://127.0.0.1:3000",
+    "http://localhost:3000",
+    "http://[::1]:3000",
+    "https://foundry.example",
+  ];
+  for (const origin of ownOrigins) {
+    const own = await route.POST(
+      new Request("http://127.0.0.1:3000/api/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, origin, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      }),
+    );
+    assert.equal(own.status, 200, `a request from the app's own origin ${origin} was refused`);
+    assert.deepEqual((await own.json()) as { result: unknown }, { jsonrpc: "2.0", id: 1, result: {} });
+  }
+
+  // No origin and no Sec-Fetch-Site at all: not a page in a browser.
+  const unstated = await postRaw(token, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }));
+  assert.equal(unstated.status, 200, "a header-less request was refused for naming no origin");
+  assert.deepEqual((await unstated.json()) as { result: unknown }, { jsonrpc: "2.0", id: 1, result: {} });
+});
+
+/**
+ * The port half of the rule: a loopback *hostname* on a port the app does not
+ * serve. A page on `localhost:5173` — an agent's dev server the operator
+ * opened, the attacker the gate's own rule names — sends a loopback origin
+ * with a foreign port, and a rule that compares the hostname alone lets it
+ * through with its no-preflight POST. The origin must match on the port as
+ * well, so the page is refused like any other foreign one.
+ */
+test("a loopback page on a port the app does not serve is refused", async () => {
+  const { token } = seedRun(HERE);
+
+  const before = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+
+  for (const origin of ["http://localhost:5173", "http://127.0.0.1:5173", "http://[::1]:5173"]) {
+    const res = await route.POST(
+      new Request("http://127.0.0.1:3000/api/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, origin, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+    );
+    assert.equal(res.status, 403, `a page on ${origin} was not refused`);
+    const body = (await res.json()) as { error: string };
+    assert.match(body.error, /Cross-origin request refused/, body.error);
+  }
+
+  const after = (
+    db().prepare("SELECT count(*) AS n FROM request_log WHERE path = '/api/mcp'").get() as { n: number }
+  ).n;
+  assert.equal(after, before, "the refusal wrote a request_log row");
 });

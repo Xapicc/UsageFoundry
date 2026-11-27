@@ -143,7 +143,7 @@ import {
   githubRemotes,
   scanWorkspace,
 } from "../../../lib/workspace";
-import { mountById } from "../../../lib/config";
+import { MCP_SELF_URL, mountById, PUBLIC_URL } from "../../../lib/config";
 import { fmtUSD } from "../../../lib/format";
 import { isJsonObject, notStringRefusal } from "../../../lib/http";
 import { readReceipts } from "../../../lib/stacks";
@@ -263,6 +263,95 @@ export const dynamic = "force-dynamic";
  */
 
 const PROTOCOL_VERSION = "2025-06-18";
+
+/**
+ * The revisions this route implements — and the only ones `initialize` echoes.
+ *
+ * The lifecycle rule runs both ways: a client ends the connection over a
+ * version it does not support, so the server may not claim a revision it has
+ * not implemented — and it must answer with the client's version when it has,
+ * or it refuses a client this route does serve. What this route implements is
+ * the core every published revision shares: `initialize`, `ping`,
+ * `tools/list`, `tools/call`, and a notification that takes no reply. Each
+ * revision's additions are optional features it does not use — the GET stream
+ * and elicitation in 2025-03-26, structured tool output in 2025-06-18 — so all
+ * three of them are honestly supported, and nothing newer is: a revision
+ * published after 2025-06-18 falls to `PROTOCOL_VERSION` below. The shape test
+ * it replaced echoed every date-shaped version, which claimed support for
+ * revisions this file had never read.
+ */
+const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", PROTOCOL_VERSION];
+
+/**
+ * The origins a request may name as its `Origin` and still reach this
+ * endpoint: the origins this install serves itself, compared as *whole*
+ * origins — scheme, host and port.
+ *
+ * This is a machine endpoint, not a browser one: its only callers are this
+ * app's own children, which connect to `MCP_SELF_URL` and send no `Origin`,
+ * and a curl, and neither sends one. No page in a browser calls it, so a
+ * request that names an origin the install does not serve is a page, and it
+ * is refused with a 403 before the capability is read.
+ *
+ * The list is built from the config, never from the request, and the two
+ * choices in that are the difference from the gate's origin rule in
+ * `middleware.ts`, which compares the origin's *host* to the request's
+ * `Host`, with no port. The gate guards a *cookie*, where that is right: a
+ * page the operator opened behind a proxy is the app's own page. Here the
+ * never-read `Host` is the DNS-rebinding defence — a page the attacker
+ * rebound onto this machine sends `Origin: http://<attacker>:port` with
+ * `Host: <attacker>:port`, so a `Host` comparison reads the two as agreeing
+ * — and the compared port turns away the other attacker this repo's security
+ * docs name: a page on `localhost:5173`, an agent's dev server the operator
+ * opened, names a loopback hostname with a port the app does not serve, so a
+ * hostname-only rule lets it through. Both halves fail closed: an origin not
+ * in the list is a 403, whatever `Host` and whatever port it carries.
+ */
+function originOf(value: string): string | null {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `MCP_SELF_URL`'s own origin plus its loopback siblings on the same port:
+ * one app, addressed by the name its children dial or by whatever loopback
+ * name a page on this machine uses. `URL` keeps the brackets in an IPv6
+ * hostname, so `[::1]` is what both sides of the comparison carry.
+ */
+function selfOrigins(): string[] {
+  let self: URL;
+  try {
+    self = new URL(MCP_SELF_URL);
+  } catch {
+    // An unparseable self address already breaks the children's dial; an
+    // install that misconfigured it refuses every origin rather than guess.
+    return [];
+  }
+  const port = self.port ? `:${self.port}` : "";
+  return [self.hostname, "localhost", "127.0.0.1", "[::1]"]
+    .filter((host, index, all) => all.indexOf(host) === index)
+    .map((host) => `${self.protocol}//${host}${port}`);
+}
+
+const MCP_ORIGINS = new Set<string>(
+  [...selfOrigins(), originOf(PUBLIC_URL)].filter((origin): origin is string => origin !== null),
+);
+
+/**
+ * The check `POST` applies: the header parses as a URL and its whole origin
+ * is in the list. `URL` lowercases and IDNA-encodes both sides, so the set
+ * holds the canonical form the header resolves to.
+ */
+function mcpOriginAllowed(origin: string): boolean {
+  try {
+    return MCP_ORIGINS.has(new URL(origin).origin);
+  } catch {
+    return false;
+  }
+}
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -2227,6 +2316,30 @@ function subjectRefusal(subject: CapabilitySubject, name: string): string {
  * that is the burst somebody comes looking for afterwards.
  */
 export async function POST(req: Request) {
+  // The Streamable HTTP transport's Origin rule, first in the handler. It runs
+  // before the capability is read, so a refusal neither authenticates nor is
+  // audited, and the bearer branch below is untouched.
+  //
+  // A browser names an `Origin` on every POST; this endpoint has no browser
+  // callers, so a present origin is refused unless its whole origin — scheme,
+  // host and port — is one this install serves itself: `MCP_SELF_URL`, the
+  // loopback names on the same port, or `UF_PUBLIC_URL`. See `MCP_ORIGINS`
+  // for why the request's `Host` is never read, and why the port is.
+  // A request that names no origin is not a page in a browser, and it is the
+  // app's own CLI children and a curl, so it passes on to the capability.
+  const site = req.headers.get("sec-fetch-site");
+  const origin = req.headers.get("origin");
+  if (origin !== null && !mcpOriginAllowed(origin)) {
+    const seen = origin + (site !== null ? ` and Sec-Fetch-Site: ${site}` : "");
+    opsLog("warn", "mcp.cross-origin", { seen, address: sourceAddress(req.headers) });
+    return NextResponse.json(
+      {
+        error: `Cross-origin request refused: this endpoint is for the app's own children, and this request came with ${seen}.`,
+      },
+      { status: 403 },
+    );
+  }
+
   const header = req.headers.get("authorization") ?? "";
   const bearer = header.startsWith("Bearer ") ? header.slice(7) : "";
   const subject = subjectForCapability(bearer);
@@ -2338,13 +2451,12 @@ async function handle(
 
   switch (method) {
     case "initialize": {
-      // Echo a protocol version the client asked for when we recognise its
-      // shape, rather than insisting on ours: this file speaks a subset that
-      // has not changed across these revisions, and refusing a newer client
-      // over a version string would break the feature on a CLI bump.
+      // A client ends the connection over a version it does not support, so
+      // answer with the one it asked for when that is one this route
+      // implements, and with the newest one it does otherwise.
       const asked = String(msg.params?.protocolVersion ?? "");
       return ok({
-        protocolVersion: /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : PROTOCOL_VERSION,
+        protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "usagefoundry", version: "0.1.0" },
       });
