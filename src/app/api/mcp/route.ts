@@ -19,6 +19,7 @@ import {
   pendingProposals,
   pendingQuestions,
   findPastProposals,
+  PAST_PROPOSALS_DEFAULT,
   PAST_PROPOSALS_MAX,
   proposalByReference,
   proposalDeps,
@@ -199,7 +200,28 @@ const PROPOSABLE_BLOCK_KINDS = [
  * all of them has spent part of `chatTurnBudgetUSD` on error text before
  * thinking about any of it.
  */
-const MAX_FAILURES_LISTED = 40;
+export const MAX_FAILURES_LISTED = 40;
+
+/**
+ * The default `list_recurring_failures` answers with, beside the cap above.
+ *
+ * One constant for the clamp and the schema: the model reads the schema before
+ * it calls, so a number in the one the other does not honour is a bound that
+ * refuses what it promised.
+ */
+export const FAILURES_LISTED_DEFAULT = 15;
+
+/**
+ * How many recent rows `list_runs` (runs) and `get_run` (its log) answer with
+ * by default, and the range the clamp holds either to.
+ *
+ * One set for the two, because they are the same clamp with the same numbers,
+ * and the schema's `default`, `minimum` and `maximum` are written off it beside
+ * the clamp, so the bound a model is told and the one it is clipped to are one.
+ */
+export const RECENT_ROWS_DEFAULT = 20;
+export const RECENT_ROWS_MIN = 1;
+export const RECENT_ROWS_MAX = 100;
 
 /**
  * The longest `list_my_tasks` or `list_tasks` search honoured, the run list's
@@ -377,6 +399,7 @@ interface JsonRpcRequest {
 const SHARED_TOOLS = [
   {
     name: "list_folders",
+    annotations: { readOnlyHint: true },
     description:
       "List every workspace mount and the project folders in it, with which " +
       "runs are already working there and, for git repositories, the GitHub " +
@@ -412,6 +435,7 @@ const SHARED_TOOLS = [
   },
   {
     name: "list_templates",
+    annotations: { readOnlyHint: true },
     description:
       "List saved run templates, with the guards each one supplies — budget, " +
       "work-cycle limit, permission mode, isolation — and the default guard " +
@@ -420,6 +444,7 @@ const SHARED_TOOLS = [
   },
   {
     name: "list_runs",
+    annotations: { readOnlyHint: true },
     description:
       "List recent runs with their status, folder and spend, so work already " +
       "in flight is not proposed a second time. A run whose status is " +
@@ -429,13 +454,20 @@ const SHARED_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        limit: { type: "number", description: "How many to return (default 20)." },
+        limit: {
+          type: "number",
+          default: RECENT_ROWS_DEFAULT,
+          minimum: RECENT_ROWS_MIN,
+          maximum: RECENT_ROWS_MAX,
+          description: "How many to return.",
+        },
       },
       additionalProperties: false,
     },
   },
   {
     name: "get_run",
+    annotations: { readOnlyHint: true },
     description:
       "Everything known about one run: its task, how it ended, what it spent, " +
       "the tail of its log, and a summary of the files it changed. Read this " +
@@ -446,7 +478,10 @@ const SHARED_TOOLS = [
         runId: { type: "string", description: "id from list_runs." },
         events: {
           type: "number",
-          description: "How many recent log entries to include (default 20).",
+          default: RECENT_ROWS_DEFAULT,
+          minimum: RECENT_ROWS_MIN,
+          maximum: RECENT_ROWS_MAX,
+          description: "How many recent log entries to include.",
         },
       },
       required: ["runId"],
@@ -455,6 +490,7 @@ const SHARED_TOOLS = [
   },
   {
     name: "get_run_diff",
+    annotations: { readOnlyHint: true },
     description:
       "The patch a run produced, truncated at a file boundary if it is large " +
       "— the file list is always complete and the omitted files are named. " +
@@ -473,6 +509,7 @@ const SHARED_TOOLS = [
   },
   {
     name: "get_usage",
+    annotations: { readOnlyHint: true },
     description:
       "How much of the 5-hour and weekly windows is spent, the current burn " +
       "rate, and how many runs are working or queued. Use it to say whether " +
@@ -487,6 +524,7 @@ const SHARED_TOOLS = [
   },
   {
     name: "list_workflows",
+    annotations: { readOnlyHint: true },
     description:
       "Saved workflows: re-runnable graphs of blocks the operator starts with " +
       "one press of Run. Read before proposing a new one — the work may " +
@@ -496,6 +534,7 @@ const SHARED_TOOLS = [
   },
   {
     name: "list_agents",
+    annotations: { readOnlyHint: true },
     description:
       "Saved agents: roles a run can be started AS. Naming one replaces the " +
       "run's own system prompt with the agent's, so the run does the work as " +
@@ -515,6 +554,7 @@ const SHARED_TOOLS = [
     // folder or costs anything, and reading it starts nothing — which is what
     // makes it safe to hand a block that emits runs without approval.
     name: "list_tasks",
+    annotations: { readOnlyHint: true },
     description:
       "The operator's backlog: work somebody wrote down, which nothing has " +
       "started. A task is a brief and not a run — it claims no folder, spends " +
@@ -586,6 +626,7 @@ const SHARED_TOOLS = [
   },
   {
     name: "get_task",
+    annotations: { readOnlyHint: true },
     description:
       "One task's whole brief, unclipped, with what it is filed against and " +
       "which runs were started for it. Call it before working from a task " +
@@ -609,6 +650,7 @@ const SHARED_TOOLS = [
     // transcript corpus and vault paths on a mount both children are already
     // `--add-dir`ed into — never a transcript, never a session's own words.
     name: "list_recurring_failures",
+    annotations: { readOnlyHint: true },
     description:
       "Tool failures that recurred on more than one day across every Claude " +
       "Code session on this machine, and the notes this app's nightly Dreaming " +
@@ -633,8 +675,10 @@ const SHARED_TOOLS = [
         },
         limit: {
           type: "number",
-          description:
-            `How many of each list to return (default 15, at most ${MAX_FAILURES_LISTED}).`,
+          default: FAILURES_LISTED_DEFAULT,
+          minimum: 1,
+          maximum: MAX_FAILURES_LISTED,
+          description: "How many of each list to return.",
         },
       },
       additionalProperties: false,
@@ -737,6 +781,7 @@ const COMMENT_CAP_SENTENCE =
 const RUN_TOOLS = [
   {
     name: "list_my_tasks",
+    annotations: { readOnlyHint: true },
     description:
       "The tasks this run was started for, and what else is already open in " +
       "the folder you are working in. Not the whole board. Read it before you " +
@@ -979,6 +1024,7 @@ const RUN_TOOLS = [
     // for `complete_task`'s reason: a model that learns what a tool may read
     // only by being refused spends a call per id finding out.
     name: "get_my_task",
+    annotations: { readOnlyHint: true },
     description:
       "One task whole: the brief list_my_tasks clips to bodyPreview, every " +
       "note on it, and what it is recorded as waiting for. Call it before you " +
@@ -1215,6 +1261,7 @@ const CHAT_TOOLS = [
   },
   {
     name: "list_proposals",
+    annotations: { readOnlyHint: true },
     description:
       "The proposals already made in this conversation and what became of " +
       "them, so the same work is not proposed twice.",
@@ -1222,6 +1269,7 @@ const CHAT_TOOLS = [
   },
   {
     name: "list_past_proposals",
+    annotations: { readOnlyHint: true },
     description:
       "Proposals made in the operator's OTHER conversations, newest decision " +
       "first, and what became of each: still waiting, approved (with how the " +
@@ -1256,7 +1304,10 @@ const CHAT_TOOLS = [
         },
         limit: {
           type: "number",
-          description: `How many to return (default 20, at most ${PAST_PROPOSALS_MAX}).`,
+          default: PAST_PROPOSALS_DEFAULT,
+          minimum: 1,
+          maximum: PAST_PROPOSALS_MAX,
+          description: "How many to return.",
         },
       },
       additionalProperties: false,
@@ -1270,6 +1321,7 @@ const CHAT_TOOLS = [
     // There is no tool beside it that pushes or fetches, and none is to be
     // added — docs/agent/chat/mcp-tools-and-capability.md has why.
     name: "list_projects",
+    annotations: { readOnlyHint: true },
     description:
       "Every git checkout in the workspace mounts, read by the same function " +
       "as the operator's Project manager page (/projects), so what this calls " +
@@ -1300,7 +1352,10 @@ const CHAT_TOOLS = [
         },
         limit: {
           type: "number",
-          description: `How many projects to read (default and at most ${MAX_PROJECTS}).`,
+          default: MAX_PROJECTS,
+          minimum: 1,
+          maximum: MAX_PROJECTS,
+          description: "How many projects to read.",
         },
       },
       additionalProperties: false,
@@ -2116,6 +2171,7 @@ function toolsFor(subject: CapabilitySubject) {
 type ToolSpec = {
   name: string;
   description: string;
+  annotations?: { readOnlyHint?: boolean };
   inputSchema: {
     type: string;
     properties: Record<string, unknown>;
@@ -2681,7 +2737,10 @@ async function callTool(
     }
 
     case "list_runs": {
-      const limit = Math.min(Math.max(Number(args.limit) || 20, 1), 100);
+      const limit = Math.min(
+        Math.max(Number(args.limit) || RECENT_ROWS_DEFAULT, RECENT_ROWS_MIN),
+        RECENT_ROWS_MAX,
+      );
       return text(
         JSON.stringify(
           listRuns(limit).map((r) => {
@@ -2927,7 +2986,10 @@ async function getRunDetail(args: Record<string, unknown>) {
   const run = getRun(runId);
   if (!run) return text(`No run with id "${runId}". Call list_runs.`, true);
 
-  const limit = Math.min(Math.max(Number(args.events) || 20, 1), 100);
+  const limit = Math.min(
+    Math.max(Number(args.events) || RECENT_ROWS_DEFAULT, RECENT_ROWS_MIN),
+    RECENT_ROWS_MAX,
+  );
   const { events, dropped } = runEvents(runId, 0, limit);
   const { mountId, relPath } = describeFolder(run.folder);
   const diff = await runDiff(runId);
@@ -3758,7 +3820,10 @@ async function recurringFailuresTool(args: Record<string, unknown>) {
   const notString = nonStringArg(args, "query");
   if (notString) return notString;
   const settings = getSettings();
-  const limit = Math.min(Math.max(Math.trunc(Number(args.limit)) || 15, 1), MAX_FAILURES_LISTED);
+  const limit = Math.min(
+    Math.max(Math.trunc(Number(args.limit)) || FAILURES_LISTED_DEFAULT, 1),
+    MAX_FAILURES_LISTED,
+  );
   const query = String(args.query ?? "").trim().toLowerCase();
   const matches = (signature: string, sample: string) =>
     !query ||

@@ -779,6 +779,9 @@ export function countPendingProposals(): number {
 /** The widest page `findPastProposals` answers with, whatever it was asked for. */
 export const PAST_PROPOSALS_MAX = 50;
 
+/** The page it answers with when asked for none, beside the cap above. */
+export const PAST_PROPOSALS_DEFAULT = 20;
+
 export interface PastProposalRow extends ChatProposalRow {
   chat_title: string | null;
 }
@@ -838,7 +841,10 @@ export function findPastProposals(o: {
   }
 
   const clause = ` WHERE ${where.join(" AND ")}`;
-  const limit = Math.max(1, Math.min(PAST_PROPOSALS_MAX, Math.trunc(o.limit ?? 20) || 20));
+  const limit = Math.max(
+    1,
+    Math.min(PAST_PROPOSALS_MAX, Math.trunc(o.limit ?? PAST_PROPOSALS_DEFAULT) || PAST_PROPOSALS_DEFAULT),
+  );
 
   const total = (
     db()
