@@ -39,15 +39,25 @@ harness is `scripts/local-bench/` (`bench.py`, `proxy.py`, `replay.py`). "Stock 
   output tokens before, 134,629 and 150,359 after), so time to first token and tokens prefilled are the measured
   effect; the batch time's 33% (means of two) is not attributable to it alone.
 
+- **Patched Splash alone keeps the prefix as well, 2026-11-28.** The same `winnow` suite on main (no `alwaysLoad`, so
+  the eight `mcp__uf__` tools still came through `ToolSearch`) against patched Splash: one tool signature for the batch
+  (15 tools at the head, the deferred ones declared where their search returned them), the worst request 11.2 s, and
+  1,219 tokens prefilled a request against 2,963 and 1,492 before and 1,110 and 1,134 with `alwaysLoad`. Requests of
+  146,329 and 155,511 tokens came back with 138,912 and 148,032 cached. All four branches passed. One run of that batch
+  went to 270,000 output tokens and 3,355 s, through a compaction, so its batch time says nothing about either change.
+
 - **On eight small tasks the change was smaller and within the run-to-run spread, 2026-11-28.** `bench.py`'s `mini`
   suite (contexts under 40,000 tokens), two at a time: before (main, stock Splash) 709 s, 110 s to first token, 7 of 8
   passing; after (this branch, patched Splash) 556 s, 73 s, 7 of 8. The same miss both times, a `max_length` edge.
 
-- **Four local runs at once finished a batch about a third sooner than two, 2026-11-28.** The `mini` suite on this
-  branch and patched Splash (whose default is four concurrent requests): `maxConcurrentLocalRuns` 2 took 556 s; 4 took
-  384 s and 447 s in two batches, passing 8 and 7 of 8. Each run took longer, the batch less: about 242 against 174
-  output tokens a second across the machine. Not measured at long contexts, where four lanes' KV competes with
-  cached prefixes inside a 48 GB budget.
+- **Four local runs at once finished a batch sooner than two, 2026-11-28.** The `mini` suite on this branch and
+  patched Splash (whose default is four concurrent requests): `maxConcurrentLocalRuns` 2 took 556 s; 4 took 384 s and
+  447 s in two batches, passing 8 and 7 of 8, about 242 against 174 output tokens a second across the machine. The
+  `winnow` suite at 4 took 1,031 s against 1,224 and 1,622 s at 2 (similar output: 140,397 tokens against 134,629 and
+  150,359), every branch passing; each run took longer and time to first token rose to 260 s from 142 and 170, the
+  prefills queueing behind one another. The default stays 1 (`budgets-and-guards/concurrency-and-install-ceiling.md`);
+  4 is what this machine and Splash's own lane default measured best at. One batch at long contexts, within a 48 GB
+  memory budget whose eviction of cached prefixes under four long lanes was not looked at.
 
 - **`localRunEffort` low was slower than medium and passed fewer, 2026-11-28.** The `mini` suite at four at a time:
   464 s, 108,282 output tokens, 6 of 8 against medium's 384 s, 92,845 and 8 of 8. Low also renders reasoning
