@@ -54,3 +54,7 @@ stacks/*
 # a secret scan comes back clean and the prose is the part that leaks. This
 # repository is public, so an export made for analysis stays out of it.
 *-dump.json
+
+# Python's bytecode cache. `scripts/local-bench/` is run with the host's
+# Python, which writes one beside each module it imports.
+__pycache__/
