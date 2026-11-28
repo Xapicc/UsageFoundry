@@ -931,6 +931,126 @@ test("where the id is the point of the call, a missing id is not told it may be 
 });
 
 /**
+ * Clamped numeric arguments ride the schema a model reads before it calls,
+ * and the readers — and only they — carry `readOnlyHint`.
+ *
+ * A default that rides only in prose and a maximum that rides nowhere is a
+ * model that learns its own bounds from a clipped call, so each clamped
+ * property carries `default`, `minimum` and `maximum` off the same constant
+ * the clamp reads, and the "(default N)" prose comes off where the schema now
+ * says it. Pinned through the wire rather than beside the constant: a bound
+ * that moves in the clamp and not the schema (or the other way) fails the
+ * equality here, and nothing else that reads the same constant does.
+ *
+ * `readOnlyHint` is pinned on the whole list the same way. The spec's
+ * `readOnlyHint` marks a call as one that does not change the system and
+ * leaves it to the client what that means for prompting, so the exact set
+ * that carries it is a behaviour: a write marked read-only is a press the
+ * operator never gets, and a reader marked otherwise is a prompt that costs a
+ * turn to answer. All three subjects `toolsFor` serves are checked — the chat's
+ * and the run's lists, and the block's, which is the shared list beside its
+ * writers: a writer marked would be invisible to the other two.
+ */
+test("clamped limits ride the schema, and exactly the readers carry readOnlyHint", async () => {
+  const projects = await import("../../../lib/projects");
+  const limits = await import("../../../lib/mcpLimits");
+  const chatToken = chat.mintCapability({ kind: "chat", chatId: randomUUID() });
+  const blockToken = chat.mintCapability({
+    kind: "block",
+    instanceId: randomUUID(),
+    nodeId: "decide",
+  });
+  const run = seedRun(HERE);
+
+  const listed = async (token: string) =>
+    (await rpc(token, "tools/list")) as {
+      tools: {
+        name: string;
+        annotations?: { readOnlyHint?: boolean };
+        inputSchema: {
+          properties: Record<
+            string,
+            { default?: number; minimum?: number; maximum?: number; description?: string }
+          >;
+        };
+      }[];
+    };
+
+  // Every numeric argument a handler clamps, with the numbers the clamp reads.
+  // The chat carries all five; a work cycle's arguments are strings.
+  const chatTools = (await listed(chatToken)).tools;
+  const bounds: [string, string, number, number, number][] = [
+    ["list_runs", "limit", limits.RECENT_ROWS_DEFAULT, limits.RECENT_ROWS_MIN, limits.RECENT_ROWS_MAX],
+    ["get_run", "events", limits.RECENT_ROWS_DEFAULT, limits.RECENT_ROWS_MIN, limits.RECENT_ROWS_MAX],
+    [
+      "list_recurring_failures",
+      "limit",
+      limits.FAILURES_LISTED_DEFAULT,
+      limits.FAILURES_LISTED_MIN,
+      limits.MAX_FAILURES_LISTED,
+    ],
+    ["list_past_proposals", "limit", chat.PAST_PROPOSALS_DEFAULT, chat.PAST_PROPOSALS_MIN, chat.PAST_PROPOSALS_MAX],
+    ["list_projects", "limit", projects.MAX_PROJECTS, 1, projects.MAX_PROJECTS],
+  ];
+  for (const [toolName, propName, def, min, max] of bounds) {
+    const prop = chatTools.find((t) => t.name === toolName)?.inputSchema.properties[propName];
+    assert.ok(prop, `${toolName}.${propName} is on the schema`);
+    assert.equal(prop!.default, def, `${toolName}.${propName} default`);
+    assert.equal(prop!.minimum, min, `${toolName}.${propName} minimum`);
+    assert.equal(prop!.maximum, max, `${toolName}.${propName} maximum`);
+    // The prose no longer carries what the schema now says.
+    assert.doesNotMatch(prop!.description ?? "", /default/, `${toolName}.${propName} description`);
+  }
+
+  const readers = (tools: { name: string; annotations?: { readOnlyHint?: boolean } }[]) =>
+    tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort();
+  assert.deepEqual(readers(chatTools), [
+    "get_run",
+    "get_run_diff",
+    "get_task",
+    "get_usage",
+    "list_agents",
+    "list_folders",
+    "list_past_proposals",
+    "list_projects",
+    "list_proposals",
+    "list_recurring_failures",
+    "list_runs",
+    "list_tasks",
+    "list_templates",
+    "list_workflows",
+  ]);
+  // The block's list is the shared list beside its writers: the shared readers,
+  // and no writer of its own.
+  assert.deepEqual(readers((await listed(blockToken)).tools), [
+    "get_run",
+    "get_run_diff",
+    "get_task",
+    "get_usage",
+    "list_agents",
+    "list_folders",
+    "list_recurring_failures",
+    "list_runs",
+    "list_tasks",
+    "list_templates",
+    "list_workflows",
+  ]);
+  assert.deepEqual(readers((await listed(run.token)).tools), ["get_my_task", "list_my_tasks"]);
+
+  // And nothing that is not a reader carries an annotations object at all.
+  const readerNames = new Set<string>([...readers(chatTools), "get_my_task", "list_my_tasks"]);
+  for (const token of [chatToken, blockToken, run.token]) {
+    for (const tool of (await listed(token)).tools) {
+      assert.deepEqual(
+        tool.annotations,
+        readerNames.has(tool.name) ? { readOnlyHint: true } : undefined,
+        `${tool.name} carries annotations it should not`,
+      );
+    }
+  }
+});
+
+/**
  * Both `comment_on_task` definitions say the cap in their `body` description,
  * and the refusal for a run that holds the task says what to do instead of
  * telling it to file a task — five refusals in four worker runs on 2026-09-26

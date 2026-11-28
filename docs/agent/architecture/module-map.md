@@ -80,6 +80,10 @@ unsavedWork.ts  leaving a page that has work in it — client-safe and pure:
 chat.ts         the orchestrator chat: a conversation that proposes runs —
                 ordered against each other, and whole workflows, none of which
                 starts anything until a person approves it
+mcpLimits.ts    the page sizes the /api/mcp tools clamp a numeric argument to:
+                default and range for list_runs and get_run's events, and for
+                list_recurring_failures — the numbers their schemas publish, in
+                src/lib/ because a route file may export only its HTTP methods
 repoSpend.ts    what each repository cost, over a span — a rollup of
                 runs.spent_usd keyed by conflictKey's own mount identity.
                 Reporting and never a guard: it reaches no meter, no snapshot
