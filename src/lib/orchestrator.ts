@@ -156,13 +156,18 @@ import {
 } from "./codexRollout";
 import { cycleEffort, getLocalSignIn, LOCAL_TOKEN_PLACEHOLDER, type LocalSignIn } from "./localProvider";
 import {
+  PI_CYCLE_MARK_ENV,
   PI_DEFAULT_CONTEXT_TOKENS,
   PI_SESSIONS_DIR,
+  killPiCycleLeftovers,
   piCycleArgs,
   piCycleEnv,
-  piGatePatterns,
+  piCycleMark,
+  piGateRules,
+  piOperatorRules,
   piSandboxRefusal,
-  piSessionFile,
+  piSessionStanding,
+  piSkippedRules,
   preparePiCycleDir,
   releasePiCycleDir,
   type PiCycleDir,
@@ -586,6 +591,14 @@ export interface RunRow {
    * which carries why none of them is given a guess.
    */
   tmpdir_notice: string | null;
+  /**
+   * A local run's path-scoped operator rules that none of its repository's
+   * files matched when it began, as a JSON array of file names; its cycles
+   * leave those out of the appended prompt (`piSkippedRules`). Frozen for
+   * `file_cost_notice`'s reason. Null on a run that is not local, one created
+   * before the column and one that has not started, and null skips nothing.
+   */
+  pi_skipped_rules: string | null;
   /** `'none'` for a run started without auto-memory, project note or vault pointer; null otherwise. */
   knowledge: string | null;
   /**
@@ -2706,10 +2719,11 @@ const SESSION_CANNOT_CONTINUE = [
  */
 function handResumeCommand(provider: RunProviderDTO | null, sessionId: string): string {
   if (provider === "codex") return `codex resume ${sessionId}`;
-  // A local session is a Pi session in the local store. A cycle's own config
-  // directory is gone once it ends, so a resume by hand names the store and
-  // the session and leaves the server and model to whoever types it.
-  if (provider === "local") return `pi --session-dir ${PI_SESSIONS_DIR} --session ${sessionId}`;
+  // A local session is a Pi session file in its run's own directory of the
+  // local store, named by a glob a shell expands to it. A cycle's own config
+  // directory is gone once it ends, so a resume by hand names the file and
+  // leaves the server and model to whoever types it.
+  if (provider === "local") return `pi --session ${PI_SESSIONS_DIR}/*/*_${sessionId}.jsonl`;
   return `claude --resume ${sessionId}`;
 }
 
@@ -9496,10 +9510,16 @@ export function runIteration(
     // word — and this cycle's last word is what ends the run.
     clearLastMessageFile(args);
 
+    // A Pi cycle's commands outlive every signal sent to it, so each process
+    // of the cycle carries a mark the sweep in `finish` finds them by
+    // (`PI_CYCLE_MARK_ENV`).
+    const piMark = adapter === PI_ADAPTER ? piCycleMark() : null;
+
     // No shell: arguments are passed as an array, so a prompt containing
     // quotes, backticks, or semicolons is inert rather than interpreted.
     const env = cycleEnv(
       {
+        ...(piMark === null ? {} : { [PI_CYCLE_MARK_ENV]: piMark }),
         ...cycleTelemetryEnv(runId, adapter, telemetryRequired),
         ...agentGitEnv(githubToken, excludes.path),
         ...(backgroundWaitMs === null ? {} : { [BACKGROUND_WAIT_ENV]: backgroundWaitMs }),
@@ -9634,6 +9654,11 @@ export function runIteration(
       // `task_notification`, and the CLI that would have sent it took its
       // sub-agents with it.
       clearSubagents(runId);
+      // Whatever a Pi cycle's commands left running, now that its Pi is gone:
+      // on a kill that is every command it had started, since no rung of the
+      // ladder reaches one. Started here and awaited where this function
+      // settles, because the run's folder is handed on the moment it does.
+      const piSweep = piMark === null ? null : killPiCycleLeftovers(piMark);
       result.exitCode = code ?? -1;
       // The last message the CLI wrote, for a CLI that was asked to write one.
       // It outranks whatever the stream reported for the same reason `buildArgs`
@@ -9676,7 +9701,28 @@ export function runIteration(
       for (const problem of swept.problems) {
         log(runId, `Could not remove a file the sandbox left behind: ${problem}`);
       }
-      resolve(result);
+      if (piSweep === null) {
+        resolve(result);
+        return;
+      }
+      const settleAfterSweep = async () => {
+        const sweep = await piSweep;
+        if (sweep.killed.length > 0) {
+          log(
+            runId,
+            `Stopped ${sweep.killed.length} process${sweep.killed.length === 1 ? "" : "es"} this work cycle's commands left running after Pi exited, so nothing of the cycle is still writing in ${cwd}.`,
+            { piCycleLeftovers: sweep.killed },
+          );
+        }
+        if (sweep.problem !== null) {
+          log(
+            runId,
+            `Could not look for processes this work cycle left running (${sweep.problem}), so a command it started may still be writing in ${cwd}.`,
+          );
+        }
+        resolve(result);
+      };
+      void settleAfterSweep();
     };
 
     // `close` is preferred because it means stdout has been fully drained, but
@@ -11342,9 +11388,9 @@ function settleCodexNotice(acc: IterationResult): void {
  *   latched off that message, and a later turn that completed clears it — last
  *   write wins, `handleCodexStreamLine`'s rule for retry notices.
  * - **`agent_settled`** is the terminal event, not `agent_end`, which retries
- *   and compaction can follow. A cycle killed by `SIGINT` exits 130 without one
- *   (measured), so `sawResult` stays false and the loop reads it as a cycle that
- *   did not finish, as it does a killed Claude cycle.
+ *   and compaction can follow. A killed cycle ends without one (measured), so
+ *   `sawResult` stays false and the loop reads it as a cycle that did not
+ *   finish, as it does a killed Claude cycle.
  *
  * Tool calls are written at `tool_execution_start` under Claude Code's names
  * and with its `file_path` (`piToolForLog`), because the touched-files reading
@@ -11428,6 +11474,16 @@ function handlePiStreamLine(
       acc.isError = false;
       acc.apiError = null;
       acc.errorText = null;
+      // Not an error to Pi's JSON mode, which exits 0 on it (its text mode
+      // exits 1): the reply simply stops, and the cycle ends on it looking
+      // like one that chose to.
+      if (stopReason === "length") {
+        log(
+          runId,
+          "Pi's reply was cut off at the output limit the model is declared with, so this turn ended on an unfinished reply.",
+          { stream: "stdout" },
+        );
+      }
       const blocks = Array.isArray(message.content) ? message.content : [];
       for (const block of blocks as Array<Record<string, unknown>>) {
         if (block?.type !== "text" || typeof block.text !== "string" || !block.text.trim()) continue;
@@ -12633,6 +12689,29 @@ export async function startRun(id: string): Promise<void> {
       workDir = await ensureWorktree(run, repoRoot);
     }
 
+    // Which of the operator's path-scoped rules this repository has no file
+    // for: decided on a local run's first segment, once the checkout exists,
+    // and read off the row by every later one (`piSkippedRules` has why it is
+    // never decided per cycle). A folder git cannot list skips nothing, which
+    // is the prompt every local run had before the column.
+    let piSkippedRuleNames: string[] = [];
+    if (run.provider === "local" && run.pi_skipped_rules === null) {
+      const listed = await git(workDir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
+      if (listed.ok) {
+        piSkippedRuleNames = piSkippedRules(piOperatorRules().rules, listed.stdout.split("\0").filter(Boolean));
+      }
+      db().prepare("UPDATE runs SET pi_skipped_rules = ? WHERE id = ?").run(JSON.stringify(piSkippedRuleNames), id);
+      if (piSkippedRuleNames.length > 0) {
+        log(
+          id,
+          `No file in this repository matches the paths of ${piSkippedRuleNames.join(", ")} in the operator's rules, so this run's work cycles are spawned without ${piSkippedRuleNames.length === 1 ? "it" : "them"}.`,
+        );
+      }
+    } else if (run.provider === "local" && run.pi_skipped_rules !== null) {
+      const stored: unknown = JSON.parse(run.pi_skipped_rules);
+      piSkippedRuleNames = Array.isArray(stored) ? stored.filter((name): name is string => typeof name === "string") : [];
+    }
+
     // After the checkout exists and before the first cycle, so the baseline is
     // the repository as this run found it. Only a run's first segment takes
     // one; a resumed or reopened run is compared against the same start.
@@ -12984,17 +13063,26 @@ export async function startRun(id: string): Promise<void> {
       // A local cycle's session is a Pi session file in its own store, looked up
       // the way `buildPiArgs` will hand it over, so a store that lost it reads
       // as gone here rather than as a fresh session answering a continuation.
+      //
+      // Nor one whose header records another directory: Pi would work there
+      // rather than in this cycle's (`piSessionStanding`).
+      const piStanding =
+        sessionId !== null && cyclesThisSegment === 0 && run.provider === "local"
+          ? piSessionStanding(id, sessionId, workDir)
+          : null;
       if (
         sessionId !== null &&
         cyclesThisSegment === 0 &&
         run.provider !== "codex" &&
         (run.provider === "local"
-          ? piSessionFile(sessionId) === null
+          ? piStanding !== null && piStanding.kind !== "resumable"
           : (await sessionTranscriptPresence(sessionId)) === "absent")
       ) {
         log(
           id,
-          `${run.provider === "local" ? "Pi" : "Claude Code"} no longer has the transcript of this run's session (${sessionId}), so this work cycle starts over from the task instead of resuming it. The work so far is still on disk.`,
+          piStanding?.kind === "elsewhere"
+            ? `Pi recorded this run's session (${sessionId}) in ${piStanding.cwd} and would work there rather than in ${workDir}, so this work cycle starts over from the task instead of resuming it. The work so far is still on disk.`
+            : `${run.provider === "local" ? "Pi" : "Claude Code"} no longer has the transcript of this run's session (${sessionId}), so this work cycle starts over from the task instead of resuming it. The work so far is still on disk.`,
         );
         adoptSession(null);
         // Text this app resolved for that session — a pushback, a restart or
@@ -13696,24 +13784,29 @@ export async function startRun(id: string): Promise<void> {
         if (refusal || writableRoots === null) {
           throw new Error(`Refusing to spawn a local-model work cycle: ${refusal ?? "it has no write set"}`);
         }
-        const sessionFile = sessionId === null ? null : piSessionFile(sessionId);
-        if (sessionId !== null && sessionFile === null) {
+        const standing = sessionId === null ? null : piSessionStanding(id, sessionId, workDir);
+        if (standing !== null && standing.kind !== "resumable") {
           // Checked before the prompt on a segment's first cycle; this is a
-          // session that vanished between two cycles of one segment. Refused
-          // rather than started fresh: the prompt already built is a
-          // continuation, and answered with no conversation behind it the
-          // cycle would do something nobody asked for.
+          // session that vanished, or whose directory moved, between two cycles
+          // of one segment. Refused rather than started fresh: the prompt
+          // already built is a continuation, and answered with no conversation
+          // behind it the cycle would do something nobody asked for.
           throw new Error(
-            `Refusing to spawn a local-model work cycle: Pi's session ${sessionId} is no longer in ${PI_SESSIONS_DIR}.`,
+            standing.kind === "elsewhere"
+              ? `Refusing to spawn a local-model work cycle: Pi recorded session ${sessionId} in ${standing.cwd} and would work there rather than in ${workDir}.`
+              : `Refusing to spawn a local-model work cycle: Pi's session ${sessionId} is no longer in ${PI_SESSIONS_DIR}.`,
           );
         }
+        const sessionFile = standing?.kind === "resumable" ? standing.file : null;
         piDir = preparePiCycleDir({
+          runId: id,
           signIn: local.signIn,
           model: local.model,
           placeholderToken: LOCAL_TOKEN_PLACEHOLDER,
           mcpToken: taskboard.kind === "pi" ? taskboard.token : null,
           appendedPrompt: piSystemPrompt(argOptions, taskboard.kind === "pi"),
-          gatePatterns: piGatePatterns(piCycleDenials(argOptions)),
+          gateRules: piGateRules(piCycleDenials(argOptions)),
+          skippedRules: piSkippedRuleNames,
         });
         argOptions.pi = piCycleArgs({
           piDir,

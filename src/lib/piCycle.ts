@@ -1,10 +1,11 @@
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CLAUDE_CONFIG_DIR, MCP_SELF_SERVER, MCP_SELF_URL, PI_BIN, PI_HOME, spawnCommand } from "./config";
 import type { PiCycleArgs } from "./cycleInvocation";
 import type { LocalSignIn } from "./localProvider";
-import { chownForChild } from "./privsep";
+import { childCredentials, chownForChild } from "./privsep";
 import type { ManagedConfinement } from "./sandbox";
 
 /**
@@ -32,7 +33,10 @@ import type { ManagedConfinement } from "./sandbox";
  */
 export const PI_PROVIDER_ID = "uf-local";
 
-/** Every local session, across cycles and restarts; the agent uid's. */
+/** What every tool of this app's MCP server is named by in a Pi cycle (Pi's mcp.md: `mcp__<server>__<tool>`). */
+export const PI_BOARD_TOOL_PREFIX = `mcp__${MCP_SELF_SERVER}__`;
+
+/** Every local run's session directory, across cycles and restarts; the agent uid's. */
 export const PI_SESSIONS_DIR = path.join(PI_HOME, "sessions");
 
 /** The parent of every cycle's own config directory; root's, and not listable. */
@@ -61,6 +65,21 @@ export const PI_DEFAULT_CONTEXT_TOKENS = 128_000;
 export const PI_MAX_OUTPUT_TOKENS = 32_768;
 
 /**
+ * The longest reply a cycle asks for against a window of this size, which is
+ * also what compaction keeps free (`piSettingsJson`).
+ *
+ * One figure for both, because Pi sends the first as `max_completion_tokens` on
+ * every request (measured 2026-11-28) and compacts only once less than the
+ * second is free. Left at Pi's default reserve of 16,384 under a 32,768 cap, a
+ * prompt in the last 16,384 tokens before compaction asks for more than the
+ * window has left, which a server that checks the sum refuses. A quarter of the
+ * window at most, so the smallest window sign-in accepts compacts where it did.
+ */
+export function piMaxOutputTokens(contextTokens: number): number {
+  return Math.min(PI_MAX_OUTPUT_TOKENS, Math.floor(contextTokens / 4));
+}
+
+/**
  * `models.json` for one cycle: the sign-in's server as the only provider, and
  * the frozen model as its only model.
  *
@@ -85,6 +104,7 @@ export function piModelsJson(
   model: string,
   placeholderToken: string,
 ): object {
+  const contextWindow = signIn.contextTokens ?? PI_DEFAULT_CONTEXT_TOKENS;
   return {
     providers: {
       [PI_PROVIDER_ID]: {
@@ -105,8 +125,8 @@ export function piModelsJson(
               max: "max",
             },
             input: ["text"],
-            contextWindow: signIn.contextTokens ?? PI_DEFAULT_CONTEXT_TOKENS,
-            maxTokens: PI_MAX_OUTPUT_TOKENS,
+            contextWindow,
+            maxTokens: piMaxOutputTokens(contextWindow),
             // Zero, so Pi's own arithmetic reports nothing; what a local cycle
             // cost is unknown rather than free (`providerReportsSpend`).
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -128,13 +148,16 @@ export function piModelsJson(
  * - `defaultProjectTrust: "never"`: belt to `--no-approve`'s braces. A
  *   checkout's `.pi/` can carry extensions, which run inside the Pi process,
  *   and settings that move the endpoint; neither is the operator's.
+ * - `compaction.reserveTokens`: what the model is declared to answer with at
+ *   most, `piMaxOutputTokens`' reason.
  */
-export function piSettingsJson(): object {
+export function piSettingsJson(contextTokens: number | null): object {
   return {
     httpIdleTimeoutMs: PI_IDLE_TIMEOUT_MS,
     cacheWarming: "off",
     defaultProjectTrust: "never",
     quietStartup: true,
+    compaction: { reserveTokens: piMaxOutputTokens(contextTokens ?? PI_DEFAULT_CONTEXT_TOKENS) },
   };
 }
 
@@ -162,80 +185,374 @@ export function piMcpJson(token: string): object {
   };
 }
 
+/** One of the operator's rule files, as `piOperatorRules` read it. */
+export interface PiRuleFile {
+  name: string;
+  text: string;
+}
+
+/**
+ * A rule file's body without its frontmatter, and the `paths:` globs that
+ * frontmatter scopes it to, or null for a rule that always applies.
+ *
+ * Claude Code loads a rule with `paths:` only once a matching file is in play;
+ * appended whole, three of this operator's five rules (14 KB of 24 KB) rode
+ * every local cycle whatever the repository held. Three spellings are read: a
+ * block list, an inline `[a, b]`, and a scalar. A `paths:` this cannot read
+ * leaves the rule unscoped, because a rule loaded where it was not needed costs
+ * tokens and one skipped where it was needed is a rule broken.
+ */
+export function piRuleScope(text: string): { body: string; paths: string[] | null } {
+  const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  if (!frontmatter) return { body: text, paths: null };
+  const body = text.slice(frontmatter[0].length);
+  const lines = frontmatter[1].split(/\r?\n/);
+  const at = lines.findIndex((line) => /^paths\s*:/.test(line));
+  if (at === -1) return { body, paths: null };
+  const unquote = (value: string) => value.trim().replace(/^(["'])(.*)\1$/, "$2");
+  const inline = lines[at].replace(/^paths\s*:/, "").trim();
+  const paths: string[] = [];
+  if (inline) {
+    // Split on the commas between entries, never on one inside `{ts,tsx}`.
+    let depth = 0;
+    let entry = "";
+    for (const char of inline.replace(/^\[([\s\S]*)\]$/, "$1")) {
+      if (char === "{") depth += 1;
+      if (char === "}") depth -= 1;
+      if (char === "," && depth === 0) {
+        paths.push(unquote(entry));
+        entry = "";
+      } else {
+        entry += char;
+      }
+    }
+    paths.push(unquote(entry));
+  } else {
+    for (const line of lines.slice(at + 1)) {
+      const item = /^\s+-\s+(.*)$/.exec(line);
+      if (!item) break;
+      paths.push(unquote(item[1]));
+    }
+  }
+  const globs = paths.filter(Boolean);
+  return { body, paths: globs.length > 0 ? globs : null };
+}
+
+/**
+ * A rule's `paths:` glob as an expression over a repository-relative path:
+ * `**` crosses directories, `*` and `?` stay inside one, `{a,b}` alternates.
+ */
+export function piRuleGlob(glob: string): RegExp {
+  const pattern = glob.replace(/^\.?\//, "");
+  let source = "";
+  let depth = 0;
+  for (let i = 0; i < pattern.length; i += 1) {
+    const char = pattern[i];
+    if (char === "*" && pattern[i + 1] === "*") {
+      const dir = pattern[i + 2] === "/";
+      source += dir ? "(?:.*/)?" : ".*";
+      i += dir ? 2 : 1;
+    } else if (char === "*") {
+      source += "[^/]*";
+    } else if (char === "?") {
+      source += "[^/]";
+    } else if (char === "{") {
+      depth += 1;
+      source += "(?:";
+    } else if (char === "}" && depth > 0) {
+      depth -= 1;
+      source += ")";
+    } else if (char === "," && depth > 0) {
+      source += "|";
+    } else {
+      source += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${source}$`);
+}
+
+/**
+ * The path-scoped rules none of this repository's files match, by name: what a
+ * run's cycles leave out of the appended prompt.
+ *
+ * **Decided once per run and kept on its row** (`runs.pi_skipped_rules`),
+ * `fileCostNotice`'s reason: the appended prompt is the head of the cached
+ * prefix, and Pi answers a resumed session whose prompt changed by appending
+ * the new one mid-conversation. Decided per cycle, the first `.py` file a run
+ * wrote would move the prompt under it. A rule file added after the run began
+ * is not in the list and so is loaded, as it was before the list existed.
+ */
+export function piSkippedRules(rules: readonly PiRuleFile[], files: readonly string[]): string[] {
+  const skipped: string[] = [];
+  for (const rule of rules) {
+    const { paths } = piRuleScope(rule.text);
+    if (paths === null) continue;
+    const globs = paths.map(piRuleGlob);
+    if (!files.some((file) => globs.some((glob) => glob.test(file)))) skipped.push(rule.name);
+  }
+  return skipped.sort();
+}
+
 /**
  * The operator's own instructions as one text: their `CLAUDE.md`, then each
- * rule file in name order under its own heading. Pi has no `rules/` concept,
- * and the rules are not optional: the first rejected local run loaded none of
- * them, and three of its review's four findings were those rules broken
- * (45e27aad). Appended to the system prompt by `piAppendedPrompt`.
+ * rule file in name order under its own heading, without its frontmatter and
+ * without the ones `skipped` names. Pi has no `rules/` concept, and the rules
+ * are not optional: the first rejected local run loaded none of them, and
+ * three of its review's four findings were those rules broken (45e27aad).
+ * Appended to the system prompt by `piAppendedPrompt`.
  */
 export function piInstructions(
   claudeMd: string | null,
-  rules: readonly { name: string; text: string }[],
+  rules: readonly PiRuleFile[],
+  skipped: readonly string[] = [],
 ): string {
   const parts: string[] = [];
   if (claudeMd?.trim()) parts.push(claudeMd.trim());
   for (const rule of [...rules].sort((a, b) => a.name.localeCompare(b.name))) {
-    if (rule.text.trim()) parts.push(`<!-- rules/${rule.name} -->\n${rule.text.trim()}`);
+    if (skipped.includes(rule.name)) continue;
+    const body = piRuleScope(rule.text).body.trim();
+    if (body) parts.push(`<!-- rules/${rule.name} -->\n${body}`);
   }
   return parts.length ? `${parts.join("\n\n")}\n` : "";
 }
 
+/** One `Bash(…)` rule as the gate reads it: the words a command starts with, or is. */
+export interface PiGateRule {
+  words: string[];
+  /** `Bash(pkill:*)`: any command that starts with the words. Otherwise the exact command. */
+  prefix: boolean;
+}
+
 /**
- * The Bash patterns a cycle's gate refuses, as regular-expression sources, from
- * the `--disallowedTools` rules a Claude cycle is handed.
+ * The `Bash(…)` rules a cycle's gate refuses, out of the `--disallowedTools`
+ * rules a Claude cycle is handed: `Bash(pkill:*)` is a command that starts
+ * with `pkill`, `Bash(git push)` the exact command.
  *
- * Only `Bash(…)` rules translate: `Bash(pkill:*)` is a command that starts
- * with `pkill`, `Bash(git push)` the exact command. Each is matched at the
- * start of the command or after a separator (`;`, `&&`, `||`, `|`, a newline,
- * a subshell's `(`), past any `NAME=value` assignments and an `env`, which is
- * as far as a string match goes. **It is weaker than the rule parser Claude Code
- * applies**, and `sh -c 'pk''ill …'` walks past it — the Codex situation, which
- * is why `SELF_HOSTING_NOTICE` rides every cycle. Rules naming any other tool
- * are dropped here: the vault's `Edit` deny is a read-only bind in the sandbox
- * instead, which binds the file tools too.
+ * Rules naming any other tool are dropped here: the vault's `Edit` deny is a
+ * read-only bind in the sandbox instead, which binds the file tools too.
  */
-export function piGatePatterns(rules: readonly string[]): string[] {
-  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const lead = String.raw`(?:^|[;&|(\n]\s*)(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:env\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)?`;
-  const out: string[] = [];
+export function piGateRules(rules: readonly string[]): PiGateRule[] {
+  const out = new Map<string, PiGateRule>();
   for (const rule of rules) {
     const m = /^Bash\((.*)\)$/.exec(rule.trim());
     if (!m) continue;
     const body = m[1].trim();
-    if (!body) continue;
-    const prefix = body.endsWith(":*") ? body.slice(0, -2) : null;
-    out.push(
-      prefix !== null
-        ? `${lead}${escape(prefix)}(?:\\s|$)`
-        : `${lead}${escape(body)}\\s*(?:$|[;&|)\\n])`,
-    );
+    const prefix = body.endsWith(":*");
+    const words = (prefix ? body.slice(0, -2) : body).trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    out.set(JSON.stringify([words, prefix]), { words, prefix });
   }
-  return [...new Set(out)];
+  return [...out.values()];
 }
 
 /**
- * The gate extension's source, with its patterns inlined.
+ * `refusedBy(command, rules)`, as the JavaScript the gate extension carries.
+ *
+ * Source rather than a function, so what a cycle loads is one root-owned file
+ * with no import, and what `piCycle.test.ts` evaluates is that same text.
+ *
+ * It reads the command the way a shell would start it rather than matching the
+ * string: quotes and backslashes are removed before a word is compared, each
+ * `;`, `&`, `|`, newline, subshell and command substitution starts a command,
+ * a quoted here-document's body and a redirection's target are not commands,
+ * and a leading `NAME=value`, shell keyword or path is looked past. A wrapper
+ * (`sudo`, `env`, `timeout`, `xargs` …) takes options this does not model, so
+ * the command it runs is looked for at every word after it, and `sh -c` and
+ * `eval` are read through. The string match it replaces refused a commit
+ * message that said `; pkill` and passed `timeout 5 pkill`, `/usr/bin/pkill`
+ * and `if …; then pkill` (measured 2026-11-28).
+ *
+ * **Still weaker than a boundary**: `K=pkill; $K`, an interpreter's own
+ * `os.kill` and a script written to disk all walk past it, which is why
+ * `SELF_HOSTING_NOTICE` rides every cycle.
+ */
+export const PI_GATE_MATCHER_SOURCE = String.raw`function refusedBy(command, rules) {
+  const KEYWORDS = new Set(["then", "do", "else", "elif", "if", "while", "until", "!", "{", "time", "command", "builtin", "exec"]);
+  const WRAPPERS = new Set(["sudo", "doas", "env", "nohup", "setsid", "nice", "ionice", "stdbuf", "timeout", "xargs", "watch"]);
+  const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+  const base = (word) => word.slice(word.lastIndexOf("/") + 1);
+  const split = (text) => {
+    const commands = [];
+    const heredocs = [];
+    let words = [];
+    let word = null;
+    const endWord = () => {
+      if (word !== null) words.push(word);
+      word = null;
+    };
+    const endCommand = () => {
+      endWord();
+      if (words.length > 0) commands.push(words);
+      words = [];
+    };
+    const closing = (from) => {
+      let depth = 1;
+      for (let j = from; j < text.length; j += 1) {
+        if (text[j] === "(") depth += 1;
+        else if (text[j] === ")" && (depth -= 1) === 0) return j;
+      }
+      return text.length;
+    };
+    const until = (char, from) => {
+      const end = text.indexOf(char, from);
+      return end === -1 ? text.length : end;
+    };
+    let i = 0;
+    while (i < text.length) {
+      const c = text[i];
+      if (c === "\\") {
+        if (text[i + 1] !== "\n") word = (word ?? "") + (text[i + 1] ?? "");
+        i += 2;
+      } else if (c === "'") {
+        const end = until("'", i + 1);
+        word = (word ?? "") + text.slice(i + 1, end);
+        i = end + 1;
+      } else if (c === '"') {
+        word = word ?? "";
+        i += 1;
+        while (i < text.length && text[i] !== '"') {
+          if (text[i] === "\\" && i + 1 < text.length) {
+            word += text[i + 1];
+            i += 2;
+          } else if (text[i] === "$" && text[i + 1] === "(") {
+            const end = closing(i + 2);
+            commands.push(...split(text.slice(i + 2, end)));
+            i = end + 1;
+          } else if (text[i] === "\x60") {
+            const end = until("\x60", i + 1);
+            commands.push(...split(text.slice(i + 1, end)));
+            i = end + 1;
+          } else {
+            word += text[i];
+            i += 1;
+          }
+        }
+        i += 1;
+      } else if (c === "#" && word === null) {
+        i = until("\n", i);
+      } else if (c === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
+        endWord();
+        i += 2;
+        const strip = text[i] === "-";
+        if (strip) i += 1;
+        while (text[i] === " " || text[i] === "\t") i += 1;
+        let tag = "";
+        while (i < text.length && !/[\s;&|()<>]/.test(text[i])) {
+          if (text[i] !== "'" && text[i] !== '"' && text[i] !== "\\") tag += text[i];
+          i += 1;
+        }
+        if (tag) heredocs.push({ tag, strip });
+      } else if (c === "<" || c === ">") {
+        if (word !== null && /^[0-9]*$/.test(word)) word = null;
+        else endWord();
+        while (text[i] === "<" || text[i] === ">") i += 1;
+        if (text[i] === "|") i += 1;
+        if (text[i] === "&") {
+          i += 1;
+          while (i < text.length && /[0-9-]/.test(text[i])) i += 1;
+        }
+        while (text[i] === " " || text[i] === "\t") i += 1;
+        while (i < text.length && !/[\s;&|()<>]/.test(text[i])) {
+          i = text[i] === "'" || text[i] === '"' ? until(text[i], i + 1) + 1 : i + 1;
+        }
+      } else if (c === "\n") {
+        endCommand();
+        i += 1;
+        while (heredocs.length > 0 && i < text.length) {
+          const { tag, strip } = heredocs.shift();
+          while (i < text.length) {
+            const end = until("\n", i);
+            const line = text.slice(i, end);
+            i = end + 1;
+            if ((strip ? line.replace(/^\t+/, "") : line) === tag) break;
+          }
+        }
+      } else if (c === ";" || c === "&" || c === "|" || c === "(" || c === ")" || c === "\x60") {
+        endCommand();
+        i += 1;
+      } else if (c === " " || c === "\t" || c === "\r") {
+        endWord();
+        i += 1;
+      } else {
+        word = (word ?? "") + c;
+        i += 1;
+      }
+    }
+    endCommand();
+    return commands;
+  };
+  const matches = (words) =>
+    rules.some(
+      (rule) =>
+        words.length >= rule.words.length &&
+        (rule.prefix || words.length === rule.words.length) &&
+        rule.words.every((want, k) => (k === 0 ? base(words[0]) : words[k]) === want),
+    );
+  const direct = (words) => {
+    if (words.length === 0) return false;
+    if (matches(words)) return true;
+    const name = base(words[0]);
+    if (SHELLS.has(name)) {
+      const flag = words.findIndex((w, k) => k > 0 && /^-[A-Za-z]*c[A-Za-z]*$/.test(w));
+      return flag !== -1 && words[flag + 1] !== undefined && refused(words[flag + 1]);
+    }
+    return name === "eval" && refused(words.slice(1).join(" "));
+  };
+  const refused = (text) =>
+    split(text).some((all) => {
+      let words = all;
+      for (;;) {
+        while (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) words = words.slice(1);
+        if (words.length > 0 && KEYWORDS.has(words[0])) words = words.slice(1);
+        else break;
+      }
+      if (direct(words)) return true;
+      return words.length > 0 && WRAPPERS.has(base(words[0])) && words.some((_, k) => k > 0 && direct(words.slice(k)));
+    });
+  return refused(String(command));
+}`;
+
+/**
+ * The gate extension's source, with its rules inlined.
  *
  * Written into the cycle's own directory rather than shipped as a file that
  * reads a config beside it, so the code Pi loads and the rules it applies are
  * one root-owned file that no cycle can edit. `terminate` is left off: a
  * refused command is an answer the model should read and route around, as a
  * Claude cycle's denied call is.
+ *
+ * With `boardToolPrefix` it also reads the first request Pi builds and says on
+ * stderr, which the run's log carries, when no tool of that name is declared.
+ * A board Pi could not connect to is otherwise silent: measured 2026-11-28
+ * against an endpoint nothing listened on, Pi declared its seven built-ins,
+ * wrote nothing and exited 0, with `TASKBOARD_NOTICE` still telling the model
+ * to call tools it was never offered.
  */
-export function piGateExtensionSource(patterns: readonly string[]): string {
+export function piGateExtensionSource(rules: readonly PiGateRule[], boardToolPrefix: string | null): string {
   return [
     "// Generated by UsageFoundry for one work cycle. Do not edit.",
-    `const PATTERNS = ${JSON.stringify(patterns)}.map((source) => new RegExp(source, "m"));`,
+    `const RULES = ${JSON.stringify(rules)};`,
+    `const BOARD_TOOL_PREFIX = ${JSON.stringify(boardToolPrefix)};`,
+    PI_GATE_MATCHER_SOURCE,
     "export default function (pi) {",
     '  pi.on("tool_call", async (event) => {',
     '    if (event.toolName !== "bash") return undefined;',
-    '    const command = String(event.input?.command ?? "");',
-    "    if (!PATTERNS.some((pattern) => pattern.test(command))) return undefined;",
+    '    if (!refusedBy(event.input?.command ?? "", RULES)) return undefined;',
     "    return {",
     "      block: true,",
     '      reason: "UsageFoundry refuses this command for every work cycle. The appended system prompt says why and what to use instead.",',
     "    };",
+    "  });",
+    "  let firstRequestSeen = false;",
+    '  pi.on("before_provider_request", (event) => {',
+    "    if (firstRequestSeen || BOARD_TOOL_PREFIX === null) return undefined;",
+    "    firstRequestSeen = true;",
+    "    const tools = Array.isArray(event.payload?.tools) ? event.payload.tools : [];",
+    '    const declared = tools.some((tool) => String(tool?.function?.name ?? tool?.name ?? "").startsWith(BOARD_TOOL_PREFIX));',
+    "    if (!declared) {",
+    '      console.error("UsageFoundry: this work cycle\'s first request declares no taskboard tool (" + BOARD_TOOL_PREFIX + "*), so the model cannot call the board this cycle. Pi did not connect to this app\'s MCP endpoint, or its tool list no longer names the board\'s tools.");',
+    "    }",
+    "    return undefined;",
     "  });",
     "}",
     "",
@@ -250,9 +567,18 @@ export interface PiDeniedPath {
 
 /** What the bubblewrap around a cycle is built from. */
 export interface PiSandboxPolicy {
-  /** Paths covered so the cycle cannot read them: the read boundary and the install's own denials. */
+  /**
+   * Paths covered before the write set is bound: the read boundary over every
+   * other workspace slot, and Pi's shared stores. The cycle's own directories
+   * are inside them and are bound back.
+   */
   denyRead: readonly PiDeniedPath[];
-  /** Files a cycle must not read even where the rest of their directory is readable — a credential. */
+  /**
+   * The install's own `denyRead`, covered after every bind made for the cycle,
+   * so nothing bound for it gives one back.
+   */
+  denyAlways: readonly PiDeniedPath[];
+  /** Files a cycle must not read even where the rest of their directory is readable — a credential. Hidden last, like `denyAlways`. */
   hideFiles: readonly string[];
   /** Directories the cycle writes. Empty for a cycle that writes nothing but its own session. */
   writable: readonly string[];
@@ -279,10 +605,17 @@ export interface PiSandboxPolicy {
  * got EROFS outside the checkout and wrote inside it, a sibling's file under a
  * covered directory was not there to `read`, and the local server answered.
  *
- * The order is the one Claude Code's own sandbox applies and that
- * `cycleReadBoundary` is written against: everything read-only, the denials
- * covered, the write set bound back over them, then what is read back
- * read-only, and finally each covering tmpfs made read-only. A `-try` bind skips a path that does not exist, as the CLI's does.
+ * The order is the one `cycleReadBoundary` is written against: everything
+ * read-only, the boundary's denials covered, the write set bound back over
+ * them, then what is read back read-only — and only then the install's own
+ * denials and credential files, and finally each covering tmpfs made
+ * read-only. **The install's denials come after every bind**, because a bind
+ * re-exposes whatever it covers: applied first, a credential file under `/tmp`
+ * or in the checkout came back with the write set, a `denyRead` directory
+ * inside the checkout came back with it, and a path in both `denyRead` and
+ * `denyWrite` came back read-only (each measured 2026-11-28 against bubblewrap
+ * 0.8.0; the stock policy names none of the three). A `-try` bind skips a path
+ * that does not exist, as the CLI's does.
  * The network is left shared: the cycle has to reach the local server and this
  * app's MCP endpoint, and an install that restricts egress is refused before
  * this is built (`piSandboxRefusal`). No PID namespace: a fresh `/proc` in a
@@ -294,12 +627,11 @@ export function piSandboxArgs(policy: PiSandboxPolicy): string[] {
     const rel = path.relative(dir, p);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
   };
+  const cover = (denied: PiDeniedPath) =>
+    denied.directory ? ["--tmpfs", denied.path] : ["--ro-bind-try", "/dev/null", denied.path];
   const writable = [...new Set([...policy.writable, ...policy.piDirs])];
   const args = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
-  for (const denied of policy.denyRead) {
-    args.push(...(denied.directory ? ["--tmpfs", denied.path] : ["--ro-bind-try", "/dev/null", denied.path]));
-  }
-  for (const file of policy.hideFiles) args.push("--ro-bind-try", "/dev/null", file);
+  for (const denied of policy.denyRead) args.push(...cover(denied));
   for (const dir of writable) args.push("--bind-try", dir, dir);
   // Read back only what the write set has not already brought back: a
   // read-only bind on top of a writable one would take the write away.
@@ -307,6 +639,8 @@ export function piSandboxArgs(policy: PiSandboxPolicy): string[] {
     if (!writable.some((w) => within(dir, w))) args.push("--ro-bind-try", dir, dir);
   }
   for (const dir of policy.readOnly) args.push("--ro-bind-try", dir, dir);
+  for (const denied of policy.denyAlways) args.push(...cover(denied));
+  for (const file of policy.hideFiles) args.push("--ro-bind-try", "/dev/null", file);
   // Last, once everything bound inside it is in place: a covering tmpfs is
   // writable, so without this a write into a denied tree "succeeds" into memory
   // and vanishes. Measured end to end on 2026-11-28 — an isolated cycle's
@@ -317,6 +651,10 @@ export function piSandboxArgs(policy: PiSandboxPolicy): string[] {
   for (const denied of policy.denyRead) {
     if (denied.directory && !writable.some((w) => within(denied.path, w))) args.push("--remount-ro", denied.path);
   }
+  // Nothing is bound over one of these, so each is its own mount to remount.
+  for (const denied of policy.denyAlways) {
+    if (denied.directory) args.push("--remount-ro", denied.path);
+  }
   args.push("--new-session", "--die-with-parent", "--");
   return args;
 }
@@ -326,8 +664,13 @@ export function piSandboxArgs(policy: PiSandboxPolicy): string[] {
  * for a Claude cycle's `Bash`: the per-run write set, the read boundary over
  * every other workspace slot, the vault, and the install's managed policy.
  *
- * Two differences from what a Claude cycle is handed, each a narrowing:
+ * Three differences from what a Claude cycle is handed, each a narrowing:
  *
+ * - **Pi's shared stores are covered, and only this cycle's own directories in
+ *   them bound back.** Every local run's sessions and every live cycle's
+ *   config directory sit under `piStores`; left readable, a cycle could read
+ *   another run's conversation, and another cycle's `mcp.json` and
+ *   `models.json` are 0644 under a directory name that is on Pi's argv.
  * - **The operator's `~/.claude` is taken out of the write set.** Claude Code
  *   writes its transcripts there; Pi writes nothing there, and the directory
  *   holds the subscription credential and the operator's own settings.
@@ -346,6 +689,7 @@ export function piSandboxPolicy(o: {
   readsOnly: boolean;
   managed: Pick<ManagedConfinement, "denyRead" | "denyWrite" | "credentialFiles">;
   piDirs: readonly string[];
+  piStores: readonly string[];
   claudeConfigDir: string;
   isDirectory: (p: string) => boolean | null;
 }): PiSandboxPolicy {
@@ -353,13 +697,14 @@ export function piSandboxPolicy(o: {
     const rel = path.relative(dir, p);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
   };
-  const denyRead: PiDeniedPath[] = [];
-  for (const p of [...(o.readBoundary?.denyRead ?? []), ...o.managed.denyRead]) {
-    const directory = o.isDirectory(p);
-    if (directory !== null) denyRead.push({ path: p, directory });
-  }
+  const existing = (paths: readonly string[]): PiDeniedPath[] =>
+    paths.flatMap((p) => {
+      const directory = o.isDirectory(p);
+      return directory === null ? [] : [{ path: p, directory }];
+    });
   return {
-    denyRead,
+    denyRead: existing([...(o.readBoundary?.denyRead ?? []), ...o.piStores]),
+    denyAlways: existing(o.managed.denyRead),
     hideFiles: [...o.managed.credentialFiles],
     writable: o.readsOnly ? [] : o.writableRoots.filter((w) => !within(w, o.claudeConfigDir)),
     allowRead: [...(o.readBoundary?.allowRead ?? [])],
@@ -395,14 +740,15 @@ export function piCycleArgs(o: {
     sandbox: piSandboxArgs(
       piSandboxPolicy({
         ...o,
-        piDirs: [o.piDir.dir, PI_SESSIONS_DIR],
+        piDirs: [o.piDir.dir, o.piDir.sessionDir],
+        piStores: [PI_CYCLES_DIR, PI_SESSIONS_DIR],
         claudeConfigDir: CLAUDE_CONFIG_DIR,
         isDirectory,
       }),
     ),
     launcher: [launcher.command, ...launcher.args],
     agentDir: o.piDir.dir,
-    sessionDir: PI_SESSIONS_DIR,
+    sessionDir: o.piDir.sessionDir,
     sessionFile: o.sessionFile,
     appendFile: o.piDir.appendFile,
     gateFile: o.piDir.gateFile,
@@ -471,7 +817,132 @@ export function piCycleEnv(base: NodeJS.ProcessEnv, denied: readonly string[] = 
 }
 
 /**
- * The session file a run's session id names in the store, or null.
+ * The variable that marks every process of one Pi cycle, and what
+ * `killPiCycleLeftovers` finds them by afterwards.
+ *
+ * **A kill of the cycle does not reach the commands it started**, and no
+ * signal this app can send fixes that (measured 2026-11-28, Pi 1.7.0 in
+ * bubblewrap 0.8.0 under the compose profile): `--new-session` puts Pi
+ * outside the group `signalTree` signals, so only bubblewrap dies,
+ * `--die-with-parent` then SIGKILLs Pi before any handler runs, and Pi starts
+ * each `bash` detached — a `sleep` was alive after the whole
+ * SIGINT/SIGTERM/SIGKILL ladder. Without `--new-session`, and with SIGTERM
+ * sent first, it was alive still. A PID namespace does take everything with
+ * it, but the only `/proc` this container lets it have is the outer one, on
+ * which `ps` and `pgrep` fail ("fatal library error, lookup self").
+ *
+ * So the environment carries a mark instead, which every descendant inherits
+ * whatever session or group it moved to, and what still carries it once the
+ * cycle's Pi is gone is killed. A process that scrubs its own environment is
+ * not found; nothing a cycle starts by accident does that. Not a capability:
+ * it names nothing but the cycle.
+ */
+export const PI_CYCLE_MARK_ENV = "UF_PI_CYCLE";
+
+/** A fresh mark for one cycle. */
+export function piCycleMark(): string {
+  return randomBytes(12).toString("hex");
+}
+
+/**
+ * The sweep, as the script a child of the agents' uid runs: every process
+ * whose `environ` holds the marked entry is sent SIGKILL, and the pids are
+ * printed as JSON.
+ *
+ * **A child, because the server cannot read what it needs.** `environ` is
+ * readable to the process's own uid or to `CAP_SYS_PTRACE`, and this
+ * container's root holds neither over an agent's process (measured 2026-11-28:
+ * root read 0 bytes of a sandboxed command's `environ`, the agents' uid read
+ * the mark and could signal it). Source rather than a function for
+ * `PI_GATE_MATCHER_SOURCE`'s reason: `node -e` runs this text, and the test
+ * runs the same text. The entry is matched whole between NULs, so a mark only
+ * mentioned in another variable's value, or one that merely starts the same,
+ * is not this cycle's.
+ */
+export const PI_CYCLE_SWEEP_SOURCE = String.raw`const fs = require("node:fs");
+const [procDir, entry] = process.argv.slice(1);
+const killed = [];
+let names = [];
+try {
+  names = fs.readdirSync(procDir);
+} catch (err) {
+  // No procfs is no Linux, and so no bubblewrap and no Pi cycle to sweep after.
+  if (err.code !== "ENOENT") throw err;
+}
+for (const name of names) {
+  if (!/^[0-9]+$/.test(name) || Number(name) === process.pid) continue;
+  let environ;
+  try {
+    environ = fs.readFileSync(procDir + "/" + name + "/environ", "latin1");
+  } catch {
+    // Exited since the listing, or not this uid's: neither is this cycle's to signal.
+    continue;
+  }
+  if (!environ.split("\0").includes(entry)) continue;
+  try {
+    process.kill(Number(name), "SIGKILL");
+    killed.push(Number(name));
+  } catch {
+    // Exited between the read and the signal.
+  }
+}
+process.stdout.write(JSON.stringify(killed));`;
+
+/**
+ * SIGKILL whatever a finished cycle left running, and say which.
+ *
+ * Called once the cycle's own process has exited, so what carries the mark by
+ * then is what nothing else will stop: a test runner, a build or a server
+ * still writing in a checkout the run is about to resume into or hand on.
+ * Never rejects — the caller is settling a cycle and has nothing to do with a
+ * throw — and a sweep that could not run is `problem`, for the run's log.
+ */
+export function killPiCycleLeftovers(
+  mark: string,
+  procDir = "/proc",
+): Promise<{ killed: number[]; problem: string | null }> {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      ["-e", PI_CYCLE_SWEEP_SOURCE, procDir, `${PI_CYCLE_MARK_ENV}=${mark}`],
+      // Nothing of the server's environment: the child must not carry a mark of
+      // its own, and needs none of the rest.
+      { ...childCredentials(), env: { NODE_ENV: process.env.NODE_ENV }, timeout: 15_000 },
+      (err, stdout) => {
+        if (err) {
+          resolve({ killed: [], problem: err.message });
+          return;
+        }
+        const killed: unknown = JSON.parse(stdout);
+        resolve({ killed: Array.isArray(killed) ? killed.filter((pid): pid is number => typeof pid === "number") : [], problem: null });
+      },
+    );
+  });
+}
+
+/**
+ * One run's own directory in the session store.
+ *
+ * Per run, because the store was one directory every cycle wrote: a cycle could
+ * read any other local run's conversation there, and `piSessionFileIn` takes
+ * the last file that ends in the id, so a file a cycle named
+ * `9999_<another run's session id>.jsonl` was the session that run resumed next
+ * (measured on the function, 2026-11-28). A cycle's sandbox binds this
+ * directory and covers the rest of the store (`piSandboxPolicy`). A session
+ * written to the flat store before this is not looked for, and its run starts
+ * over from the task as one whose session is gone does.
+ */
+export function piRunSessionsDir(runId: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(runId)) {
+    throw new Error(
+      `A run id has to name one directory in Pi's session store, and this one cannot: ${JSON.stringify(runId)}`,
+    );
+  }
+  return path.join(PI_SESSIONS_DIR, runId);
+}
+
+/**
+ * The session file a run's session id names in a directory, or null.
  *
  * Pi stores a session as `<timestamp>_<id>.jsonl` (measured: flat under
  * `--session-dir`, not grouped by directory), and `--session` is handed the
@@ -487,51 +958,132 @@ export function piSessionFileIn(dir: string, sessionId: string, entries: readonl
   return match ? path.join(dir, match) : null;
 }
 
-/** `piSessionFileIn` against the store as it is now. */
-export function piSessionFile(sessionId: string): string | null {
+/** `piSessionFileIn` against the run's own directory as it is now. */
+export function piSessionFile(runId: string, sessionId: string): string | null {
+  const dir = piRunSessionsDir(runId);
   let entries: string[];
   try {
-    entries = fs.readdirSync(PI_SESSIONS_DIR);
+    entries = fs.readdirSync(dir);
+  } catch (err) {
+    // A run that has not had a cycle yet has no directory, and so no session.
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+  return piSessionFileIn(dir, sessionId, entries);
+}
+
+/** The working directory a session's header line records, or null when it names none. */
+export function piSessionHeaderCwd(headerLine: string): string | null {
+  let header: unknown;
+  try {
+    header = JSON.parse(headerLine);
   } catch {
     return null;
   }
-  return piSessionFileIn(PI_SESSIONS_DIR, sessionId, entries);
+  const cwd = (header as { cwd?: unknown } | null)?.cwd;
+  return typeof cwd === "string" && cwd ? cwd : null;
 }
 
-/** The operator's `CLAUDE.md` and `rules/*.md`, read for `piInstructions`. */
-function readOperatorInstructions(source: string = CLAUDE_CONFIG_DIR): string {
-  const read = (file: string) => {
+/** Where a run's session stands for a cycle about to resume it. */
+export type PiSessionStanding =
+  | { kind: "resumable"; file: string }
+  | { kind: "missing" }
+  /** Recorded in `cwd`, which is not the directory this cycle runs in. */
+  | { kind: "elsewhere"; cwd: string };
+
+/**
+ * Whether a cycle spawned in `workDir` can resume the run's session.
+ *
+ * **Pi resumes a session in the directory its header records, not the one it
+ * was spawned in.** Measured 2026-11-28: resumed from another directory, `bash`
+ * ran in the recorded one — read-only there, the sandbox having been built for
+ * the new one — and with the recorded directory gone Pi exited 1 before any
+ * event ("Stored session working directory does not exist"). So a session
+ * recorded anywhere else is not resumable, and this says where it was.
+ *
+ * A header this cannot read, and a `workDir` that does not resolve, are left
+ * to Pi and to the spawn: neither is evidence the session is elsewhere, and
+ * calling it so would drop a conversation over a problem that is not its own.
+ * The file is the agents' to write, so it is opened without following a link
+ * and without waiting on one that is not a regular file.
+ */
+export function piSessionStanding(runId: string, sessionId: string, workDir: string): PiSessionStanding {
+  const file = piSessionFile(runId, sessionId);
+  if (file === null) return { kind: "missing" };
+  let headerLine: string;
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    if (!fs.fstatSync(fd).isFile()) return { kind: "missing" };
+    const buffer = Buffer.alloc(65_536);
+    const text = buffer.toString("utf8", 0, fs.readSync(fd, buffer, 0, buffer.length, 0));
+    const end = text.indexOf("\n");
+    headerLine = end === -1 ? text : text.slice(0, end);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const real = (p: string) => {
     try {
-      return fs.readFileSync(file, "utf8");
+      return fs.realpathSync(p);
     } catch {
       return null;
     }
   };
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(path.join(source, "rules")).filter((n) => n.endsWith(".md"));
-  } catch {
-    names = [];
-  }
-  const rules = names
-    .map((name) => ({ name, text: read(path.join(source, "rules", name)) }))
-    .filter((r): r is { name: string; text: string } => r.text !== null);
-  return piInstructions(read(path.join(source, "CLAUDE.md")), rules);
+  const cwd = piSessionHeaderCwd(headerLine);
+  const here = real(workDir);
+  if (cwd === null || here === null || real(cwd) === here) return { kind: "resumable", file };
+  return { kind: "elsewhere", cwd };
 }
 
 /**
- * Make the store's two directories, owned as each has to be.
+ * The operator's `CLAUDE.md` and `rules/*.md` as they are on disk.
+ *
+ * A file that is not there is no instruction; one that is there and cannot be
+ * read throws. The rules are not optional (`piInstructions`), and a cycle
+ * spawned without one it could not read is the run that loaded none of them,
+ * with nothing on its log to say so.
+ */
+export function piOperatorRules(source: string = CLAUDE_CONFIG_DIR): { claudeMd: string | null; rules: PiRuleFile[] } {
+  const reading = <T>(target: string, read: () => T): T | null => {
+    try {
+      return read();
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return null;
+      throw new Error(
+        `The operator's instructions at ${target} could not be read, and a local work cycle is not spawned without them: ${(err as Error).message}`,
+      );
+    }
+  };
+  const rulesDir = path.join(source, "rules");
+  const names = reading(rulesDir, () => fs.readdirSync(rulesDir).filter((name) => name.endsWith(".md"))) ?? [];
+  const rules: PiRuleFile[] = [];
+  for (const name of names) {
+    const file = path.join(rulesDir, name);
+    const text = reading(file, () => fs.readFileSync(file, "utf8"));
+    if (text !== null) rules.push({ name, text });
+  }
+  const claudeMd = path.join(source, "CLAUDE.md");
+  return { claudeMd: reading(claudeMd, () => fs.readFileSync(claudeMd, "utf8")), rules };
+}
+
+/**
+ * Make the store's directories, owned as each has to be, and the run's own
+ * session directory in it.
  *
  * Throws rather than degrading, `ensureLocalConfigDir`'s rule: a session store
  * the child cannot write is a cycle that dies at its first write, which the
  * loop would read as a cycle that said nothing.
  */
-function ensurePiStore(): void {
+function ensurePiStore(runId: string): string {
+  const sessionDir = piRunSessionsDir(runId);
   fs.mkdirSync(PI_HOME, { recursive: true, mode: 0o755 });
   fs.mkdirSync(PI_SESSIONS_DIR, { recursive: true, mode: 0o700 });
   chownForChild(PI_SESSIONS_DIR);
+  fs.mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
+  chownForChild(sessionDir);
   fs.mkdirSync(PI_CYCLES_DIR, { recursive: true, mode: 0o711 });
   fs.chmodSync(PI_CYCLES_DIR, 0o711);
+  return sessionDir;
 }
 
 /**
@@ -560,9 +1112,11 @@ export function piAppendedPrompt(instructions: string, notices: string): string 
 /** One cycle's own config directory, made and filled by `preparePiCycleDir`. */
 export interface PiCycleDir {
   dir: string;
+  /** The run's own session directory (`piRunSessionsDir`), made if it was not there. */
+  sessionDir: string;
   /** The appended system prompt, or null when there is none to append. */
   appendFile: string | null;
-  /** The gate extension, or null when no pattern applies. */
+  /** The gate extension, or null when there is neither a rule to refuse nor a board to look for. */
   gateFile: string | null;
   /** Whether `mcp.json` names this app's server. */
   mcp: boolean;
@@ -585,14 +1139,21 @@ export interface PiCycleDir {
  * `releasePiCycleDir`, because `mcp.json` holds the run's capability.
  */
 export function preparePiCycleDir(o: {
+  runId: string;
   signIn: Pick<LocalSignIn, "baseUrl" | "token" | "contextTokens">;
   model: string;
   placeholderToken: string;
   mcpToken: string | null;
   appendedPrompt: string;
-  gatePatterns: readonly string[];
+  gateRules: readonly PiGateRule[];
+  /** `runs.pi_skipped_rules`: the path-scoped rules this run's repository has no file for. */
+  skippedRules: readonly string[];
 }): PiCycleDir {
-  ensurePiStore();
+  // Read before anything is written: a rule that cannot be read refuses the
+  // cycle, and must not leave a directory holding the run's capability behind.
+  const operator = piOperatorRules();
+  const appended = piAppendedPrompt(piInstructions(operator.claudeMd, operator.rules, o.skippedRules), o.appendedPrompt);
+  const sessionDir = ensurePiStore(o.runId);
   const dir = path.join(PI_CYCLES_DIR, randomBytes(12).toString("hex"));
   fs.mkdirSync(dir, { mode: 0o755 });
   const put = (name: string, text: string) => {
@@ -600,16 +1161,24 @@ export function preparePiCycleDir(o: {
     fs.writeFileSync(file, text, { mode: 0o644, flag: "wx" });
     return file;
   };
-  put("models.json", JSON.stringify(piModelsJson(o.signIn, o.model, o.placeholderToken), null, 2));
-  put("settings.json", JSON.stringify(piSettingsJson(), null, 2));
-  if (o.mcpToken !== null) put("mcp.json", JSON.stringify(piMcpJson(o.mcpToken), null, 2));
-  const appended = piAppendedPrompt(readOperatorInstructions(), o.appendedPrompt);
-  const appendFile = appended ? put("append-system-prompt.md", appended) : null;
-  const gateFile = o.gatePatterns.length > 0 ? put("uf-gate.js", piGateExtensionSource(o.gatePatterns)) : null;
-  // Opened to the agent only once every root-owned file is in place, so there
-  // is no moment at which a cycle could have created one of those names first.
-  fs.chmodSync(dir, 0o1777);
-  return { dir, appendFile, gateFile, mcp: o.mcpToken !== null };
+  try {
+    put("models.json", JSON.stringify(piModelsJson(o.signIn, o.model, o.placeholderToken), null, 2));
+    put("settings.json", JSON.stringify(piSettingsJson(o.signIn.contextTokens), null, 2));
+    if (o.mcpToken !== null) put("mcp.json", JSON.stringify(piMcpJson(o.mcpToken), null, 2));
+    const appendFile = appended ? put("append-system-prompt.md", appended) : null;
+    const gateFile =
+      o.gateRules.length > 0 || o.mcpToken !== null
+        ? put("uf-gate.js", piGateExtensionSource(o.gateRules, o.mcpToken !== null ? PI_BOARD_TOOL_PREFIX : null))
+        : null;
+    // Opened to the agent only once every root-owned file is in place, so there
+    // is no moment at which a cycle could have created one of those names first.
+    fs.chmodSync(dir, 0o1777);
+    return { dir, sessionDir, appendFile, gateFile, mcp: o.mcpToken !== null };
+  } catch (err) {
+    // The caller has no directory to release yet, and `mcp.json` may be in it.
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
 }
 
 /**

@@ -1043,7 +1043,7 @@ describe("the stop reason a restart writes on a run it found running", () => {
   it("names Pi and the local session store for a local run", async () => {
     assert.match(
       (await reasonAfterBoot("local", "sess-1")) ?? "",
-      /To pick up where it left off: pi --session-dir \S+\/\.pi-local\/sessions --session sess-1$/,
+      /To pick up where it left off: pi --session \S+\/\.pi-local\/sessions\/\*\/\*_sess-1\.jsonl$/,
     );
   });
 

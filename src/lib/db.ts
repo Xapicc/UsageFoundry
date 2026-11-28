@@ -1210,6 +1210,14 @@ function migrate(db: Database.Database) {
   // `tmpdirNotice.ts` for what the text is and when it is withheld.
   addColumn(db, "runs", "tmpdir_notice", "TEXT");
 
+  // A local run's path-scoped operator rules that matched none of its
+  // repository's files when it began, as a JSON array of rule file names. Frozen
+  // for the two columns above's reason: the rules ride the appended system
+  // prompt, and a rule that joined it when a run wrote its first matching file
+  // would move the prompt under a resumed Pi session. Null skips nothing, which
+  // is what every run before the column and every run that is not local reads.
+  addColumn(db, "runs", "pi_skipped_rules", "TEXT");
+
   // The agent a template names, by id — and this one *is* a reference, which is
   // the opposite of the column above for a reason. A template is form input
   // applied again and again, so an operator who fixes their reviewer's prompt

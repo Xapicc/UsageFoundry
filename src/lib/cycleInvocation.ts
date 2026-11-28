@@ -2472,7 +2472,7 @@ export const PI_TOOLS: Readonly<Record<PermissionMode, readonly string[]>> = Obj
 
 /**
  * Every `--disallowedTools` rule a Claude cycle would carry, for the gate a Pi
- * cycle loads instead (`piGatePatterns`). The vault's `Edit` deny is absent
+ * cycle loads instead (`piGateRules`). The vault's `Edit` deny is absent
  * on purpose: a Pi cycle's sandbox binds the vault read-only, which holds the
  * file tools as well as `bash`, where the rule held only the file tools.
  */
@@ -2488,7 +2488,7 @@ export function piCycleDenials(opts: Pick<Parameters<typeof buildArgs>[0], "stac
  * whenever a file of that name exists, and the cycle's working directory is the
  * repository's. The set is `codexPromptPreamble`'s, for its reasons:
  * `SELF_HOSTING_NOTICE` matters more here than for Claude, because the kill
- * denial is a string match (`piGatePatterns`); the delegation notice names a
+ * denial is a reading of the command and not a boundary (`PI_GATE_MATCHER_SOURCE`); the delegation notice names a
  * sub-agent tool Pi does not have, the rendering one an image input the model
  * is not declared with, and `tmpdirNotice` describes Claude's sandbox. Unlike
  * Codex, Pi has a system prompt to append to, so these sit there rather than

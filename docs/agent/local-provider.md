@@ -10,12 +10,13 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 
 - Every local run is spawned in Pi, and nothing else.
 - The executable is bubblewrap, and Pi runs inside it whole.
+- A kill does not reach the commands a cycle started, so the server kills what still carries the cycle's mark.
 - No managed sandbox, no local run.
 - Each permission mode is a tool list that is never wider than the mode was for Claude.
 - Each cycle gets a fresh config directory of root's, sticky, and removed after it.
 - Nothing is discovered: everything Pi loads is named on the argv.
 - What a Claude cycle carried and a Pi cycle does not.
-- The kill denial is a string match, and the notice says why it is there.
+- The kill denial reads the command as a shell would start it, and is still not a boundary.
 - A session is resumed by its file, never by an id Pi could read as a new one.
 - The parser reads Pi's own words for an ending, which are not its exit code.
 - A prompt that opens with `@` would be a file include.

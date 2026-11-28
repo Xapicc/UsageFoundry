@@ -2217,7 +2217,7 @@ describe("rate limits, apart from the rest", () => {
     assert.equal(exitStopReason("local", 2, null), "Pi exited with code 2.");
     const localResume = exitStopReason("local", 2, "sess-1");
     assert.match(localResume, /^Could not resume this run's Pi session \(exit 2\)\./);
-    assert.match(localResume, /pi --session-dir \S+ --session sess-1$/);
+    assert.match(localResume, /pi --session \S+\/sessions\/\*\/\*_sess-1\.jsonl$/);
     assert.doesNotMatch(localResume, /claude/i);
 
     // The Claude sentences are unchanged, and neither is sent to the Codex CLI.
@@ -10530,6 +10530,17 @@ describe("handlePiStreamLine", () => {
     assert.equal(acc.apiError, null);
     assert.equal(acc.subtype, "success");
     assert.ok(logs.some((l) => l.includes("retrying") && l.includes("529 overloaded")));
+  });
+
+  // Pi's JSON mode exits 0 on a truncated reply and ends the turn on it, so
+  // nothing but this line tells a cut-off cycle from one that chose to stop.
+  it("says when a reply was cut off at the output limit, and only then", () => {
+    const cut = run([header, assistant("half an ans", usage(219, 32768, 0), "length"), { type: "agent_settled", aborted: false }]);
+    assert.equal(cut.acc.isError, false);
+    assert.equal(cut.acc.subtype, "success");
+    assert.equal(cut.logs.filter((l) => l.includes("cut off at the output limit")).length, 1);
+    const whole = run([header, assistant("DONE"), { type: "agent_settled", aborted: false }]);
+    assert.equal(whole.logs.some((l) => l.includes("cut off")), false);
   });
 
   it("leaves a cycle that never settled unfinished, as SIGINT leaves one", () => {

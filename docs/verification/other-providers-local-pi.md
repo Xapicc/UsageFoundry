@@ -24,7 +24,35 @@ What was measured about the Pi harness local runs are spawned in (`docs/agent/lo
 
 - **A rules file in the per-cycle config directory grew the conversation every cycle, 2026-11-28.** Pi names `AGENTS.md` by its path in the system prompt, and the config directory is new each cycle. A session started from one directory and resumed from a second kept its first system prompt and gained a second system message of 20,216 characters naming the new path; the resumed request was 11,498 tokens against 8,454 for the same resume with the rules on `--append-system-prompt`, whose system prompts were byte-identical with no message added. Splash cached the shared prefix in both (5,920 and 5,856 tokens). Recorded through a proxy against Splash, outside the app.
 
+- **A kill of a Pi cycle leaves its commands running, and the sweep stops them, 2026-11-28.** In this image under the compose profile, against a stand-in OpenAI server that had Pi run `sleep 7777`: after SIGINT, SIGTERM and SIGKILL to the process group the `sleep` was alive, reparented to pid 1, and the child had ended `signal: SIGINT, code: null` rather than Pi's exit 130. It was alive without `--new-session` too, and with SIGTERM sent first. With `UF_PI_CYCLE` in the environment, `killPiCycleLeftovers` run as the agents' uid killed the shell and both `sleep`s of `sleep 7777 & sleep 7777`, and none was left. Outside the app's run loop.
+
+- **This container's root cannot read an agent process's `environ`, 2026-11-28.** Root (`CapEff a80425fb`, no `CAP_SYS_PTRACE`, the same set the running install reports) read 0 marked entries from a sandboxed command's `/proc/<pid>/environ`; uid 1000 read the mark and could signal the process.
+
+- **A PID namespace takes every command with it and breaks `ps`, 2026-11-28.** `--unshare-pid` without `--proc` started under the compose profile and left no survivor after the same ladder; inside it `ps -e` failed with "fatal library error, lookup self", the only `/proc` being the outer one. `--unshare-pid --proc /proc` failed as before ("Can't mount proc on /newroot/proc").
+
+- **An install denial applied before the binds is read back, and after them is not, 2026-11-28.** Through `piSandboxArgs` as it was and bubblewrap 0.8.0: a credential file inside a writable root, a `denyRead` directory inside the checkout, and a path in both `denyRead` and `denyWrite` each returned their contents. With the denials after the binds, a Pi cycle's `bash` got ENOENT for the path denied both ways and "Permission denied" for the credential file in its checkout, and a `touch` in the denied tree got EROFS.
+
+- **A cycle sees only its own directories in Pi's stores, 2026-11-28.** A Pi cycle's `ls` of `.pi-local/cycles` and `.pi-local/sessions` listed its own config directory and its own run's directory; another cycle's `mcp.json` and another run's session were ENOENT, a `touch` in the session store got EROFS, and the cycle wrote in its checkout.
+
+- **Pi resumes a session in the directory its header records, 2026-11-28.** A session resumed with `--session <file>` from another directory kept its first `<cwd>` in the system prompt and ran `bash` there (`pwd` printed the recorded directory, and a `touch` failed EROFS under a sandbox built for the new one). With the recorded directory removed, Pi exited 1 with no event and "Stored session working directory does not exist".
+
+- **The gate refuses a wrapped command and lets a mention through, in Pi, 2026-11-28.** With the generated extension loaded by `-e`: `timeout 5 pkill -f …` came back as the gate's refusal, and `git commit -m "fix; pkill the zombie handler"` ran (and failed for want of a repository).
+
+- **A board Pi cannot reach is said on stderr, and one it reaches is declared, 2026-11-28.** With `mcp.json` naming a port nothing listened on, the first request declared the seven built-in tools, the extension wrote its one line to stderr and Pi exited 0. With a stand-in MCP server at the URL, the request declared `mcp__uf__list_my_tasks` and stderr was empty.
+
+- **Pi reads the reserve this app writes, and sends the cap as `max_completion_tokens`, 2026-11-28.** Pi's own `SettingsManager` over this app's `settings.json` returned `reserveTokens` 32,768 for a 131,072 window and 16,384 for 65,536, against 16,384 with no key. A request at the default 128,000 window carried `max_completion_tokens: 32000`.
+
+- **The system prompt and tool declarations are the same bytes across cycles and config directories, 2026-11-28.** Three cycles of one session, each from a new config directory with the same appended file: `messages[0]` and `tools` were identical, and the prompt carries no date. A session whose last cycle was killed mid-command resumed with a "No result provided" tool result in the orphaned call's place, and one whose last line was truncated resumed.
+
+- **A model id with `/` or `:` reaches the server as written, 2026-11-28.** `mlx-community/Qwen3-Coder-30B-4bit`, `qwen3-coder:30b` and `some-model:high` (with `--thinking low`) were each the request's `model`, the last with `reasoning_effort: low`; `off`, `xhigh` and `max` went out as `none`, `xhigh` and `max`.
+
 ## Not yet verified by hand
+
+- **The sweep, the session standing and the skipped rules through the app.** Each was measured against Pi with this app's functions, outside the run loop. To settle: on a test instance, press Stop on a local run mid-`sleep` and read its log for the "Stopped N processes" line and `pgrep sleep`; start a local run on a repository with no Python file and read its first log lines and `runs.pi_skipped_rules`.
+
+- **A threshold compaction at the new reserve.** The stand-in conversation was too short for Pi to find anything to summarise, so no `compaction_start` was seen at 100,000 of 131,072 tokens. To settle: the long local run below, with `contextTokens` 131,072, and the token count at its first `compaction_end`.
+
+- **Whether Splash refuses a request whose prompt and `max_completion_tokens` exceed its window.** The reserve was changed on the arithmetic, not on a refusal seen. To settle: `curl` Splash's `/v1/chat/completions` with a prompt near the window and `max_completion_tokens` larger than what is left.
 
 - **A long local run that compacts.** `compaction_end` is read and logged but no run here has reached Pi's threshold. To settle: a local run with a small `contextTokens` at sign-in (say 65,536) on a task that reads many files, and its log.
 

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { before, describe, it } from "node:test";
 
 /**
@@ -73,11 +75,25 @@ describe("piModelsJson", () => {
     assert.equal(unsized.contextWindow, mod.PI_DEFAULT_CONTEXT_TOKENS);
     assert.deepEqual(unsized.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   });
+
+  // Pi sends `maxTokens` on every request and compacts only once less than the
+  // reserve is free, so a cap above the reserve asks for more than the window
+  // has left in the stretch before compaction.
+  it("never asks for a longer reply than compaction keeps free", () => {
+    for (const contextTokens of [65_536, 128_000, 262_144, null]) {
+      const model = provider({ ...signIn, contextTokens })[mod.PI_PROVIDER_ID].models[0];
+      const settings = mod.piSettingsJson(contextTokens) as { compaction: { reserveTokens: number } };
+      assert.equal(model.maxTokens, settings.compaction.reserveTokens, String(contextTokens));
+      assert.ok(model.maxTokens <= mod.PI_MAX_OUTPUT_TOKENS);
+    }
+    assert.equal(mod.piMaxOutputTokens(65_536), 16_384, "the smallest window compacts where Pi's default did");
+    assert.equal(mod.piMaxOutputTokens(262_144), mod.PI_MAX_OUTPUT_TOKENS);
+  });
 });
 
 describe("piSettingsJson and piMcpJson", () => {
   it("waits as long for a byte as a local prefill takes, and warms no cache", () => {
-    const settings = mod.piSettingsJson() as Record<string, unknown>;
+    const settings = mod.piSettingsJson(null) as Record<string, unknown>;
     assert.ok((settings.httpIdleTimeoutMs as number) >= 900_000);
     assert.equal(settings.cacheWarming, "off");
     assert.equal(settings.defaultProjectTrust, "never");
@@ -102,73 +118,186 @@ describe("piInstructions", () => {
     assert.match(text, /rules\/a\.md/);
     assert.equal(mod.piInstructions(null, []), "");
   });
+
+  it("leaves out a rule's frontmatter, and the rules a run's row says to skip", () => {
+    const rules = [
+      { name: "python.md", text: '---\npaths:\n  - "**/*.py"\n---\n\nUse uv.' },
+      { name: "style.md", text: "---\ntitle: Style\ntags: [a, b]\n---\nBe brief." },
+    ];
+    const all = mod.piInstructions(null, rules);
+    assert.match(all, /Use uv\./);
+    assert.match(all, /Be brief\./);
+    assert.doesNotMatch(all, /paths:|title:|\*\*\/\*\.py/);
+    const skipped = mod.piInstructions(null, rules, ["python.md"]);
+    assert.doesNotMatch(skipped, /Use uv|python\.md/);
+    assert.match(skipped, /Be brief\./);
+  });
 });
 
-describe("piGatePatterns", () => {
-  const blocks = (command: string) =>
-    mod.piGatePatterns(["Bash(pkill:*)", "Bash(killall:*)", "Bash(git push --force)", "Edit(//vault/**)"]).some((p) =>
-      new RegExp(p, "m").test(command),
-    );
+describe("piRuleScope, piRuleGlob and piSkippedRules", () => {
+  it("reads a rule's paths in each spelling, and none where there is no frontmatter or no paths", () => {
+    assert.deepEqual(mod.piRuleScope('---\npaths:\n  - "**/*.{ts,tsx}"\n  - \'*.js\'\nother: 1\n---\nBody').paths, ["**/*.{ts,tsx}", "*.js"]);
+    assert.deepEqual(mod.piRuleScope('---\npaths: ["src/**/*.{ts,tsx}", lib/*.py]\n---\nBody').paths, ["src/**/*.{ts,tsx}", "lib/*.py"]);
+    assert.deepEqual(mod.piRuleScope("---\npaths: docs/**\n---\nBody").paths, ["docs/**"]);
+    assert.deepEqual(mod.piRuleScope("---\ntitle: x\n---\nBody"), { body: "Body", paths: null });
+    assert.deepEqual(mod.piRuleScope("No frontmatter.\n---\npaths: x\n---"), { body: "No frontmatter.\n---\npaths: x\n---", paths: null });
+    // A `paths:` nothing can be read from scopes nothing: the rule stays loaded.
+    assert.equal(mod.piRuleScope("---\npaths:\n---\nBody").paths, null);
+  });
+
+  it("matches a glob against a repository-relative path as the CLI's rules do", () => {
+    const hit = (glob: string, file: string) => mod.piRuleGlob(glob).test(file);
+    assert.equal(hit("**/*.py", "a/b/c.py"), true);
+    assert.equal(hit("**/*.py", "c.py"), true);
+    assert.equal(hit("*.py", "c.py"), true);
+    assert.equal(hit("*.py", "a/c.py"), false, "a single star stays inside one directory");
+    assert.equal(hit("**/*.{ts,tsx}", "src/app/page.tsx"), true);
+    assert.equal(hit("**/*.{ts,tsx}", "src/app/page.tsxx"), false);
+    assert.equal(hit("**/*.py", "a/b/c.pyc"), false);
+    assert.equal(hit("src/**", "src/lib/x.ts"), true);
+    assert.equal(hit("docs/*.md", "docs/a.b.md"), true);
+    assert.equal(hit("docs/a.md", "docs/aXmd"), false, "a dot in a glob is a dot");
+  });
+
+  it("skips only the path-scoped rules no file matches", () => {
+    const rules = [
+      { name: "python.md", text: '---\npaths:\n  - "**/*.py"\n  - "*.py"\n---\nPy.' },
+      { name: "typescript.md", text: '---\npaths:\n  - "**/*.{ts,tsx}"\n---\nTs.' },
+      { name: "always.md", text: "---\ntitle: Always\n---\nAlways." },
+      { name: "plain.md", text: "Plain." },
+    ];
+    assert.deepEqual(mod.piSkippedRules(rules, ["src/a.ts", "README.md"]), ["python.md"]);
+    assert.deepEqual(mod.piSkippedRules(rules, ["tool.py"]), ["typescript.md"]);
+    assert.deepEqual(mod.piSkippedRules(rules, []), ["python.md", "typescript.md"]);
+    assert.deepEqual(mod.piSkippedRules(rules, ["a.py", "b.tsx"]), []);
+  });
+});
+
+describe("the gate", () => {
+  const rules = () => mod.piGateRules(["Bash(pkill:*)", "Bash(killall:*)", "Bash(git push --force)", "Edit(//vault/**)"]);
+  // The shipped source, evaluated: what is pinned here is the text a cycle loads.
+  const refusedBy = () =>
+    new Function(`${mod.PI_GATE_MATCHER_SOURCE}\nreturn refusedBy;`)() as (command: string, rules: unknown) => boolean;
+  const blocks = (command: string) => refusedBy()(command, rules());
+
+  it("reads only the Bash rules, as the words a command starts with or is", () => {
+    assert.deepEqual(rules(), [
+      { words: ["pkill"], prefix: true },
+      { words: ["killall"], prefix: true },
+      { words: ["git", "push", "--force"], prefix: false },
+    ]);
+    assert.deepEqual(mod.piGateRules(["Edit(//vault/**)", "Read(./secret)", "Bash()", "Bash(pkill:*)", "Bash(pkill:*)"]), [
+      { words: ["pkill"], prefix: true },
+    ]);
+  });
 
   it("refuses the command wherever a shell would start it", () => {
-    for (const c of ["pkill -f next-server", "FOO=1 pkill node", "cd /w && pkill x", "echo hi; killall node", "env pkill x", "ls\npkill x", "(pkill x)", "git push --force"]) {
+    for (const c of [
+      "pkill -f next-server", "FOO=1 pkill node", "cd /w && pkill x", "echo hi; killall node", "env pkill x", "ls\npkill x", "(pkill x)",
+      "git push --force", "git  push --force", "git push --force 2>&1", "/usr/bin/git push --force",
+      "/usr/bin/pkill -f node", "command pkill node", "exec pkill node", "nohup pkill node", "timeout 5 pkill node",
+      "timeout -s KILL 5 killall node", "sudo -u node pkill node", "xargs pkill < pids", "env -i pkill node", "time killall node",
+      "if true; then pkill node; fi", "while true; do pkill node; done", "{ pkill node; }", "! pkill node", "f() { pkill x; }",
+      "\\pkill node", "'pkill' node", "pk''ill node", 'FOO="a b" pkill node', "pkill\tnode",
+      "sh -c 'pkill node'", 'bash -lc "killall node"', "eval 'pkill node'", "sudo sh -c 'pkill node'",
+      "echo $(pkill node)", 'echo "$(pkill node)"', "echo `pkill node`", "ls | pkill -f x", "ls & pkill x", "cat <(pkill x)",
+      "cat <<'EOF'\nnotes\nEOF\npkill x",
+    ]) {
       assert.equal(blocks(c), true, c);
     }
   });
 
   it("leaves a command that only mentions the name alone", () => {
-    for (const c of ["echo pkill", "grep -r killall src", "mypkill", "git push --force-with-lease", "git push"]) {
+    for (const c of [
+      "echo pkill", "grep -r killall src", "mypkill", "git push --force-with-lease", "git push", "git push --force origin main",
+      'git commit -m "fix; pkill the zombie handler"', "git commit -m 'stop (killall) on exit'",
+      "cat > notes.md <<'EOF'\npkill is refused here\nEOF", "cat <<-EOF\n\tpkill x\n\tEOF\necho done",
+      "echo 'do not (pkill anything)'", "ls # pkill x", "echo hi > pkill", "for p in pkill killall; do echo $p; done",
+      "rg 'pkill|killall' docs", "./pkill.sh.bak", "",
+    ]) {
       assert.equal(blocks(c), false, c);
     }
   });
 
-  it("drops every rule that is not a Bash rule, and inlines the rest in the extension", () => {
-    assert.deepEqual(mod.piGatePatterns(["Edit(//vault/**)", "Read(./secret)"]), []);
-    const patterns = mod.piGatePatterns(["Bash(pkill:*)"]);
-    const source = mod.piGateExtensionSource(patterns);
-    assert.ok(source.includes(JSON.stringify(patterns)));
+  it("carries the rules and the matcher in one file, and looks for the board only when one is expected", () => {
+    const source = mod.piGateExtensionSource(mod.piGateRules(["Bash(pkill:*)"]), mod.PI_BOARD_TOOL_PREFIX);
+    assert.ok(source.includes(JSON.stringify([{ words: ["pkill"], prefix: true }])));
+    assert.ok(source.includes(mod.PI_GATE_MATCHER_SOURCE));
     assert.match(source, /event\.toolName !== "bash"/);
     assert.match(source, /block: true/);
+    assert.match(source, /const BOARD_TOOL_PREFIX = "mcp__uf__";/);
+    assert.match(source, /before_provider_request/);
+    assert.doesNotMatch(source, /\bimport\b|require\(/, "the file a cycle loads reads nothing beside it");
+    assert.match(mod.piGateExtensionSource([], null), /const BOARD_TOOL_PREFIX = null;/);
   });
 });
 
 describe("piSandboxArgs", () => {
-  it("binds the root read-only, covers the denials, binds the write set back, then reads back the rest", () => {
+  const at = (args: string[], ...needle: string[]) => args.findIndex((_, i) => needle.every((n, j) => args[i + j] === n));
+
+  it("binds the root read-only, covers the boundary, binds the write set back, then reads back the rest", () => {
     const args = mod.piSandboxArgs({
       denyRead: [{ path: "/workspace/.uf-worktrees", directory: true }, { path: "/w/secret.env", directory: false }],
+      denyAlways: [],
       hideFiles: ["/home/node/.claude/.credentials.json"],
       writable: ["/workspace/.uf-worktrees/slot-1", "/tmp"],
       allowRead: ["/workspace/.uf-worktrees/slot-1", "/workspace/repo/.git"],
       readOnly: ["/vault"],
-      piDirs: ["/pi/cycles/abc", "/pi/sessions"],
+      piDirs: ["/pi/cycles/abc", "/pi/sessions/run-1"],
     });
-    const at = (...needle: string[]) => args.findIndex((_, i) => needle.every((n, j) => args[i + j] === n));
     assert.deepEqual(args.slice(0, 7), ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
-    assert.ok(at("--tmpfs", "/workspace/.uf-worktrees") > 0);
-    assert.ok(at("--ro-bind-try", "/dev/null", "/w/secret.env") > 0);
-    assert.ok(at("--ro-bind-try", "/dev/null", "/home/node/.claude/.credentials.json") > 0);
-    const slot = at("--bind-try", "/workspace/.uf-worktrees/slot-1", "/workspace/.uf-worktrees/slot-1");
-    assert.ok(slot > at("--tmpfs", "/workspace/.uf-worktrees"), "a write bound before the tmpfs is hidden by it");
-    assert.ok(at("--bind-try", "/pi/sessions", "/pi/sessions") > 0);
+    assert.ok(at(args, "--tmpfs", "/workspace/.uf-worktrees") > 0);
+    assert.ok(at(args, "--ro-bind-try", "/dev/null", "/w/secret.env") > 0);
+    assert.ok(at(args, "--ro-bind-try", "/dev/null", "/home/node/.claude/.credentials.json") > 0);
+    const slot = at(args, "--bind-try", "/workspace/.uf-worktrees/slot-1", "/workspace/.uf-worktrees/slot-1");
+    assert.ok(slot > at(args, "--tmpfs", "/workspace/.uf-worktrees"), "a write bound before the tmpfs is hidden by it");
+    assert.ok(at(args, "--bind-try", "/pi/sessions/run-1", "/pi/sessions/run-1") > 0);
     // Read back only what the write set did not bring back: a read-only bind
     // over the slot would take its write away.
-    assert.equal(at("--ro-bind-try", "/workspace/.uf-worktrees/slot-1", "/workspace/.uf-worktrees/slot-1"), -1);
-    assert.ok(at("--ro-bind-try", "/workspace/repo/.git", "/workspace/repo/.git") > slot);
-    assert.ok(at("--ro-bind-try", "/vault", "/vault") > slot);
+    assert.equal(at(args, "--ro-bind-try", "/workspace/.uf-worktrees/slot-1", "/workspace/.uf-worktrees/slot-1"), -1);
+    assert.ok(at(args, "--ro-bind-try", "/workspace/repo/.git", "/workspace/repo/.git") > slot);
+    assert.ok(at(args, "--ro-bind-try", "/vault", "/vault") > slot);
     // A write into a covered tree fails rather than landing in memory, and the
     // remount comes after the binds made inside it.
-    const remount = at("--remount-ro", "/workspace/.uf-worktrees");
+    const remount = at(args, "--remount-ro", "/workspace/.uf-worktrees");
     assert.ok(remount > slot, "a remount before the binds inside it would refuse to make their mount points");
-    assert.equal(at("--remount-ro", "/w/secret.env"), -1, "a file is covered by a read-only bind already");
+    assert.equal(at(args, "--remount-ro", "/w/secret.env"), -1, "a file is covered by a read-only bind already");
     assert.equal(args.at(-1), "--");
     assert.ok(args.includes("--die-with-parent"));
   });
-});
 
-describe("piSandboxArgs — a covered tree inside the write set", () => {
-  it("does not remount a covered path a writable bind sits over", () => {
+  // A bind re-exposes whatever it covers. Each of these read the protected
+  // file back through bubblewrap 0.8.0 while the install's denials were applied
+  // before the binds (2026-11-28); none throws, and the cycle just reads it.
+  it("hides a credential file and covers an install denial after every bind that could give it back", () => {
+    const args = mod.piSandboxArgs({
+      denyRead: [],
+      denyAlways: [{ path: "/w/slot/private", directory: true }, { path: "/data", directory: true }, { path: "/w/slot/key.pem", directory: false }],
+      hideFiles: ["/tmp/.credential"],
+      writable: ["/w/slot", "/tmp"],
+      allowRead: ["/w/repo/.git"],
+      readOnly: ["/data"],
+      piDirs: [],
+    });
+    const lastBind = Math.max(
+      at(args, "--bind-try", "/w/slot", "/w/slot"),
+      at(args, "--bind-try", "/tmp", "/tmp"),
+      at(args, "--ro-bind-try", "/w/repo/.git", "/w/repo/.git"),
+      at(args, "--ro-bind-try", "/data", "/data"),
+    );
+    assert.ok(at(args, "--tmpfs", "/w/slot/private") > lastBind, "a denied directory inside the write set");
+    assert.ok(at(args, "--tmpfs", "/data") > lastBind, "a path both read- and write-denied");
+    assert.ok(at(args, "--ro-bind-try", "/dev/null", "/w/slot/key.pem") > lastBind);
+    assert.ok(at(args, "--ro-bind-try", "/dev/null", "/tmp/.credential") > lastBind, "a credential file inside the write set");
+    // Each covering tmpfs is its own mount, read-only, though it sits in the write set.
+    assert.ok(at(args, "--remount-ro", "/w/slot/private") > at(args, "--tmpfs", "/w/slot/private"));
+    assert.ok(at(args, "--remount-ro", "/data") > at(args, "--tmpfs", "/data"));
+  });
+
+  it("does not remount a boundary path a writable bind sits over", () => {
     const args = mod.piSandboxArgs({
       denyRead: [{ path: "/tmp/other-run", directory: true }],
+      denyAlways: [],
       hideFiles: [],
       writable: ["/tmp"],
       allowRead: [],
@@ -185,17 +314,33 @@ describe("piSandboxPolicy", () => {
     readBoundary: { denyRead: ["/workspace/.uf-worktrees", "/gone"], allowRead: ["/w/slot"] },
     vault: { vaultPath: "/vault" },
     readsOnly: false,
-    managed: { denyRead: ["/data"], denyWrite: ["/etc/claude-code"], credentialFiles: ["/home/node/.claude/.credentials.json"] },
-    piDirs: ["/pi/cycles/abc", "/pi/sessions"],
+    managed: { denyRead: ["/data", "/absent"], denyWrite: ["/etc/claude-code"], credentialFiles: ["/home/node/.claude/.credentials.json"] },
+    piDirs: ["/pi/cycles/abc", "/pi/sessions/run-1"],
+    piStores: ["/pi/cycles", "/pi/sessions"],
     claudeConfigDir: "/home/node/.claude",
-    isDirectory: (p: string) => (p === "/gone" ? null : true),
+    isDirectory: (p: string) => (p === "/gone" || p === "/absent" ? null : true),
   };
 
   it("takes the operator's ~/.claude out of the write set, and drops a denial with nothing there", () => {
     const policy = mod.piSandboxPolicy(base);
     assert.deepEqual(policy.writable, ["/w/slot", "/w/repo/.git", "/tmp"]);
-    assert.deepEqual(policy.denyRead.map((d) => d.path), ["/workspace/.uf-worktrees", "/data"]);
+    assert.deepEqual(policy.denyAlways.map((d) => d.path), ["/data"]);
     assert.deepEqual(policy.hideFiles, ["/home/node/.claude/.credentials.json"]);
+  });
+
+  // Every local run's sessions and every live cycle's config directory are in
+  // the stores; uncovered, a cycle reads another run's conversation and another
+  // cycle's capability, and nothing says it did.
+  it("covers Pi's shared stores with the boundary, so only the cycle's own directories come back", () => {
+    const policy = mod.piSandboxPolicy(base);
+    assert.deepEqual(policy.denyRead.map((d) => d.path), ["/workspace/.uf-worktrees", "/pi/cycles", "/pi/sessions"]);
+    const args = mod.piSandboxArgs(policy);
+    const index = (...needle: string[]) => args.findIndex((_, i) => needle.every((n, j) => args[i + j] === n));
+    for (const [store, own] of [["/pi/cycles", "/pi/cycles/abc"], ["/pi/sessions", "/pi/sessions/run-1"]] as const) {
+      assert.ok(index("--tmpfs", store) > 0, store);
+      assert.ok(index("--bind-try", own, own) > index("--tmpfs", store), own);
+      assert.ok(index("--remount-ro", store) > index("--bind-try", own, own), store);
+    }
   });
 
   it("binds a read-only vault and the managed write denials read-only, and a writable vault not", () => {
@@ -206,7 +351,7 @@ describe("piSandboxPolicy", () => {
   it("writes nothing but Pi's own directories in a mode that may not edit", () => {
     const policy = mod.piSandboxPolicy({ ...base, readsOnly: true });
     assert.deepEqual(policy.writable, []);
-    assert.deepEqual(policy.piDirs, ["/pi/cycles/abc", "/pi/sessions"]);
+    assert.deepEqual(policy.piDirs, ["/pi/cycles/abc", "/pi/sessions/run-1"]);
   });
 });
 
@@ -241,37 +386,165 @@ describe("piCycleEnv", () => {
     assert.deepEqual(Object.keys(env).sort(), ["GH_TOKEN", "NODE_ENV", "PATH", "PI_OFFLINE"]);
     assert.equal(env.PI_OFFLINE, "1");
   });
+
+  it("keeps the mark the cycle's leftovers are found by", () => {
+    const env = mod.piCycleEnv({ NODE_ENV: "test", [mod.PI_CYCLE_MARK_ENV]: "abc" });
+    assert.equal(env[mod.PI_CYCLE_MARK_ENV], "abc");
+  });
 });
 
-describe("piSessionFileIn", () => {
-  const entries = [
-    "2026-11-28T13-03-36-109Z_01a22241-04ad-73c8-af64-11062d00194e.jsonl",
-    "2026-11-28T13-03-57-114Z_01a22241-56ba-7459-80bf-2502c3b5edce.jsonl",
-  ];
+// A kill of a Pi cycle reaches none of the commands it started, so what the
+// server kills afterwards is found by this mark. Matching too little leaves a
+// test runner writing in a checkout the run is about to hand on; matching too
+// much kills another run's cycle, and neither says anything.
+describe("the leftovers of a cycle", () => {
+  const environ = (vars: Record<string, string>) => Object.entries(vars).map(([k, v]) => `${k}=${v}`).join("\0") + "\0";
 
-  it("finds a session by its whole id, never by a prefix of another", () => {
-    assert.equal(
-      mod.piSessionFileIn("/s", "01a22241-04ad-73c8-af64-11062d00194e", entries),
-      path.join("/s", entries[0]!),
+  it("kills the processes that carry the whole marked entry, and no other", async () => {
+    const mark = mod.piCycleMark();
+    const cases: Record<string, Record<string, string>> = {
+      marked: { PATH: "/usr/bin", [mod.PI_CYCLE_MARK_ENV]: mark },
+      longerMark: { [mod.PI_CYCLE_MARK_ENV]: `${mark}ff` },
+      otherCycle: { [mod.PI_CYCLE_MARK_ENV]: mod.piCycleMark() },
+      mentioned: { NOTE: `${mod.PI_CYCLE_MARK_ENV}=${mark}` },
+      otherName: { [`X_${mod.PI_CYCLE_MARK_ENV}`]: mark },
+    };
+    const children = Object.fromEntries(
+      Object.keys(cases).map((name) => [name, spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })]),
     );
-    assert.equal(mod.piSessionFileIn("/s", "01a22241", entries), null);
-    assert.equal(mod.piSessionFileIn("/s", "missing", entries), null);
+    const proc = fs.mkdtempSync(path.join(tmp, "proc-"));
+    try {
+      for (const [name, vars] of Object.entries(cases)) {
+        fs.mkdirSync(path.join(proc, String(children[name]!.pid)));
+        fs.writeFileSync(path.join(proc, String(children[name]!.pid), "environ"), environ(vars));
+      }
+      // What a real `/proc` also holds: names that are not pids, and a pid with nothing to read.
+      fs.mkdirSync(path.join(proc, "self"));
+      fs.mkdirSync(path.join(proc, "999999999"));
+      const exited = once(children.marked!, "exit");
+      assert.deepEqual(await mod.killPiCycleLeftovers(mark, proc), { killed: [children.marked!.pid], problem: null });
+      assert.deepEqual(await exited, [null, "SIGKILL"]);
+      for (const name of Object.keys(cases).filter((n) => n !== "marked")) {
+        assert.equal(children[name]!.exitCode, null, name);
+        assert.equal(children[name]!.signalCode, null, name);
+      }
+      assert.deepEqual(await mod.killPiCycleLeftovers(mod.piCycleMark(), proc), { killed: [], problem: null });
+      assert.deepEqual(await mod.killPiCycleLeftovers(mark, path.join(proc, "no-procfs")), { killed: [], problem: null });
+    } finally {
+      for (const child of Object.values(children)) child.kill("SIGKILL");
+    }
+  });
+});
+
+// Pi resumes a session in the directory its header records, not the one it is
+// spawned in, so a session recorded elsewhere would have the cycle work outside
+// the sandbox built for it; and one store shared by every run let a cycle name
+// the file another run resumed next.
+describe("a run's own sessions", () => {
+  const sessionId = "01a22241-04ad-73c8-af64-11062d00194e";
+  const write = (runId: string, cwd: string | null, name = `2026-11-28T13-03-36-109Z_${sessionId}.jsonl`) => {
+    const dir = mod.piRunSessionsDir(runId);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, name);
+    const header = cwd === null ? "not json" : JSON.stringify({ type: "session", version: 3, id: sessionId, cwd });
+    fs.writeFileSync(file, `${header}\n{"type":"message"}\n`);
+    return file;
+  };
+  const work = () => fs.mkdtempSync(path.join(tmp, "work-"));
+
+  it("keeps each run's sessions in a directory of its own, and refuses an id that could leave the store", () => {
+    assert.equal(mod.piRunSessionsDir("9f1c2d3e-aaaa-bbbb-cccc-000000000001"), path.join(mod.PI_SESSIONS_DIR, "9f1c2d3e-aaaa-bbbb-cccc-000000000001"));
+    for (const id of ["", "..", "../x", "a/b", ".hidden", "a b"]) assert.throws(() => mod.piRunSessionsDir(id), /cannot/, id);
   });
 
-  it("refuses an id that is not one Pi's header could have named", () => {
-    for (const id of ["../x", "*", "", "a b", "-x"]) assert.equal(mod.piSessionFileIn("/s", id, entries), null, id);
+  it("finds a session only in its own run's directory", () => {
+    const file = write("run-own", work());
+    assert.equal(mod.piSessionFile("run-own", sessionId), file);
+    assert.equal(mod.piSessionFile("run-other", sessionId), null, "another run's directory, or none yet");
+  });
+
+  it("resumes a session recorded in this cycle's directory, by its real path", () => {
+    const dir = work();
+    const file = write("run-here", dir);
+    assert.deepEqual(mod.piSessionStanding("run-here", sessionId, dir), { kind: "resumable", file });
+    const link = path.join(tmp, "work-link");
+    fs.symlinkSync(dir, link);
+    assert.deepEqual(mod.piSessionStanding("run-here", sessionId, link), { kind: "resumable", file }, "Pi records the resolved path");
+  });
+
+  it("does not resume one recorded in another directory, or in one that is gone", () => {
+    const recorded = work();
+    write("run-moved", recorded);
+    assert.deepEqual(mod.piSessionStanding("run-moved", sessionId, work()), { kind: "elsewhere", cwd: recorded });
+    write("run-gone", path.join(tmp, "never-made"));
+    assert.deepEqual(mod.piSessionStanding("run-gone", sessionId, work()), { kind: "elsewhere", cwd: path.join(tmp, "never-made") });
+    assert.deepEqual(mod.piSessionStanding("run-none", sessionId, work()), { kind: "missing" });
+  });
+
+  it("leaves a header it cannot read to Pi, and follows no link an agent left in the store", () => {
+    const dir = work();
+    const file = write("run-odd", null);
+    assert.deepEqual(mod.piSessionStanding("run-odd", sessionId, dir), { kind: "resumable", file });
+    assert.equal(mod.piSessionHeaderCwd('{"type":"session","cwd":""}'), null);
+    assert.equal(mod.piSessionHeaderCwd('{"type":"session","cwd":7}'), null);
+    assert.equal(mod.piSessionHeaderCwd("null"), null);
+    const target = path.join(tmp, "outside.jsonl");
+    fs.writeFileSync(target, JSON.stringify({ type: "session", cwd: dir }) + "\n");
+    const linkDir = mod.piRunSessionsDir("run-link");
+    fs.mkdirSync(linkDir, { recursive: true });
+    fs.symlinkSync(target, path.join(linkDir, `2026-11-28T13-03-36-109Z_${sessionId}.jsonl`));
+    assert.throws(() => mod.piSessionStanding("run-link", sessionId, dir), /ELOOP|EMLINK/);
+  });
+});
+
+describe("piOperatorRules", () => {
+  it("reads what is there, and reads a missing file or directory as no instruction", () => {
+    const rules = mod.piOperatorRules();
+    assert.equal(rules.claudeMd, "Operator memory.");
+    assert.deepEqual(rules.rules.map((r) => r.name).sort(), ["a-coding.md", "b-style.md"]);
+    assert.deepEqual(mod.piOperatorRules(path.join(tmp, "no-such-config")), { claudeMd: null, rules: [] });
+  });
+
+  // The rules are not optional: a cycle spawned without one it could not read
+  // is the run that loaded none of them, with nothing on its log to say so.
+  it("throws for a rule that is there and cannot be read, and leaves no cycle directory behind", () => {
+    const bad = path.join(tmp, "claude", "rules", "unreadable.md");
+    fs.mkdirSync(bad);
+    try {
+      assert.throws(() => mod.piOperatorRules(), /unreadable\.md could not be read/);
+      const before = fs.existsSync(mod.PI_CYCLES_DIR) ? fs.readdirSync(mod.PI_CYCLES_DIR) : [];
+      assert.throws(
+        () =>
+          mod.preparePiCycleDir({
+            runId: "run-unreadable",
+            signIn,
+            model: "qwen3",
+            placeholderToken: "local-provider",
+            mcpToken: "cap-token",
+            appendedPrompt: "Notices.",
+            gateRules: [],
+            skippedRules: [],
+          }),
+        /could not be read/,
+      );
+      assert.deepEqual(fs.existsSync(mod.PI_CYCLES_DIR) ? fs.readdirSync(mod.PI_CYCLES_DIR) : [], before);
+    } finally {
+      fs.rmdirSync(bad);
+    }
   });
 });
 
 describe("preparePiCycleDir", () => {
   it("writes a fresh directory of root's files, opened to the agent last, and removes it whole", () => {
     const dir = mod.preparePiCycleDir({
+      runId: "run-prepare",
       signIn,
       model: "qwen3",
       placeholderToken: "local-provider",
       mcpToken: "cap-token",
       appendedPrompt: "Notices.",
-      gatePatterns: mod.piGatePatterns(["Bash(pkill:*)"]),
+      gateRules: mod.piGateRules(["Bash(pkill:*)"]),
+      skippedRules: [],
     });
     assert.equal(path.dirname(dir.dir), mod.PI_CYCLES_DIR);
     assert.equal(fs.statSync(dir.dir).mode & 0o7777, 0o1777);
@@ -281,8 +554,11 @@ describe("preparePiCycleDir", () => {
     }
     assert.equal(dir.mcp, true);
     assert.equal(dir.appendFile, path.join(dir.dir, "append-system-prompt.md"));
+    assert.equal(dir.sessionDir, mod.piRunSessionsDir("run-prepare"));
+    assert.equal(fs.statSync(dir.sessionDir).mode & 0o777, 0o700);
     assert.equal(mod.releasePiCycleDir(dir.dir), null);
     assert.equal(fs.existsSync(dir.dir), false);
+    assert.equal(fs.existsSync(dir.sessionDir), true, "the sessions outlive the cycle");
   });
 
   // Pi names a context file by its path in the system prompt, and this
@@ -291,17 +567,20 @@ describe("preparePiCycleDir", () => {
   // message. So the rules ride the appended prompt, in order, and two cycles
   // append the same bytes.
   it("appends the operator's rules in order rather than writing them where Pi would name the path", () => {
-    const prepare = () =>
+    const prepare = (skippedRules: string[] = []) =>
       mod.preparePiCycleDir({
+        runId: "run-prepare",
         signIn,
         model: "qwen3",
         placeholderToken: "local-provider",
         mcpToken: "cap-token",
         appendedPrompt: "Notices.",
-        gatePatterns: [],
+        gateRules: [],
+        skippedRules,
       });
     const first = prepare();
     const second = prepare();
+    const without = prepare(["a-coding.md"]);
     try {
       assert.notEqual(first.dir, second.dir);
       assert.equal(fs.existsSync(path.join(first.dir, "AGENTS.md")), false);
@@ -311,20 +590,26 @@ describe("preparePiCycleDir", () => {
       assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1]!)), JSON.stringify(order));
       assert.doesNotMatch(text, /ANTHROPIC_BASE_URL/);
       assert.doesNotMatch(text, new RegExp(first.dir));
+      const skipped = fs.readFileSync(without.appendFile!, "utf8");
+      assert.doesNotMatch(skipped, /Rule A\./);
+      assert.match(skipped, /Rule B\./);
+      // No rule to refuse, and still a gate: it is what says the board is missing.
+      assert.match(fs.readFileSync(first.gateFile!, "utf8"), /const BOARD_TOOL_PREFIX = "mcp__uf__";/);
     } finally {
-      mod.releasePiCycleDir(first.dir);
-      mod.releasePiCycleDir(second.dir);
+      for (const made of [first, second, without]) mod.releasePiCycleDir(made.dir);
     }
   });
 
   it("writes no capability and no gate when the cycle has neither", () => {
     const dir = mod.preparePiCycleDir({
+      runId: "run-prepare",
       signIn,
       model: "qwen3",
       placeholderToken: "local-provider",
       mcpToken: null,
       appendedPrompt: "",
-      gatePatterns: [],
+      gateRules: [],
+      skippedRules: [],
     });
     assert.equal(fs.existsSync(path.join(dir.dir, "mcp.json")), false);
     assert.equal(dir.mcp, false);
