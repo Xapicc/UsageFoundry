@@ -1,0 +1,68 @@
+# Verification: Local-provider performance
+
+[← Verification index](../verification.md)
+
+Measured on 2026-11-28 on the M5 Ultra (64-core GPU, 96 GB) against `mlx-community/Qwen3.8-27B-4bit` served by
+Splash from the `splash-m5ultra` checkout with Splash.app's launch options (`--max-memory 48G --max-cache-disk 0
+--max-context 262144`), CLI 2.1.319 in the container, `localRunEffort` medium and `localAutoReview` on. The
+harness is `scripts/local-bench/` (`bench.py`, `proxy.py`, `replay.py`). "Stock Splash" is
+`m5ultra/calibration` at c04273bd; "patched Splash" adds its branch `perf/agent-prefix-cache` (b337500b, 63100435).
+
+## Verified
+
+- **A tool search cost a local run a full re-read of its conversation, 2026-11-27.** Splash.app 1.7.3's server log of a
+  day of local runs on this install: 597 requests, 1,709 s to first token and 7,919 s of decode. Six requests were the
+  first after a `ToolSearch` had added a deferred tool (`mcp__uf__list_my_tasks`, `complete_task` and their
+  neighbours) to the request's tools; each reused at most 11,616 of 113,716-213,096 tokens and took 89.4, 182.4,
+  191.1, 165.9, 167.5 and 101.5 s: 898 s together, 53% of the day's time to first token and 9.3% of its model time.
+  Qwen's chat template renders the tool list first in the system turn, so a tool joining it moves the head every
+  cached prefix starts from. Read from the log; the request bodies of that day were not recorded.
+
+- **Patched Splash answers the request after a tool search from cache, 2026-11-28.** `replay.py` on a recorded pair
+  (the last request before a search for `mcp__uf__` tools and the first after it, 16 then 19 tools), both padded to
+  about 121,000 tokens, `max_tokens` 1, a fresh server each: stock answered the second in 74.8 s with 11,552 tokens
+  cached; patched in 1.57 s with 120,672 cached, its head's tool signature unchanged across the search. The pair was
+  recorded from a bench run; the padding is source text, not a conversation.
+
+- **With `alwaysLoad` this app's tools are in the first request and nothing joins the head, 2026-11-28.** The recording
+  proxy showed every request of a local cycle carrying the eight `mcp__uf__` tools from the first (24 tools, one tool
+  signature for the whole batch) where before they arrived through `ToolSearch` (16 tools, then 17 to 20).
+
+- **On four bug fixes in a 184-file Python repository, the change cut time to first token by about two thirds,
+  2026-11-28.** `bench.py`'s `winnow` suite (four bugs seeded into a one-commit winnow snapshot, graded by hidden checks
+  and by its own 3,400-test suite failing nothing the seed does not), two runs at a time, stock Splash restarted and a
+  fresh copy seeded before each batch, two batches a side. Before (main): 2,401 and 1,823 s for the batch, 3,851 and
+  3,098 s of run time, 624 and 272 s to first token, 660,675 and 319,198 tokens prefilled, five and three tool
+  signatures, the worst request 164.2 s at 144,815 tokens with 8,192 cached. After (this branch): 1,224 and 1,622 s,
+  2,292 and 3,027 s, 142 and 170 s, 177,621 and 213,284 prefilled, one signature each, the worst request 12.3 s. Every
+  branch of all four batches passed. The batch times also move with what the model generated (175,778 and 161,729
+  output tokens before, 134,629 and 150,359 after), so time to first token and tokens prefilled are the measured
+  effect; the batch time's 33% (means of two) is not attributable to it alone.
+
+- **On eight small tasks the change was smaller and within the run-to-run spread, 2026-11-28.** `bench.py`'s `mini`
+  suite (contexts under 40,000 tokens), two at a time: before (main, stock Splash) 709 s, 110 s to first token, 7 of 8
+  passing; after (this branch, patched Splash) 556 s, 73 s, 7 of 8. The same miss both times, a `max_length` edge.
+
+- **Four local runs at once finished a batch about a third sooner than two, 2026-11-28.** The `mini` suite on this
+  branch and patched Splash (whose default is four concurrent requests): `maxConcurrentLocalRuns` 2 took 556 s; 4 took
+  384 s and 447 s in two batches, passing 8 and 7 of 8. Each run took longer, the batch less: about 242 against 174
+  output tokens a second across the machine. Not measured at long contexts, where four lanes' KV competes with
+  cached prefixes inside a 48 GB budget.
+
+- **`localRunEffort` low was slower than medium and passed fewer, 2026-11-28.** The `mini` suite at four at a time:
+  464 s, 108,282 output tokens, 6 of 8 against medium's 384 s, 92,845 and 8 of 8. Low also renders reasoning
+  instructions ahead of the tool list, so its sessions shared no cached head with medium's.
+
+- **Thinking is most of a local cycle's output, 2026-11-28.** The proxy's usage readings over one `mini` batch: 68,670
+  of 96,533 output tokens (71%) were thinking, a median of 196 a request and 5,212 at the 99th percentile. A
+  2,048-token thinking cap would have removed 13,027 of them. Not tried, since the bench sits near its ceiling and
+  could not show what a cap costs in quality.
+
+## Not yet verified by hand
+
+- **The change on Splash.app itself.** Everything above ran the server from the `splash-m5ultra` checkout with the
+  app's options; the app bundles its own copy. To settle: point the sign-in at Splash.app and rerun `bench.py run
+  winnow` before and after.
+
+- **Patched Splash with other clients of its Anthropic route.** Its tests cover the dialect; no other client than
+  Claude Code was run against it.
