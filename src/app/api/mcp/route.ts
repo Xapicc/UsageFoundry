@@ -1543,7 +1543,9 @@ const CHAT_TOOLS = [
             "The full brief for the agent: what to do, the issue number and " +
             "URL if there is one, and what done looks like. Name a board task " +
             "in it by its full 36-character id, never the first eight " +
-            "characters: the agent reading it cannot look up a shortened one.",
+            "characters: the agent reading it cannot look up a shortened one. " +
+            "If it names a board task, tell the run to read it with " +
+            "get_my_task on that full id: a run has no get_task.",
         },
         mountId: {
           type: "string",
@@ -1941,7 +1943,9 @@ const BLOCK_TOOLS = [
                   "done looks like. It cannot ask you a follow-up question. " +
                   "Name a board task in it by its full 36-character id, never " +
                   "the first eight characters: the agent reading it cannot " +
-                  "look up a shortened one.",
+                  "look up a shortened one. If it names a board task, tell the " +
+                  "run to read it with get_my_task on that full id: a run has " +
+                  "no get_task.",
               },
               taskIds: {
                 type: "array",

@@ -1015,6 +1015,44 @@ test("a work cycle asking for get_task is pointed at get_my_task", async () => {
   assert.match(refused.text, /list_my_tasks/);
 });
 
+test("the brief a model writes is told the run's board reader is get_my_task, never get_task", async () => {
+  // The run the brief reaches has `get_my_task` and no `get_task`, and the
+  // wording that sent worker runs calling the one it lacks was the model's
+  // own: nothing in this source told a chat to write that word into a brief.
+  // The fields that decide the brief's words say the lookup out loud.
+  const chatToken = chat.mintCapability({ kind: "chat", chatId: randomUUID() });
+  const chatTools = (await rpc(chatToken, "tools/list")) as {
+    tools: {
+      name: string;
+      inputSchema: { properties: Record<string, { description?: string }> };
+    }[];
+  };
+  const proposed = chatTools.tools.find((t) => t.name === "propose_run");
+  assert.ok(proposed, "a chat is offered propose_run");
+  const task = proposed.inputSchema.properties.task?.description ?? "";
+  assert.match(task, /get_my_task/);
+  assert.match(task, /no get_task/);
+
+  const blockToken = chat.mintCapability({
+    kind: "block",
+    instanceId: randomUUID(),
+    nodeId: "decide",
+  });
+  const blockTools = (await rpc(blockToken, "tools/list")) as {
+    tools: {
+      name: string;
+      inputSchema: {
+        properties: { runs?: { items: { properties: Record<string, { description?: string }> } } };
+      };
+    }[];
+  };
+  const emitted = blockTools.tools.find((t) => t.name === "emit_runs");
+  assert.ok(emitted, "a block is offered emit_runs");
+  const emittedTask = emitted.inputSchema.properties.runs?.items.properties.task?.description ?? "";
+  assert.match(emittedTask, /get_my_task/);
+  assert.match(emittedTask, /no get_task/);
+});
+
 test("list_tasks narrows to a project by the folder within its mount", async () => {
   // `tasks.folder` holds the resolved absolute path and the schema asks for the
   // path within the mount; compared as sent, every project read back as an
