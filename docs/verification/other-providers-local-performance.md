@@ -81,9 +81,18 @@ harness is `scripts/local-bench/` (`bench.py`, `proxy.py`, `replay.py`). "Stock 
   interpreter, which the `archive` verb promises never to do (`docs/agent/security/stacks.md`), and a shared
   writable cache prefix is a second directory every run can plant code in for the others.
 
+- **A per-cycle bytecode cache in the checkout's own git directory took the sandboxed suite back to 51 s,
+  2026-11-28.** This branch's `pythonCacheEnv` sets `PYTHONPYCACHEPREFIX` to `<git dir>/uf-pycache`, the worktree's
+  `.git/worktrees/<slug>` for an isolated run. The same one-command local cycle as above: the prefix reached its
+  `Bash` (`…/.git/worktrees/uf-local-bench-winnow7-78523df9139a-1/uf-pycache`), and the suite took 51.9 s and 51.4 s
+  with 37 s of user CPU, against 69.2 s and 121 s without it. Outside the sandbox the prefix changed no test's outcome
+  (the same 8 failures with and without it); in the sandbox 17 and 18 failed against 15, the process-timing tests that
+  also vary between runs without it. One run, one repository.
+
 ## Not yet verified by hand
 
-- **Which fix for the python stack's uncached standard library.** Options measured above or not at all: a `compileall`
+- **Whether the bytecode cache should be the fix for the python stack's uncached standard library.** `pythonCacheEnv`
+  above is on this branch; the alternatives were: Options measured above or not at all: a `compileall`
   of `{pkg}` as the agent uid before the applier's `chown -R root` (executes downloaded code at boot, as the
   `uv-tool` verb already does; tried on 2026-11-28 and refused by the applier itself, which spawns only `TOOLS`' image
   paths and threw on the stack's interpreter before its `chown -R root`, leaving `{pkg}` the agent's until the
