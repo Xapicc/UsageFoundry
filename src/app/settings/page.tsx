@@ -364,6 +364,7 @@ const EDITABLE_PATHS = [
   "localRunEffort",
   "localAutoReview",
   "localFixRounds",
+  "localAutoFixRounds",
   "defaultPermissionMode",
   "maxConcurrentRuns",
   "maxConcurrentAssists",
@@ -4301,6 +4302,33 @@ export default function SettingsPage() {
                 unit="rounds"
                 value={effective.localFixRounds}
                 onChange={(e) => patch({ localFixRounds: Number(e.target.value || 0) })}
+              />
+            </div>
+          </SettingRow>
+
+          <SettingRow
+            htmlFor="localautofixrounds"
+            edited={isEdited("localAutoFixRounds")}
+            label="Automatic fix rounds"
+            description="Sent back without a press when a review rejects. The rest wait for you; blank is all of them"
+          >
+            <div className="w-32">
+              <Input
+                id="localautofixrounds"
+                type="number"
+                min={0}
+                max={5}
+                step={1}
+                className="tabular-nums"
+                unit="rounds"
+                // Blank is null, which follows the total above
+                // (`settings.localAutoFixRounds`), so the total shows through
+                // as the placeholder rather than as a value that stops following.
+                placeholder={String(effective.localFixRounds)}
+                value={effective.localAutoFixRounds ?? ""}
+                onChange={(e) =>
+                  patch({ localAutoFixRounds: e.target.value === "" ? null : Number(e.target.value) })
+                }
               />
             </div>
           </SettingRow>

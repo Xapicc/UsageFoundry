@@ -49,5 +49,6 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - The verify command runs before the frontier model is asked.
 - ESCALATE certifies nothing and starts nothing.
 - A rejection is sent back from the review card, at most `localFixRounds` times per branch.
+- A rejection is sent back automatically for the first `localAutoFixRounds` rounds, and the rest wait for a press.
 - The branches page says where each local branch stands, in the gate's own words.
 - What this does not stop.

@@ -380,6 +380,12 @@ export async function startReview(
      */
     requireFrontier?: boolean;
     /**
+     * Called with the review's id once its row is written, verdict included.
+     * The two doors a local branch's review is started through pass
+     * `autoSendBack`; nothing else does.
+     */
+    onSettled?: (reviewId: string) => void;
+    /**
      * The verify command's result on this branch, told to the reviewer so it
      * neither reports the checks as unrun nor guesses at them. Only
      * `certifyingReview.ts` runs one; a failed check never gets here, it is
@@ -481,6 +487,7 @@ export async function startReview(
     // is `completeTaskWithValidation`'s reason for the same expression.
     baseSha: diff.measuredFrom?.commit ?? diff.base,
     headSha: diff.head,
+    settled: opts.onSettled,
     after: certifying
       ? async (result) =>
           result.status === "completed"
@@ -581,6 +588,14 @@ export interface AssistRequest {
    * and to commit the merge itself.
    */
   after?: (r: AssistResult) => Promise<Partial<AssistResult> | void>;
+  /**
+   * Runs once the row is written, with its id, on every outcome. Where a caller
+   * acts on what a finished review decided — `autoSendBack` — it has to read
+   * the row as it stands, and `after` runs before the verdict is on it.
+   * Errors are the caller's to keep: one thrown here is logged and goes no
+   * further, since the assist is over.
+   */
+  settled?: (assistId: string) => void;
   /**
    * `--max-budget-usd`, or null for no limit inside the CLI.
    *
@@ -1178,6 +1193,13 @@ async function settleAssist(
     }
   }
   finish(id, req.run.id, req.kind, final);
+  if (req.settled) {
+    try {
+      req.settled(id);
+    } catch (err) {
+      console.error(`[review] settled hook for ${id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 }
 
 /**

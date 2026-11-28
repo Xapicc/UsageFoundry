@@ -290,6 +290,19 @@ export interface Settings {
    */
   localFixRounds: number;
   /**
+   * How many of those rounds start on their own when a review rejects the
+   * branch, or null for all of them.
+   *
+   * The rest wait for a person's press: at 3 and 2 a branch is sent back
+   * automatically twice and the third round is the operator's to give. Never
+   * more than `localFixRounds`, which stays the cap on the total
+   * (`autoFixRounds`). Null rather than a number by default so it follows the
+   * total when the operator changes that and nothing here, which is what the
+   * operator asked for (2026-11-28): every round automatic unless told
+   * otherwise. Workflow branches are left to their review block.
+   */
+  localAutoFixRounds: number | null;
+  /**
    * Refuse a `Read` this session has already made, and cap one whole read.
    *
    * Delivered as a generated hook plugin — `readGuard.ts` carries the argument
@@ -1170,6 +1183,7 @@ export const DEFAULTS: Settings = {
   localRunEffort: "medium",
   localAutoReview: true,
   localFixRounds: 2,
+  localAutoFixRounds: null,
   readGuard: false,
   readGuardMaxTokens: null,
   runAutoMemory: false,

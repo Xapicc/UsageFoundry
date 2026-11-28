@@ -126,6 +126,7 @@ const PROBES: Record<keyof Settings, Probe> = {
   localRunEffort: { send: "low" },
   localAutoReview: { send: false },
   localFixRounds: { send: 4 },
+  localAutoFixRounds: { send: 1 },
   readGuard: { send: true },
   runAutoMemory: { send: true },
   tokenEconomizer: { send: true },

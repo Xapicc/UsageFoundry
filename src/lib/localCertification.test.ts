@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  autoFixRounds,
   autoReviewSkip,
+  autoSendBackSkip,
   certificationReading,
   certificationRefusal,
   checkRejectionText,
@@ -241,6 +243,50 @@ describe("certificationReading", () => {
         hedged: "no-verdict",
       },
     );
+  });
+});
+
+/**
+ * Which rejections go back on their own. Both directions are silent and both
+ * cost: one round too many is a local run and a review nobody chose, the last
+ * round taken automatically is the one the operator kept for themselves, and
+ * one too few is a branch waiting on a press nobody knows is theirs.
+ */
+describe("automatic fix rounds", () => {
+  it("follows the total when unset, and is never more than it", () => {
+    assert.equal(autoFixRounds(2, null), 2);
+    assert.equal(autoFixRounds(3, 2), 2);
+    assert.equal(autoFixRounds(3, 5), 3);
+    assert.equal(autoFixRounds(0, null), 0);
+    assert.equal(autoFixRounds(3, 0), 0);
+  });
+
+  const at = (roundsUsed: number, over: Partial<Parameters<typeof autoSendBackSkip>[0]> = {}) =>
+    autoSendBackSkip({
+      verdict: "reject",
+      workflowMember: false,
+      roundsUsed,
+      automaticRounds: autoFixRounds(3, 2),
+      totalRounds: 3,
+      ...over,
+    });
+
+  it("sends back the first two rejections of three rounds, and keeps the third for a press", () => {
+    assert.equal(at(0), null);
+    assert.equal(at(1), null);
+    const third = at(2);
+    assert.equal(third?.quiet, false);
+    assert.match(third?.reason ?? "", /2 automatic fix rounds; 1 more can be sent back from the review card/);
+    assert.match(at(3)?.reason ?? "", /used all 3 of its fix rounds/);
+  });
+
+  it("sends back nothing but a rejection, and nothing a workflow's review block owns", () => {
+    for (const verdict of ["approve", "escalate", null]) assert.equal(at(0, { verdict })?.quiet, true, String(verdict));
+    assert.equal(at(0, { workflowMember: true })?.quiet, true);
+  });
+
+  it("says so when automatic rounds are off", () => {
+    assert.match(at(0, { automaticRounds: 0 })?.reason ?? "", /Automatic fix rounds are off/);
   });
 });
 

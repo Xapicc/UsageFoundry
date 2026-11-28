@@ -220,6 +220,56 @@ export function certificationRefusal(
 }
 
 /**
+ * How many fix rounds may start without a press: the automatic setting, or
+ * the whole total when it names none, and never more than the total.
+ *
+ * Read rather than validated against the total, so lowering "Fix rounds per
+ * local branch" below the automatic number quietly lowers that too instead of
+ * leaving a save refused for a value the operator did not touch.
+ */
+export function autoFixRounds(fixRounds: number, automatic: number | null): number {
+  return Math.max(0, Math.min(automatic ?? fixRounds, fixRounds));
+}
+
+/**
+ * Why a settled review is not sent back on its own, or null when it is.
+ *
+ * Only a rejection: an approval has nothing to fix and an escalation is a
+ * question for a person. Never a workflow member, whose review block owns its
+ * fix rounds. And only while the rounds already spent on the chain are fewer
+ * than the automatic ones; past that the rest are the operator's to press,
+ * which is the whole difference between this and `localFixRounds`. `quiet`
+ * is for the cases a run's log has no reason to mention; spent rounds are said,
+ * because a branch waiting on a press nobody knows is theirs is a branch that
+ * waits for ever. Everything `sendBackRefusal` refuses is refused again by
+ * `sendBack` itself, so this decides only what is automatic's own.
+ */
+export function autoSendBackSkip(o: {
+  verdict: string | null;
+  workflowMember: boolean;
+  roundsUsed: number;
+  automaticRounds: number;
+  totalRounds: number;
+}): { quiet: boolean; reason: string } | null {
+  if (o.verdict !== "reject") return { quiet: true, reason: "not a rejection" };
+  if (o.workflowMember) return { quiet: true, reason: "a workflow's review block decides its fix rounds" };
+  if (o.roundsUsed >= o.automaticRounds) {
+    const left = Math.max(0, o.totalRounds - o.roundsUsed);
+    return {
+      quiet: false,
+      reason:
+        o.automaticRounds === 0
+          ? "Automatic fix rounds are off, so this rejection waits for Send back on the review card."
+          : left > 0
+            ? `This branch has had its ${o.automaticRounds} automatic fix round${o.automaticRounds === 1 ? "" : "s"}; ` +
+              `${left} more can be sent back from the review card.`
+            : `This branch has used all ${o.totalRounds} of its fix rounds.`,
+    };
+  }
+  return null;
+}
+
+/**
  * Where this branch stands with its review, as one word the branches page can
  * draw beside the branch's own state, or null for a branch Land does not gate.
  *

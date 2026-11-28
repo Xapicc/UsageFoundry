@@ -601,6 +601,19 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
     }
     patch.localFixRounds = n;
   }
+  if ("localAutoFixRounds" in body) {
+    // Null follows the total, `settings.localAutoFixRounds`. A number past the
+    // total is taken and read as the total (`autoFixRounds`), so lowering the
+    // total never leaves this one refusing a save it did not make.
+    const n = body.localAutoFixRounds;
+    if (n !== null && (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > MAX_LOCAL_FIX_ROUNDS)) {
+      return NextResponse.json(
+        { error: `localAutoFixRounds must be null or a whole number from 0 to ${MAX_LOCAL_FIX_ROUNDS}; got ${JSON.stringify(n)}.` },
+        { status: 400 },
+      );
+    }
+    patch.localAutoFixRounds = n;
+  }
 
   if ("codexRunEffort" in body) {
     // Refused rather than coerced, `runEffort`'s reason: the value reaches

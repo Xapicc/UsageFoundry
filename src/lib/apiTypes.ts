@@ -4248,6 +4248,8 @@ export interface SettingsDTO {
   localAutoReview: boolean;
   /** Send-back rounds one local branch may have, 0–5. See `settings.localFixRounds`. */
   localFixRounds: number;
+  /** How many of those start without a press; null for all. See `settings.localAutoFixRounds`. */
+  localAutoFixRounds: number | null;
   /**
    * Refuse a `Read` this session has already made, and cap one whole read.
    * Off by default — see `settings.readGuard`, which states what is measured

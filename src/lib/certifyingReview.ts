@@ -3,6 +3,8 @@ import { repoPathFor, runDiff } from "./diff";
 import { git } from "./git";
 import { verifyBranchForReview, verifyCommandOf } from "./land";
 import {
+  autoFixRounds,
+  autoSendBackSkip,
   autoReviewSkip,
   SEND_BACK_ORIGIN,
   sendBackChain,
@@ -138,7 +140,7 @@ export async function pressReview(
   // A refusal left from an earlier press would otherwise sit under a review
   // that has since started.
   states.delete(runId);
-  if (!verifyCommandOf(run)) return startReview(runId);
+  if (!verifyCommandOf(run)) return startReview(runId, { onSettled: (id) => autoSendBack(runId, id) });
   void driveReview(runId, "press").catch((err: unknown) => {
     states.set(runId, { checking: false, error: err instanceof Error ? err.message : String(err) });
   });
@@ -179,6 +181,7 @@ async function driveReview(runId: string, trigger: "auto" | "press"): Promise<vo
       // a model that is not a frontier one.
       refuseWhileHeld: auto,
       requireFrontier: auto,
+      onSettled: (id) => autoSendBack(runId, id),
     });
     if (started.ok) return;
     const waitable = auto && (started.busy || started.held);
@@ -230,12 +233,15 @@ async function checkBeforeReview(runId: string): Promise<BeforeReview> {
       : outcome.reason,
   };
   if (outcome.ran && !outcome.passed && !outcome.aborted) {
-    recordCheckRejection(run, check, {
+    const rejection = recordCheckRejection(run, check, {
       baseSha: diff.measuredFrom?.commit ?? diff.base,
       headSha: diff.head,
       files: diff.files.length,
     });
     log(runId, `The verify command ${outcome.ending || "failed"}, so the branch was rejected without asking a model.`);
+    // A rejection like any other, and sent back like one: what the command
+    // printed is what the fix run is briefed with.
+    autoSendBack(runId, rejection);
     return { kind: "rejected" };
   }
   return { kind: "go", check };
@@ -303,6 +309,7 @@ function chainRunOf(id: string) {
 export async function sendBack(
   runId: string,
   reviewId: string,
+  how: { automatic: boolean } = { automatic: false },
 ): Promise<{ ok: true; runId: string } | { ok: false; reason: string }> {
   const offer = await sendBackOffer(runId, reviewId);
   if (offer.refusal) return { ok: false, reason: offer.refusal };
@@ -353,16 +360,57 @@ export async function sendBack(
     restoreClaims(handOver);
     return { ok: false, reason: `The fix run could not be started: ${err instanceof Error ? err.message : String(err)}` };
   }
-  log(runId, `Sent back for fix round ${offer.round} of ${offer.maxRounds}: run ${fix.id.slice(0, 8)} carries this branch on.`);
+  log(
+    runId,
+    `Sent back${how.automatic ? " automatically" : ""} for fix round ${offer.round} of ${offer.maxRounds}: run ${fix.id.slice(0, 8)} carries this branch on.`,
+  );
   noteHandOver(
     handOver,
     fix.id,
-    `Run ${runId.slice(0, 8)}'s work was rejected by its review and sent back ` +
+    `Run ${runId.slice(0, 8)}'s work was rejected by its review and sent back${how.automatic ? " automatically" : ""} ` +
       `(fix round ${offer.round} of ${offer.maxRounds}). `,
-    // The operator's name, because theirs was the press.
+    // The operator's name, because theirs was the press — or, for an automatic
+    // round, the setting that stood in for it. A task has no author for this
+    // app acting alone, and the note says which it was.
     { kind: "operator" },
   );
   return { ok: true, runId: fix.id };
+}
+
+/**
+ * Send a rejected local branch back on its own, while it has automatic fix
+ * rounds left: `settings.localAutoFixRounds`, of `localFixRounds` in all.
+ *
+ * Called by the two doors a local branch's review starts through, once the
+ * review's row is written, and after a verify command's rejection. Never
+ * awaited by them and never throws, for `afterRunEnded`'s reason: the review is
+ * over, and a send-back that cannot start is a sentence on the run's log, not
+ * a failure of the review. It takes the button's own `sendBack`, so every
+ * refusal a press meets — a branch that moved, a run carried on, the local
+ * model signed out, rounds spent — is met here too; `autoSendBackSkip` decides
+ * only what is the automatic round's own.
+ */
+export function autoSendBack(runId: string, reviewId: string): void {
+  void (async () => {
+    const review = getAssist(reviewId);
+    if (!review || review.run_id !== runId || review.kind !== "review") return;
+    const settings = getSettings();
+    const skip = autoSendBackSkip({
+      verdict: review.verdict,
+      workflowMember: isWorkflowMember(runId),
+      roundsUsed: sendBackChain(runId, chainRunOf).roundsUsed,
+      automaticRounds: autoFixRounds(settings.localFixRounds, settings.localAutoFixRounds),
+      totalRounds: settings.localFixRounds,
+    });
+    if (skip) {
+      if (!skip.quiet) log(runId, skip.reason);
+      return;
+    }
+    const sent = await sendBack(runId, reviewId, { automatic: true });
+    if (!sent.ok) log(runId, `The automatic send-back did not start: ${sent.reason}`);
+  })().catch((err: unknown) => {
+    log(runId, `The automatic send-back stopped: ${err instanceof Error ? err.message : String(err)}`);
+  });
 }
 
 /**

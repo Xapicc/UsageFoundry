@@ -252,3 +252,66 @@ describe("Send back and the board", () => {
     assert.match(notes.map((n) => n.body).join("\n"), /left claimed because another run holds it/);
   });
 });
+
+/**
+ * The automatic half of Send back: a rejection settles, and the fix run starts
+ * without a press while the branch has automatic rounds left, then stops for
+ * the rounds kept for a person. `autoSendBack` is the wiring no unit test of
+ * `autoSendBackSkip` sees: that it reaches the button's own `sendBack`, and
+ * that it does not reach it once the automatic rounds are spent.
+ */
+describe("automatic send-back", () => {
+  before(async () => {
+    const settings = await import("./settings");
+    settings.saveSettings({ maxConcurrentRuns: 0, localFixRounds: 3, localAutoFixRounds: 2 });
+  });
+  after(async () => {
+    const settings = await import("./settings");
+    settings.saveSettings({ maxConcurrentRuns: 0, localFixRounds: 3, localAutoFixRounds: null });
+  });
+
+  const fixRunOf = (runId: string) =>
+    dbMod.db().prepare("SELECT id, origin FROM runs WHERE continues_run = ?").get(runId) as
+      | { id: string; origin: string }
+      | undefined;
+  const logOf = (runId: string) =>
+    (dbMod.db().prepare("SELECT payload FROM run_events WHERE run_id = ? AND kind = 'log'").all(runId) as { payload: string }[])
+      .map((r) => String((JSON.parse(r.payload) as { message?: string }).message ?? ""))
+      .join("\n");
+  const settle = async (until: () => boolean) => {
+    const deadline = Date.now() + 3_000;
+    while (!until() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+  };
+
+  it("starts the fix run on its own for a rejection with automatic rounds left", async () => {
+    const review = rejectedBranch("auto-1");
+    certifying.autoSendBack("auto-1", review);
+    await settle(() => fixRunOf("auto-1") !== undefined);
+    assert.equal(fixRunOf("auto-1")?.origin, "review-fix");
+    assert.match(logOf("auto-1"), /Sent back automatically for fix round 1 of 3/);
+  });
+
+  it("keeps the round past the automatic ones for a press, and the press still works", async () => {
+    insertRun("local-auto-2", "local", { createdAt: Date.now() - 30_000 });
+    insertRun("auto-2a", "claude", { createdAt: Date.now() - 20_000 });
+    insertRun("auto-2b", "claude", { origin: "review-fix", continuesRun: "auto-2a", createdAt: Date.now() - 10_000 });
+    insertRun("auto-2c", "claude", { origin: "review-fix", continuesRun: "auto-2b" });
+    const review = insertRejection("auto-2c", commitOnBranch("auto-2c.txt"));
+
+    certifying.autoSendBack("auto-2c", review);
+    await settle(() => /automatic fix rounds/.test(logOf("auto-2c")));
+    assert.equal(fixRunOf("auto-2c"), undefined, "the third round was taken without a press");
+    assert.match(logOf("auto-2c"), /had its 2 automatic fix rounds; 1 more can be sent back from the review card/);
+
+    const pressed = await certifying.sendBack("auto-2c", review);
+    assert.ok(pressed.ok, JSON.stringify(pressed));
+  });
+
+  it("sends back nothing for a review that did not reject", async () => {
+    const review = rejectedBranch("auto-3");
+    dbMod.db().prepare("UPDATE run_reviews SET verdict = 'approve' WHERE id = ?").run(review);
+    certifying.autoSendBack("auto-3", review);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(fixRunOf("auto-3"), undefined);
+  });
+});
