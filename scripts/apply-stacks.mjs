@@ -171,7 +171,7 @@ export const STDERR_CAP_BYTES = 4096;
 export const SCHEMA_VERSION = 1;
 
 const TOP_LEVEL_KEYS = new Set(["schema", "name", "summary", "install", "env", "state", "deny"]);
-const ARCHIVE_KEYS = new Set(["kind", "url", "checksums", "sha256", "unpack", "bin"]);
+const ARCHIVE_KEYS = new Set(["kind", "url", "checksums", "sha256", "unpack", "bin", "bytecode"]);
 const PACKAGE_KEYS = new Set(["kind", "spec", "bin"]);
 const BIN_KEYS = new Set(["from", "as"]);
 const UNPACK_KINDS = new Set(["zip", "tar.gz", "none"]);
@@ -603,7 +603,46 @@ function parseArchiveStep(step, where) {
     bin.push({ from: from.value, as: entry.as });
   }
 
-  return { ok: true, step: { kind: step.kind, url: url.value, checksums: step.checksums ?? null, sha256, unpack: step.unpack, bin } };
+  const bytecode = parseBytecode(step.bytecode, where);
+  if (bytecode.reason) return refuse(bytecode.reason);
+
+  return {
+    ok: true,
+    step: { kind: step.kind, url: url.value, checksums: step.checksums ?? null, sha256, unpack: step.unpack, bin, bytecode: bytecode.value },
+  };
+}
+
+/**
+ * An archive step's optional `bytecode`: `{ "python": "<interpreter>", "dirs": ["<dir>", …] }`, paths inside
+ * `{pkg}`: the interpreter the archive ships, and the directories it byte-compiles once, at install.
+ *
+ * **The one way an archive step executes what it downloaded**, and only when the stack says so. A Python
+ * archive whose standard library ships without `.pyc` files (python-build-standalone's `install_only` has 3
+ * of 1,037) is root's at 755 once installed, so no agent process can cache what it compiles and every one of
+ * them compiles the standard library again: winnow's suite took 69 s through a run's sandboxed `Bash` against
+ * 51 s with a writable cache (2026-11-28, `docs/verification/other-providers-local-performance.md`). Compiling
+ * here, as the agent uid and before `chown -R root`, is the trade the `uv-tool` verb already makes — the
+ * stack's own code runs at boot — and is why it is a key a stack has to write rather than something the applier
+ * infers from a `python` binary. Never as root: with no agent uid the step compiles nothing and says so.
+ */
+function parseBytecode(value, where) {
+  if (value === undefined) return { value: null };
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return { reason: `${where}.bytecode is not an object` };
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== "python" && key !== "dirs") return { reason: `${where}.bytecode has an unknown key "${key}"` };
+  }
+  if (typeof value.python !== "string" || value.python.length === 0) {
+    return { reason: `${where}.bytecode.python is missing or is not a path` };
+  }
+  if (!Array.isArray(value.dirs) || value.dirs.length === 0 || !value.dirs.every((d) => typeof d === "string" && d.length > 0)) {
+    return { reason: `${where}.bytecode.dirs is missing, empty, or not a list of paths` };
+  }
+  for (const target of [value.python, ...value.dirs]) {
+    if (escapesRoot(target)) return { reason: `${where}.bytecode names a path that escapes {pkg}: ${target}` };
+  }
+  return { value: { python: value.python, dirs: [...value.dirs] } };
 }
 
 /**
@@ -1068,7 +1107,44 @@ function applyArchiveStep(step, context) {
     if (!marked.ok) return { ok: false, detail: `${declared} is not in the archive`, stderr: marked.stderr, bytes: marked.bytes };
   }
 
-  return { ok: true, detail: `${step.bin.length} binary${step.bin.length === 1 ? "" : " files"} from ${artifact}`, stderr: "", bytes: 0 };
+  const detail = `${step.bin.length} binary${step.bin.length === 1 ? "" : " files"} from ${artifact}`;
+  if (!step.bytecode) return { ok: true, detail, stderr: "", bytes: 0 };
+  const compiled = compileBytecode(step.bytecode, pkg, Math.min(STEP_TIMEOUT_MS, budget()));
+  if (!compiled.ok) return compiled;
+  return { ok: true, detail: `${detail}; ${compiled.detail}`, stderr: "", bytes: 0 };
+}
+
+/**
+ * Run a stack's declared interpreter over its declared directories (parseBytecode), as the agent uid, while
+ * `{pkg}` is still the agent's. Not through `TOOLS`: what runs is the stack's own file, so it is held to
+ * resolving inside `{pkg}` after symlinks, and with no agent uid nothing runs, because root never executes a
+ * stranger's file. A failed compile fails the step, which removes the tree like any other failure.
+ */
+function compileBytecode(bytecode, pkg, timeoutMs) {
+  const uid = process.env.UF_AGENT_UID;
+  if (!uid) return { ok: true, detail: "bytecode not compiled: there is no agent uid to compile it as" };
+  let python;
+  try {
+    python = fs.realpathSync(path.posix.join(pkg, bytecode.python));
+  } catch {
+    return { ok: false, detail: `${bytecode.python} is not in the archive`, stderr: "", bytes: 0 };
+  }
+  if (!python.startsWith(`${fs.realpathSync(pkg)}/`)) {
+    return { ok: false, detail: `${bytecode.python} resolves outside {pkg}: ${python}`, stderr: "", bytes: 0 };
+  }
+  const gid = process.env.UF_AGENT_GID || uid;
+  const dirs = bytecode.dirs.map((dir) => path.posix.join(pkg, dir));
+  const result = spawnSync(
+    toolPath("setpriv"),
+    [`--reuid=${uid}`, `--regid=${gid}`, "--clear-groups", python, "-m", "compileall", "-q", "-j", "0", ...dirs],
+    { timeout: Math.max(1, timeoutMs), encoding: "buffer", stdio: ["ignore", "pipe", "pipe"], env: {} },
+  );
+  const stderr = result.stderr ? result.stderr.toString("utf8") : "";
+  if (result.error || result.status !== 0) {
+    const reason = result.error ? result.error.message : stderr.slice(-STDERR_CAP_BYTES);
+    return { ok: false, detail: `could not byte-compile ${bytecode.dirs.join(", ")}`, stderr: reason, bytes: Buffer.byteLength(reason, "utf8") };
+  }
+  return { ok: true, detail: `byte-compiled ${bytecode.dirs.join(", ")}` };
 }
 
 /**
@@ -1317,7 +1393,15 @@ function main(argv) {
     const steps = [];
     let failure = null;
     for (const step of stack.install) {
-      const result = step.kind === "archive" ? applyArchiveStep(step, context) : applyPackageStep(step, context);
+      // A throw is a failed step, not the applier's end: before this, one left `pkg/` the agent uid's (the
+      // `chown -R root` below never ran) and every later stack unattempted (2026-11-28).
+      let result;
+      try {
+        result = step.kind === "archive" ? applyArchiveStep(step, context) : applyPackageStep(step, context);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        result = { ok: false, detail: `the ${step.kind} step threw: ${message}`, stderr: "", bytes: 0 };
+      }
       steps.push({ kind: step.kind, status: result.ok ? "ok" : "failed", detail: result.detail });
       if (!result.ok) {
         failure = { text: result.stderr ? `${result.detail}\n${result.stderr}` : result.detail, bytes: result.bytes };

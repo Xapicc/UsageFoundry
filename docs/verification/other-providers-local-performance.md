@@ -89,16 +89,19 @@ harness is `scripts/local-bench/` (`bench.py`, `proxy.py`, `replay.py`). "Stock 
   (the same 8 failures with and without it); in the sandbox 17 and 18 failed against 15, the process-timing tests that
   also vary between runs without it. One run, one repository.
 
+- **The python stack compiled at install starts a process in a sixth of the time, 2026-11-28.** The applier's
+  archive `bytecode` key, written into this install's `stacks/python/stack.json`: the boot reinstalled the stack,
+  its receipt reads "byte-compiled python/lib/python3.13", 1,037 `.pyc` files sit root-owned under its 755
+  `__pycache__` and nothing under `{pkg}` is the agent's. Ten processes importing ten standard-library modules as the
+  agent uid took 0.29 s against 1.64 s with the cache prefix pointed at an empty directory and `-B`, which is how every
+  process ran before. Not measured through a run's sandbox; the per-cycle cache above covers what a cycle compiles of
+  its own repository.
+
 ## Not yet verified by hand
 
-- **Whether the bytecode cache should be the fix for the python stack's uncached standard library.** `pythonCacheEnv`
-  above is on this branch; the alternatives were: Options measured above or not at all: a `compileall`
-  of `{pkg}` as the agent uid before the applier's `chown -R root` (executes downloaded code at boot, as the
-  `uv-tool` verb already does; tried on 2026-11-28 and refused by the applier itself, which spawns only `TOOLS`' image
-  paths and threw on the stack's interpreter before its `chown -R root`, leaving `{pkg}` the agent's until the
-  package was removed and reinstalled — so this option also needs a spawn path for a stack's own binary, and a
-  failure path that still hands `{pkg}` back to root), a per-run `PYTHONPYCACHEPREFIX` inside the run's own write set, or a stack built
-  with its bytecode. To settle: pick one, then rerun the sandboxed suite above.
+- **A stack whose `bytecode` step fails at boot.** The throw-as-failure path and the compile's failure path were read,
+  not run: no compile has failed here. To settle: point `bytecode.python` at a file that is not an interpreter in a
+  scratch stack and check the receipt is `failed`, `{pkg}` is gone and the next stack still installs.
 
 
 - **The change on Splash.app itself.** Everything above ran the server from the `splash-m5ultra` checkout with the

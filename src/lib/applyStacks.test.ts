@@ -73,6 +73,8 @@ interface ParsedStep {
   checksums?: string | null;
   sha256?: { amd64: string; arm64: string } | null;
   unpack?: string;
+  /** `archive` only: the interpreter and directories it byte-compiles at install, or null. */
+  bytecode?: { python: string; dirs: string[] } | null;
   /** `uv-tool` and `npm-global` only. */
   spec?: string;
   bin: ParsedBin[];
@@ -340,6 +342,26 @@ describe("parseStack — what is refused before anything is downloaded", () => {
         /escapes \{pkg\}/,
         `"${from}" was accepted`,
       );
+    }
+  });
+
+  // The one key that makes an archive step run what it downloaded, so its paths are held to {pkg} like a
+  // bin's, and a stack without it parses to no compile step at all.
+  it("takes a bytecode step only inside the package directory, and none unless asked", () => {
+    const step = TERRAFORM.install[0];
+    const parsed = parse({ install: [{ ...step, bytecode: { python: "python/bin/python3", dirs: ["python/lib"] } }] });
+    assert.ok(parsed.ok, JSON.stringify(parsed));
+    assert.deepEqual(parsed.stack.install[0].bytecode, { python: "python/bin/python3", dirs: ["python/lib"] });
+    const plain = parse();
+    assert.ok(plain.ok);
+    assert.equal(plain.stack.install[0].bytecode, null);
+    for (const bytecode of [
+      { python: "../../usr/bin/python3", dirs: ["python/lib"] },
+      { python: "python/bin/python3", dirs: ["/etc"] },
+      { python: "python/bin/python3", dirs: [] },
+      { python: "python/bin/python3", dirs: ["python/lib"], args: ["-c"] },
+    ]) {
+      assert.ok(refusal(parse({ install: [{ ...step, bytecode }] })).length > 0, JSON.stringify(bytecode));
     }
   });
 
