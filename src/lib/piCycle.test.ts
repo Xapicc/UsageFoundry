@@ -276,16 +276,45 @@ describe("preparePiCycleDir", () => {
     assert.equal(path.dirname(dir.dir), mod.PI_CYCLES_DIR);
     assert.equal(fs.statSync(dir.dir).mode & 0o7777, 0o1777);
     assert.equal(fs.statSync(mod.PI_CYCLES_DIR).mode & 0o777, 0o711);
-    for (const name of ["models.json", "settings.json", "mcp.json", "AGENTS.md", "append-system-prompt.md", "uf-gate.js"]) {
+    for (const name of ["models.json", "settings.json", "mcp.json", "append-system-prompt.md", "uf-gate.js"]) {
       assert.equal(fs.statSync(path.join(dir.dir, name)).mode & 0o777, 0o644, name);
     }
-    const agents = fs.readFileSync(path.join(dir.dir, "AGENTS.md"), "utf8");
-    assert.ok(agents.indexOf("Operator memory.") < agents.indexOf("Rule A.") && agents.indexOf("Rule A.") < agents.indexOf("Rule B."));
-    assert.doesNotMatch(agents, /ANTHROPIC_BASE_URL/);
     assert.equal(dir.mcp, true);
     assert.equal(dir.appendFile, path.join(dir.dir, "append-system-prompt.md"));
     assert.equal(mod.releasePiCycleDir(dir.dir), null);
     assert.equal(fs.existsSync(dir.dir), false);
+  });
+
+  // Pi names a context file by its path in the system prompt, and this
+  // directory's path is new every cycle: an `AGENTS.md` here made every resumed
+  // cycle append another copy of the rules to the conversation as a new system
+  // message. So the rules ride the appended prompt, in order, and two cycles
+  // append the same bytes.
+  it("appends the operator's rules in order rather than writing them where Pi would name the path", () => {
+    const prepare = () =>
+      mod.preparePiCycleDir({
+        signIn,
+        model: "qwen3",
+        placeholderToken: "local-provider",
+        mcpToken: "cap-token",
+        appendedPrompt: "Notices.",
+        gatePatterns: [],
+      });
+    const first = prepare();
+    const second = prepare();
+    try {
+      assert.notEqual(first.dir, second.dir);
+      assert.equal(fs.existsSync(path.join(first.dir, "AGENTS.md")), false);
+      const text = fs.readFileSync(first.appendFile!, "utf8");
+      assert.equal(text, fs.readFileSync(second.appendFile!, "utf8"));
+      const order = ["Operator memory.", "Rule A.", "Rule B.", "Notices."].map((s) => text.indexOf(s));
+      assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1]!)), JSON.stringify(order));
+      assert.doesNotMatch(text, /ANTHROPIC_BASE_URL/);
+      assert.doesNotMatch(text, new RegExp(first.dir));
+    } finally {
+      mod.releasePiCycleDir(first.dir);
+      mod.releasePiCycleDir(second.dir);
+    }
   });
 
   it("writes no capability and no gate when the cycle has neither", () => {
@@ -299,8 +328,9 @@ describe("preparePiCycleDir", () => {
     });
     assert.equal(fs.existsSync(path.join(dir.dir, "mcp.json")), false);
     assert.equal(dir.mcp, false);
-    assert.equal(dir.appendFile, null);
     assert.equal(dir.gateFile, null);
+    // The operator's rules alone, with no notices beside them.
+    assert.equal(fs.readFileSync(dir.appendFile!, "utf8").startsWith("Operator memory."), true);
     mod.releasePiCycleDir(dir.dir);
   });
 });

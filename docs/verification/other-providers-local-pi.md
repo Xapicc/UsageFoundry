@@ -22,6 +22,8 @@ What was measured about the Pi harness local runs are spawned in (`docs/agent/lo
 
 - **A local run end to end, through the app, 2026-11-28.** On the test instance with the taskboard on: the agent called `mcp__uf__list_my_tasks` (declared directly), read, edited and ran `python3 check.py` inside the sandbox, committed on its branch, and the run ended with its spend unknown and 59,882 tokens counted; the frontier review of the local branch started on its own. The sign-in's probe of `/v1/chat/completions` accepted Splash.
 
+- **A rules file in the per-cycle config directory grew the conversation every cycle, 2026-11-28.** Pi names `AGENTS.md` by its path in the system prompt, and the config directory is new each cycle. A session started from one directory and resumed from a second kept its first system prompt and gained a second system message of 20,216 characters naming the new path; the resumed request was 11,498 tokens against 8,454 for the same resume with the rules on `--append-system-prompt`, whose system prompts were byte-identical with no message added. Splash cached the shared prefix in both (5,920 and 5,856 tokens). Recorded through a proxy against Splash, outside the app.
+
 ## Not yet verified by hand
 
 - **A long local run that compacts.** `compaction_end` is read and logged but no run here has reached Pi's threshold. To settle: a local run with a small `contextTokens` at sign-in (say 65,536) on a task that reads many files, and its log.

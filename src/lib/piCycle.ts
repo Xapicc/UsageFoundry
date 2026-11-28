@@ -163,13 +163,11 @@ export function piMcpJson(token: string): object {
 }
 
 /**
- * The operator's own instructions as one `AGENTS.md`: their `CLAUDE.md`, then
- * each rule file in name order under its own heading.
- *
- * Pi reads the config directory's `AGENTS.md` as user instructions and has no
- * `rules/` concept, and the rules are not optional: the first rejected local
- * run loaded none of them, and three of its review's four findings were those
- * rules broken (`LOCAL_SHARED_INSTRUCTIONS`' measurement).
+ * The operator's own instructions as one text: their `CLAUDE.md`, then each
+ * rule file in name order under its own heading. Pi has no `rules/` concept,
+ * and the rules are not optional: the first rejected local run loaded none of
+ * them, and three of its review's four findings were those rules broken
+ * (45e27aad). Appended to the system prompt by `piAppendedPrompt`.
  */
 export function piInstructions(
   claudeMd: string | null,
@@ -536,6 +534,29 @@ function ensurePiStore(): void {
   fs.chmodSync(PI_CYCLES_DIR, 0o711);
 }
 
+/**
+ * The operator's instructions and the cycle's notices, as the one text
+ * `--append-system-prompt` hands Pi.
+ *
+ * **Never the config directory's `AGENTS.md`, though Pi reads one there**,
+ * because Pi names a context file by its path in the system prompt
+ * (`<project_instructions path="…/AGENTS.md">`) and that directory has a new
+ * random name every cycle. Pi keeps a resumed session's first system prompt
+ * and, when a cycle's differs, appends the new one as a system message in the
+ * middle of the conversation. Measured 2026-11-28 against Splash: a session
+ * resumed from a second directory carried a second 20,216-character system
+ * message naming the new path, and its first request was 11,498 tokens where
+ * the same resume with the rules appended was 8,454 — about 2,900 tokens of
+ * the operator's rules again, kept in the session, so every cycle of a run
+ * added another copy. The shared prefix stayed cached either way. An appended
+ * prompt reaches the request as its text alone, which is the same every cycle,
+ * so nothing is added. Instructions first, as context a Claude cycle loaded
+ * before its notices.
+ */
+export function piAppendedPrompt(instructions: string, notices: string): string {
+  return [instructions.trim(), notices.trim()].filter(Boolean).join("\n\n");
+}
+
 /** One cycle's own config directory, made and filled by `preparePiCycleDir`. */
 export interface PiCycleDir {
   dir: string;
@@ -549,6 +570,8 @@ export interface PiCycleDir {
 
 /**
  * Make one cycle's config directory and write everything Pi reads from it.
+ * Nothing in it may reach the system prompt by its path — see
+ * `piAppendedPrompt` — because the path is new every cycle.
  *
  * **A fresh, unguessable directory per cycle, owned by root and sticky**, the
  * `prepareCodexCycleHome` arrangement for the same reason. Pi will not run
@@ -579,10 +602,9 @@ export function preparePiCycleDir(o: {
   };
   put("models.json", JSON.stringify(piModelsJson(o.signIn, o.model, o.placeholderToken), null, 2));
   put("settings.json", JSON.stringify(piSettingsJson(), null, 2));
-  const instructions = readOperatorInstructions();
-  if (instructions) put("AGENTS.md", instructions);
   if (o.mcpToken !== null) put("mcp.json", JSON.stringify(piMcpJson(o.mcpToken), null, 2));
-  const appendFile = o.appendedPrompt.trim() ? put("append-system-prompt.md", o.appendedPrompt) : null;
+  const appended = piAppendedPrompt(readOperatorInstructions(), o.appendedPrompt);
+  const appendFile = appended ? put("append-system-prompt.md", appended) : null;
   const gateFile = o.gatePatterns.length > 0 ? put("uf-gate.js", piGateExtensionSource(o.gatePatterns)) : null;
   // Opened to the agent only once every root-owned file is in place, so there
   // is no moment at which a cycle could have created one of those names first.
