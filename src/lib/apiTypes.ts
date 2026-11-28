@@ -3428,7 +3428,30 @@ export interface BranchSummaryDTO {
   active: boolean;
   landedAt: number | null;
   prompt: string;
+  /**
+   * Where a branch a local model wrote on stands with the review that gates
+   * its landing (`certificationReading`), or null for a branch no local run
+   * committed to — which Land does not gate at all.
+   */
+  certification: CertificationReadingDTO | null;
 }
+
+/**
+ * One local branch's standing with the frontier review that gates it, as
+ * `certificationReading` reads it off the same state Land refuses on.
+ * `approved` is exactly the state Land lets through; every other value is a
+ * reason it would refuse, named by what the operator does next.
+ */
+export type CertificationReadingDTO =
+  | "approved"
+  | "rejected"
+  | "escalated"
+  | "reviewing"
+  | "unreviewed"
+  | "outdated"
+  | "failed"
+  | "no-verdict"
+  | "unknown";
 
 /**
  * Whether a branch can be put in the merge queue at all — the one rule the

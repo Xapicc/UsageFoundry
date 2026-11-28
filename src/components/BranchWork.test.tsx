@@ -34,6 +34,7 @@ function branch(over: Partial<BranchSummaryDTO> = {}): BranchSummaryDTO {
     active: false,
     landedAt: null,
     prompt: "do the thing",
+    certification: null,
     ...over,
   };
 }

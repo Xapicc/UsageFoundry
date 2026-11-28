@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   autoReviewSkip,
+  certificationReading,
   certificationRefusal,
   checkRejectionText,
   isFrontierReviewModel,
@@ -186,6 +187,60 @@ describe("a rejection the verify command wrote", () => {
     });
     assert.equal(parseCertificationVerdict(text), "reject");
     assert.match(text, /`npm test`, exited 1/);
+  });
+});
+
+/**
+ * The word the branches page draws beside a local branch. Its failure is a
+ * page that says "approved" over a branch Land refuses, or the reverse, and
+ * the two are read by different code: so the reading is held to the refusal
+ * on every state the refusal's own cases build, and named state by state.
+ */
+describe("certificationReading", () => {
+  const states: [string, CertificationState][] = [
+    ["approved", needing(approved)],
+    ["no review", needing(null)],
+    ["running", needing({ ...approved, status: "running", verdict: null })],
+    ["failed", needing({ ...approved, status: "failed", verdict: null })],
+    ["tip unreadable", needing(approved, null)],
+    ["branch moved", needing(approved, "b".repeat(40))],
+    ["command rejection", needing({ ...approved, verdict: "reject", checkedBy: "command" })],
+    ["command approve", needing({ ...approved, checkedBy: "command" })],
+    ["not frontier", needing({ ...approved, model: "claude-haiku-4-5" })],
+    ["escalate", needing({ ...approved, verdict: "escalate" })],
+    ["reject", needing({ ...approved, verdict: "reject" })],
+    ["hedged", needing({ ...approved, verdict: null })],
+  ];
+
+  it("says approved for exactly the states Land lets through", () => {
+    for (const [name, state] of states) {
+      assert.equal(
+        certificationReading(state) === "approved",
+        certificationRefusal(state, "land") === null,
+        name,
+      );
+    }
+  });
+
+  it("names each state by what the operator does next, and a branch Land does not gate not at all", () => {
+    assert.equal(certificationReading(NOT_REQUIRED), null);
+    assert.deepEqual(
+      Object.fromEntries(states.map(([name, state]) => [name, certificationReading(state)])),
+      {
+        approved: "approved",
+        "no review": "unreviewed",
+        running: "reviewing",
+        failed: "failed",
+        "tip unreadable": "unknown",
+        "branch moved": "outdated",
+        "command rejection": "rejected",
+        "command approve": "unreviewed",
+        "not frontier": "unreviewed",
+        escalate: "escalated",
+        reject: "rejected",
+        hedged: "no-verdict",
+      },
+    );
   });
 });
 

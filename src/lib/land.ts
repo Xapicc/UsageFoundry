@@ -20,13 +20,14 @@ import { commitDiff, type DiffFile } from "./diff";
 import { githubTokenFor, WORKSPACE_MOUNTS } from "./config";
 import { getSettings, newWorkPaused } from "./settings";
 import {
+  certificationReading,
   certificationRefusal,
   NOT_REQUIRED,
   type CertificationState,
 } from "./localCertification";
 import { localRunsOnBranch } from "./localProvider";
 import { OPERATION_ENDED_BY } from "./landView";
-import { isQueueableBranch } from "./apiTypes";
+import { isQueueableBranch, type CertificationReadingDTO } from "./apiTypes";
 import {
   assistRefusal,
   assistRunning,
@@ -6596,6 +6597,8 @@ export interface BranchSummary {
   active: boolean;
   landedAt: number | null;
   prompt: string;
+  /** `BranchSummaryDTO.certification`: `certificationReading` of the gate Land applies. */
+  certification: CertificationReadingDTO | null;
 }
 
 /** A checkout the allocator will not reuse, and what is in the way. */
@@ -7244,6 +7247,10 @@ export async function branchInventory(
           active: active.has(run.id),
           landedAt: run.landed_at,
           prompt: run.prompt,
+          // The gate Land applies, read the way Land reads it: off this run's
+          // own latest review and the tip read above. One query per row and no
+          // git, so it costs nothing `MAX_INVENTORY` does not already bound.
+          certification: certificationReading(certificationOf(run, tips.get(branch) ?? "")),
         },
       });
     }

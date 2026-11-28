@@ -1,3 +1,4 @@
+import type { CertificationReadingDTO } from "./apiTypes";
 import { resolvePrice } from "./pricing";
 
 /**
@@ -216,6 +217,37 @@ export function certificationRefusal(
     return "The frontier review did not end in a clear APPROVE or REJECT, so nothing is certified. Review it again.";
   }
   return null;
+}
+
+/**
+ * Where this branch stands with its review, as one word the branches page can
+ * draw beside the branch's own state, or null for a branch Land does not gate.
+ *
+ * Asked in `certificationRefusal`'s order and of its conditions, so the two
+ * cannot disagree: `approved` is exactly the state that function lets land,
+ * and a test holds them to that. Without it the page read every local branch
+ * as plain "unmerged", and which of four was approved was a run page opened
+ * one at a time. A verify command's pass and a review on a model that is not
+ * frontier read as `unreviewed`, because neither certifies anything and the
+ * next move is the same: review it.
+ */
+export function certificationReading(state: CertificationState): CertificationReadingDTO | null {
+  if (!state.required) return null;
+  const review = state.review;
+  if (!review) return "unreviewed";
+  if (review.status === "running") return "reviewing";
+  if (review.status === "failed") return "failed";
+  if (!state.tip) return "unknown";
+  if (review.headSha !== state.tip) return "outdated";
+  if (review.checkedBy === "command") {
+    return verdictOf(review.verdict) === "reject" ? "rejected" : "unreviewed";
+  }
+  if (!isFrontierReviewModel(review.model)) return "unreviewed";
+  const verdict = verdictOf(review.verdict);
+  if (verdict === "escalate") return "escalated";
+  if (verdict === "reject") return "rejected";
+  if (verdict !== "approve") return "no-verdict";
+  return "approved";
 }
 
 /**

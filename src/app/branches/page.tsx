@@ -16,6 +16,7 @@ import { isQueueableBranch } from "@/lib/apiTypes";
 import type {
   BranchInventoryDTO,
   BranchSummaryDTO,
+  CertificationReadingDTO,
   CheckoutStoreDTO,
   MergeQueueBatchDTO,
   MergeQueueDTO,
@@ -178,6 +179,39 @@ function StateBadge({ b }: { b: BranchSummaryDTO }) {
     <Badge tone="warn">
       <Mark>{RING}</Mark>unmerged
     </Badge>
+  );
+}
+
+/**
+ * Where a branch a local model wrote stands with the review that gates its
+ * landing, beside the branch's own state. Without it every local branch read
+ * as plain "unmerged", and which one Land would take was a run page opened one
+ * at a time. The word is `certificationReading`'s, which is held to agree
+ * with the refusal Land gives; "local" is in every label because it is the
+ * half that says why a review is asked for at all.
+ */
+const CERTIFICATION: Record<CertificationReadingDTO, { tone: BadgeTone; mark: ReactNode; label: string }> = {
+  approved: { tone: "ok", mark: CHECK, label: "local · approved" },
+  rejected: { tone: "danger", mark: CROSS, label: "local · rejected" },
+  escalated: { tone: "warn", mark: RING, label: "local · escalated" },
+  reviewing: { tone: "accent", mark: DISC, label: "local · reviewing" },
+  unreviewed: { tone: "warn", mark: RING, label: "local · not reviewed" },
+  outdated: { tone: "warn", mark: SLASH_RING, label: "local · review outdated" },
+  failed: { tone: "warn", mark: CROSS, label: "local · review failed" },
+  "no-verdict": { tone: "warn", mark: RING, label: "local · no verdict" },
+  unknown: { tone: "neutral", mark: DASH, label: "local · tip unreadable" },
+};
+
+function CertificationBadge({ b }: { b: BranchSummaryDTO }) {
+  if (!b.certification) return null;
+  const { tone, mark, label } = CERTIFICATION[b.certification];
+  return (
+    <div className="mt-1">
+      <Badge tone={tone}>
+        <Mark>{mark}</Mark>
+        {label}
+      </Badge>
+    </div>
   );
 }
 
@@ -1560,6 +1594,7 @@ function BranchTable({
 
                     <Td className="align-top">
                       <StateBadge b={b} />
+                      <CertificationBadge b={b} />
                       {/* Work in the checkout, not on the branch. A run that could
                           not commit reads as "unmerged, 0 ahead", which looks like
                           a run that did nothing.
