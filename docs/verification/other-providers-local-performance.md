@@ -68,7 +68,26 @@ harness is `scripts/local-bench/` (`bench.py`, `proxy.py`, `replay.py`). "Stock 
   2,048-token thinking cap would have removed 13,027 of them. Not tried, since the bench sits near its ceiling and
   could not show what a cap costs in quality.
 
+- **Inside the run sandbox a Python test suite took 38% longer, all of it the python stack recompiling its standard
+  library, 2026-11-28.** winnow's suite (3,400 tests, many spawning Python subprocesses) in a bench checkout, one run at
+  a time, through a local cycle's `Bash`: 69.2 and 69.3 s with 121 s of user CPU, against 50.0 s and 31 s run
+  directly in the container. The checkout's `.venv` points at the `python` stack's CPython 3.13
+  (`/var/lib/uf-stacks/pkg/python/python`, python-build-standalone `install_only`), whose standard library ships
+  3 `.pyc` files and is root's at 755, so no process the agent uid starts can cache what it compiles: importing
+  `winnow.cli` took 0.11 s a process in the sandbox against 0.023 s. With `PYTHONPYCACHEPREFIX` on a writable
+  directory the same command took 51.2 s (33 s user) on the first run and 49.7 s on the second. The tests that spawn
+  processes carried it: `test_two_processes_one_winner` 12.1 s against 3.0. Seven tests also fail only in the sandbox
+  (process visibility, `pgrep`), unrelated to the time. Not changed: precompiling at install executes the downloaded
+  interpreter, which the `archive` verb promises never to do (`docs/agent/security/stacks.md`), and a shared
+  writable cache prefix is a second directory every run can plant code in for the others.
+
 ## Not yet verified by hand
+
+- **Which fix for the python stack's uncached standard library.** Options measured above or not at all: a `compileall`
+  of `{pkg}` as the agent uid before the applier's `chown -R root` (executes downloaded code at boot, as the
+  `uv-tool` verb already does), a per-run `PYTHONPYCACHEPREFIX` inside the run's own write set, or a stack built
+  with its bytecode. To settle: pick one, then rerun the sandboxed suite above.
+
 
 - **The change on Splash.app itself.** Everything above ran the server from the `splash-m5ultra` checkout with the
   app's options; the app bundles its own copy. To settle: point the sign-in at Splash.app and rerun `bench.py run
