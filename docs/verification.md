@@ -64,6 +64,7 @@ measurement under *Verified* and cut the item down to what is still open.
 | Agents, templates and models | [agents-templates-and-models.md](verification/agents-templates-and-models.md) |
 | Other providers | [other-providers.md](verification/other-providers.md) — Codex, and the local provider |
 | Other providers | [other-providers-local-tool-search.md](verification/other-providers-local-tool-search.md) — whether a local server takes a tool search result, and the switch it sets |
+| Other providers | [other-providers-local-performance.md](verification/other-providers-local-performance.md) — what a tool search, concurrency and effort cost a local run, and the benchmark that measures it |
 | Other providers | [codex-account-and-models.md](verification/codex-account-and-models.md) — Codex's usage windows and model list, read through `codex app-server` |
 | Knowledge and plugins | [knowledge-and-plugins.md](verification/knowledge-and-plugins.md) |
 | Dreaming | [dreaming.md](verification/dreaming.md) |

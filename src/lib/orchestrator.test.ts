@@ -83,6 +83,7 @@ const {
   codexPromptPreamble,
   childEnv,
   knowledgeEnv,
+  pythonCacheEnv,
   cycleEnv,
   clampRunOffset,
   compactionNotice,
@@ -6617,6 +6618,32 @@ describe("knowledgeEnv", () => {
     assert.deepEqual(knowledgeEnv("none", true), off);
     assert.deepEqual(knowledgeEnv(null, true), {});
     assert.deepEqual(knowledgeEnv("default", true), {});
+  });
+});
+
+describe("pythonCacheEnv", () => {
+  // Pointed anywhere another run can write, the cache is a place to plant bytecode this run imports; dropped,
+  // every Python process in a cycle compiles the python stack's standard library again (69 s against 51 s).
+  it("puts a cycle's bytecode in its own checkout's git directory, and nowhere for a folder that is no checkout", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "uf-pycache-"));
+    try {
+      const repo = path.join(root, "repo");
+      fs.mkdirSync(path.join(repo, ".git", "worktrees", "slot-1"), { recursive: true });
+      assert.deepEqual(pythonCacheEnv(repo), { PYTHONPYCACHEPREFIX: path.join(repo, ".git", "uf-pycache") });
+
+      const slot = path.join(root, "slot-1");
+      fs.mkdirSync(slot);
+      fs.writeFileSync(path.join(slot, ".git"), `gitdir: ${path.join(repo, ".git", "worktrees", "slot-1")}\n`);
+      assert.deepEqual(pythonCacheEnv(slot), {
+        PYTHONPYCACHEPREFIX: path.join(repo, ".git", "worktrees", "slot-1", "uf-pycache"),
+      });
+
+      const plain = path.join(root, "plain");
+      fs.mkdirSync(plain);
+      assert.deepEqual(pythonCacheEnv(plain), {});
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

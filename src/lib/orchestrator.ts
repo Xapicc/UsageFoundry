@@ -8709,6 +8709,38 @@ export function knowledgeEnv(knowledge: string | null, runAutoMemory: boolean): 
 }
 
 /**
+ * Where a work cycle's Python writes its bytecode: a directory in the checkout's own git directory, the
+ * worktree's private `.git/worktrees/<slug>` or a plain checkout's `.git`, as `PYTHONPYCACHEPREFIX`.
+ *
+ * The `python` stack's standard library ships without `.pyc` files and is root's, so a cycle could cache
+ * nothing it compiled and every Python process compiled the standard library again: winnow's suite took 69 s
+ * through a cycle's sandboxed `Bash` against 51 s with a writable prefix, at a quarter of the CPU
+ * (2026-11-28, `docs/verification/other-providers-local-performance.md`). **Here and nowhere shared**, because
+ * a cache another run can write is a place to plant code that this run imports: a git directory is writable by
+ * the runs on its own repository and no others (`sandboxSettings`), and those runs can already write its
+ * `hooks/`, which git executes. It goes with the slot when `git worktree remove` takes the worktree's git
+ * directory, and stays out of `git status` and so out of `git add -A`. None for a folder that is not a git
+ * checkout. Exported for its test.
+ */
+export function pythonCacheEnv(cwd: string): Record<string, string> {
+  const dotGit = path.join(cwd, ".git");
+  let gitDir: string | null = null;
+  try {
+    const stat = fs.statSync(dotGit);
+    if (stat.isDirectory()) {
+      gitDir = dotGit;
+    } else {
+      const pointer = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, "utf8"));
+      if (pointer) gitDir = path.resolve(cwd, pointer[1].trim());
+    }
+  } catch {
+    // No .git at all: a folder that is not a checkout, which has no private place for a cache.
+    return {};
+  }
+  return gitDir ? { PYTHONPYCACHEPREFIX: path.join(gitDir, "uf-pycache") } : {};
+}
+
+/**
  * The environment a work cycle is spawned with: `childEnv`'s, with a local
  * cycle's server and token over it.
  *
@@ -9439,6 +9471,7 @@ export function runIteration(
         ...pluginEnv,
         ...cycleHomeEnv,
         ...knowledgeEnv(getRun(runId)?.knowledge ?? null, getSettings().runAutoMemory),
+        ...pythonCacheEnv(cwd),
       },
       local,
     );
@@ -11901,7 +11934,9 @@ function prepareRunTaskboard(
     }
     return {
       kind: "ready",
-      mcpConfigPath: writeMcpConfig(mintRunCapability(runId), null),
+      mcpConfigPath: writeMcpConfig(mintRunCapability(runId), null, {
+        alwaysLoad: provider === "local",
+      }),
     };
   } catch (err) {
     return {
