@@ -85,7 +85,10 @@ harness is `scripts/local-bench/` (`bench.py`, `proxy.py`, `replay.py`). "Stock 
 
 - **Which fix for the python stack's uncached standard library.** Options measured above or not at all: a `compileall`
   of `{pkg}` as the agent uid before the applier's `chown -R root` (executes downloaded code at boot, as the
-  `uv-tool` verb already does), a per-run `PYTHONPYCACHEPREFIX` inside the run's own write set, or a stack built
+  `uv-tool` verb already does; tried on 2026-11-28 and refused by the applier itself, which spawns only `TOOLS`' image
+  paths and threw on the stack's interpreter before its `chown -R root`, leaving `{pkg}` the agent's until the
+  package was removed and reinstalled — so this option also needs a spawn path for a stack's own binary, and a
+  failure path that still hands `{pkg}` back to root), a per-run `PYTHONPYCACHEPREFIX` inside the run's own write set, or a stack built
   with its bytecode. To settle: pick one, then rerun the sandboxed suite above.
 
 
