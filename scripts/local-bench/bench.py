@@ -10,7 +10,8 @@ cache.
 
   bench.py seed mini DIR                 # the eight small tasks, as a git repo
   bench.py seed winnow SRC DIR           # four bugs in a one-commit winnow snapshot
-  bench.py run SUITE FOLDER OUT.json [--splash-log LOG]
+  bench.py run SUITE FOLDER OUT.json [--splash-log LOG] [--provider claude] [--model ID]
+  bench.py tokens RESULT.json              # output tokens and model requests per run, from its transcripts
   bench.py grade SUITE REPO RESULT.json  # hidden checks per branch
   bench.py splash LOG [--since BYTES]    # TTFT, prefill and tool-list changes
 
@@ -138,13 +139,16 @@ def run_rows(ids: list[str]) -> list[dict]:
     return json.loads(out or "[]")
 
 
-def run_suite(name: str, folder: str, out: Path, splash_log: Path | None, minutes: int) -> None:
+def run_suite(
+    name: str, folder: str, out: Path, splash_log: Path | None, minutes: int, provider: str, model: str | None
+) -> None:
     prompts, _ = suite(name)
     start_bytes = splash_log.stat().st_size if splash_log else None
     ids = {}
     for task, prompt in prompts.items():
         created = api("POST", "/api/runs", {
-            "folder": folder, "prompt": prompt, "provider": "local", "isolate": True,
+            "folder": folder, "prompt": prompt, "provider": provider, "isolate": True,
+            **({"model": model} if model else {}),
             "budget": {"maxIterations": 2, "maxDurationMinutes": minutes,
                        "enforcement": "between-cycles", "continueAfterDone": False},
         })
@@ -159,7 +163,8 @@ def run_suite(name: str, folder: str, out: Path, splash_log: Path | None, minute
     started = min(row["started_at"] for row in rows)
     finished = max(row["finished_at"] for row in rows)
     result = {
-        "suite": name, "folder": folder, "makespan_s": (finished - started) / 1000,
+        "suite": name, "folder": folder, "provider": provider, "model": model,
+        "makespan_s": (finished - started) / 1000,
         "run_seconds": sum((r["finished_at"] - r["started_at"]) / 1000 for r in rows),
         "runs": runs, "splash_log": str(splash_log) if splash_log else None,
         "splash_since": start_bytes,
@@ -222,6 +227,53 @@ def grade(name: str, repo: Path, result_path: Path, python: str) -> None:
     print(json.dumps(grades, indent=1))
 
 
+# Where the container keeps each kind of cycle's transcripts: a local cycle's are kept out of the meters'.
+TRANSCRIPT_ROOTS = ("/home/node/.claude/projects", "/home/node/.claude-local/projects")
+
+
+def transcript_usage(session_id: str) -> dict:
+    """Output tokens and model requests of one session, its sub-agents' included, read from the transcripts
+    the CLI wrote: each assistant message once, by its id, since the CLI writes one line per content block."""
+    if not re.fullmatch(r"[0-9a-f-]{36}", session_id):
+        raise ValueError(f"not a session id: {session_id!r}")
+    listing = subprocess.run(
+        ["docker", "exec", CONTAINER, "find", *TRANSCRIPT_ROOTS, "-path", f"*{session_id}*", "-name", "*.jsonl"],
+        capture_output=True, text=True,
+    ).stdout.split()
+    messages: dict[str, int] = {}
+    for path in listing:
+        text = subprocess.run(["docker", "exec", CONTAINER, "cat", path], capture_output=True, text=True).stdout
+        for line in text.splitlines():
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            message = entry.get("message") if entry.get("type") == "assistant" else None
+            if not isinstance(message, dict) or not message.get("id"):
+                continue
+            tokens = (message.get("usage") or {}).get("output_tokens") or 0
+            messages[message["id"]] = max(messages.get(message["id"], 0), tokens)
+    return {"files": len(listing), "requests": len(messages), "output_tokens": sum(messages.values())}
+
+
+def tokens(result_path: Path) -> None:
+    result = json.loads(result_path.read_text())
+    ids = [row["id"] for row in result["runs"].values()]
+    query = f"select id, session_id from runs where id in ({','.join(repr(i) for i in ids)});"
+    out = subprocess.run(["docker", "exec", CONTAINER, "sqlite3", "-json", DB, query],
+                         check=True, capture_output=True, text=True).stdout
+    sessions = {row["id"]: row["session_id"] for row in json.loads(out or "[]")}
+    usage = {}
+    for task, row in result["runs"].items():
+        seconds = (row["finished_at"] - row["started_at"]) / 1000
+        session = sessions.get(row["id"])
+        counted = transcript_usage(session) if session else {"requests": 0, "output_tokens": 0}
+        usage[task] = {"seconds": seconds, **counted}
+    result["usage"] = usage
+    result_path.write_text(json.dumps(result, indent=1))
+    print(json.dumps(usage, indent=1))
+
+
 def splash_summary(log: Path, since: int = 0) -> dict:
     with log.open("rb") as handle:
         handle.seek(since)
@@ -261,6 +313,10 @@ def main(argv: list[str]) -> None:
     run.add_argument("out", type=Path)
     run.add_argument("--splash-log", type=Path)
     run.add_argument("--minutes", type=int, default=45)
+    run.add_argument("--provider", choices=["local", "claude"], default="local")
+    run.add_argument("--model")
+    usage = sub.add_parser("tokens")
+    usage.add_argument("result", type=Path)
     graded = sub.add_parser("grade")
     graded.add_argument("suite")
     graded.add_argument("repo", type=Path)
@@ -276,7 +332,9 @@ def main(argv: list[str]) -> None:
         else:
             seed_winnow(*args.paths)
     elif args.command == "run":
-        run_suite(args.suite, args.folder, args.out, args.splash_log, args.minutes)
+        run_suite(args.suite, args.folder, args.out, args.splash_log, args.minutes, args.provider, args.model)
+    elif args.command == "tokens":
+        tokens(args.result)
     elif args.command == "grade":
         grade(args.suite, args.repo, args.result, args.python)
     else:

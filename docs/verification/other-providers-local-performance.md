@@ -97,6 +97,19 @@ harness is `scripts/local-bench/` (`bench.py`, `proxy.py`, `replay.py`). "Stock 
   process ran before. Not measured through a run's sandbox; the per-cycle cache above covers what a cycle compiles of
   its own repository.
 
+- **Opus and the local model on the same four tasks: the local runs spent 2.6 times as long in the model, 2026-11-28.**
+  `bench.py run winnow … --provider claude` against the same suite on a fresh copy each, four runs at once on both sides,
+  one batch each, this install's own settings: `claude-opus-5-5[1m]` at `xhigh` and Qwen3.8-27B 4-bit at `medium` on
+  Splash.app 1.7.3-5-g63100435 (`--max-memory 64G`), whose one tool signature for the batch is the app's first real
+  run of the prefix fix. Opus: 2,110 s of run time, 992 s for the batch, 87,095 output tokens over 160 requests, 656 s
+  in the model and 920 s in tools (from the transcripts' timestamps). Local: 2,520 s, 868 s, 121,188 tokens over 162
+  requests, 1,727 s in the model and 623 s in tools. So 1.4 times the output at about half the rate while generating —
+  133 against 70 tokens a second, the local figure with four runs sharing the GPU and its time to first token inside
+  it (211 s). By task the spread is wide: Opus wrote 50,017 tokens on `abspath` where the local run wrote 17,361, and
+  the local runs wrote 47,381 and 41,635 on `jpeg` and `payswithin` against 8,228 and 20,143. Every branch passed its
+  hidden checks; one Opus branch failed one more suite test than the seed (`test_an_upstream_that_never_answers_still_records_the_prefix`,
+  a network timeout), not rerun. Opus spent $7.22 by the CLI's figures.
+
 ## Not yet verified by hand
 
 - **A stack whose `bytecode` step fails at boot.** The throw-as-failure path and the compile's failure path were read,
