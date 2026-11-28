@@ -1040,10 +1040,10 @@ describe("the stop reason a restart writes on a run it found running", () => {
     );
   });
 
-  it("names `claude --resume` for a local run, which is Claude Code", async () => {
-    assert.equal(
-      await reasonAfterBoot("local", "sess-1"),
-      `${RESTARTED} To pick up where it left off: claude --resume sess-1`,
+  it("names Pi and the local session store for a local run", async () => {
+    assert.match(
+      (await reasonAfterBoot("local", "sess-1")) ?? "",
+      /To pick up where it left off: pi --session-dir \S+\/\.pi-local\/sessions --session sess-1$/,
     );
   });
 

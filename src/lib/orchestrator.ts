@@ -8,6 +8,8 @@ import fs from "node:fs";
 import {
   CLAUDE_BIN,
   CODEX_BIN,
+  PI_BIN,
+  BWRAP_BIN,
   CODEX_HOME,
   CLAUDE_CONFIG_DIR,
   GITHUB_TOKEN,
@@ -28,7 +30,7 @@ import { withRepoAdmin } from "./repoLock";
 import { checkoutWriter, type CheckoutOwner } from "./checkoutClaim";
 import { dataDirRefusal, mayWriteDataDir, requireDataDir } from "./serverLock";
 import { childCredentials, chownForChild, deprioritiseChildForOom } from "./privsep";
-import { currentSandbox, sandboxRefusal } from "./sandbox";
+import { currentManagedConfinement, currentSandbox, sandboxRefusal } from "./sandbox";
 import { STACKS_STATE_DIR, agentEnvironment, readReceipts, stackGrants, type StackReceipt } from "./stacks";
 import {
   MAX_STACK_WAITS_PER_RUN,
@@ -152,13 +154,19 @@ import {
   readCodexCycleSince,
   takeCodexSampleAdvance,
 } from "./codexRollout";
+import { cycleEffort, getLocalSignIn, LOCAL_TOKEN_PLACEHOLDER, type LocalSignIn } from "./localProvider";
 import {
-  cycleEffort,
-  ensureLocalConfigDir,
-  getLocalSignIn,
-  localCycleEnv,
-  type LocalSignIn,
-} from "./localProvider";
+  PI_DEFAULT_CONTEXT_TOKENS,
+  PI_SESSIONS_DIR,
+  piCycleArgs,
+  piCycleEnv,
+  piGatePatterns,
+  piSandboxRefusal,
+  piSessionFile,
+  preparePiCycleDir,
+  releasePiCycleDir,
+  type PiCycleDir,
+} from "./piCycle";
 import { prepareVaultSkill, SEARCH_SCRIPT_CANDIDATES, vaultWritableBy } from "./vaultSkill";
 import {
   noteLiveTick,
@@ -233,6 +241,9 @@ import {
   startsFresh,
   refusedWithoutApiCall,
   startupFailureSentence,
+  buildPiArgs,
+  piCycleDenials,
+  piSystemPrompt,
   type CycleAdapter,
   type IterationResult,
 } from "./cycleInvocation";
@@ -1718,7 +1729,7 @@ function withStoppedTasksNotice(runId: string, followUp: string): string {
   const run = db()
     .prepare("SELECT provider, session_id FROM runs WHERE id = ?")
     .get(runId) as Pick<RunRow, "provider" | "session_id"> | undefined;
-  if (!run?.session_id || run.provider === "codex") return followUp;
+  if (!run?.session_id || run.provider === "codex" || run.provider === "local") return followUp;
   const note = previousCycleStoppedTasksNotice(runId);
   return note ? `${note}\n\n${followUp}` : followUp;
 }
@@ -2620,11 +2631,11 @@ export function refusalStopReason(
   refusal: string,
   provider: RunProviderDTO | null = null,
 ): string {
-  // The CLI that refused, by name: a local run is still Claude Code, and a
-  // Codex run's refusal reported as Claude's sends the operator to the wrong
-  // account and the wrong status page.
-  const cli = provider === "codex" ? "Codex" : "Claude Code";
-  const vendor = provider === "codex" ? "Codex" : "Claude";
+  // The CLI that refused, by name: a Codex run's refusal reported as Claude's
+  // sends the operator to the wrong account and the wrong status page, and a
+  // local run's to an account it never used.
+  const cli = provider === "codex" ? "Codex" : provider === "local" ? "Pi" : "Claude Code";
+  const vendor = provider === "codex" ? "Codex" : provider === "local" ? "the local server" : "Claude";
   switch (cause) {
     // Named as attempts rather than as the wall, because those are different
     // facts and the operator's next move differs. The allowance may well have
@@ -2694,7 +2705,12 @@ const SESSION_CANNOT_CONTINUE = [
  * Codex (d91c2cc31).
  */
 function handResumeCommand(provider: RunProviderDTO | null, sessionId: string): string {
-  return provider === "codex" ? `codex resume ${sessionId}` : `claude --resume ${sessionId}`;
+  if (provider === "codex") return `codex resume ${sessionId}`;
+  // A local session is a Pi session in the local store. A cycle's own config
+  // directory is gone once it ends, so a resume by hand names the store and
+  // the session and leaves the server and model to whoever types it.
+  if (provider === "local") return `pi --session-dir ${PI_SESSIONS_DIR} --session ${sessionId}`;
+  return `claude --resume ${sessionId}`;
 }
 
 /**
@@ -2720,7 +2736,7 @@ export function exitStopReason(
   cliSentence: string | null = null,
 ): string {
   const codex = provider === "codex";
-  const cli = RUN_PROVIDER_LABEL[codex ? "codex" : "claude"];
+  const cli = provider === "local" ? "Pi" : RUN_PROVIDER_LABEL[codex ? "codex" : "claude"];
   if (resumeTarget === null) {
     // Quoted, because the sentence can end in a path or a flag and a full stop
     // after it would read as part of one.
@@ -2728,7 +2744,7 @@ export function exitStopReason(
       ? `${cli} exited with code ${exitCode} and said: “${cliSentence}”.`
       : `${cli} exited with code ${exitCode}.`;
   }
-  if (!codex && cliSentence !== null && SESSION_CANNOT_CONTINUE.some((s) => cliSentence.includes(s))) {
+  if (!codex && provider !== "local" && cliSentence !== null && SESSION_CANNOT_CONTINUE.some((s) => cliSentence.includes(s))) {
     return `${cli} cannot resume this run's session ${resumeTarget} (exit ${exitCode}), and picking the run up again or resuming it by hand would end the same way. Its work is still on disk. To start the task over, use “Start another like this” on this run's page: it opens the new-run form with the same task, folder and limits. ${cli} said: “${cliSentence}”.`;
   }
   const command = handResumeCommand(provider, resumeTarget);
@@ -2750,7 +2766,7 @@ export function changedSessionNotice(
   resumeTarget: string,
   reportedSessionId: string,
 ): string {
-  const cli = RUN_PROVIDER_LABEL[provider === "codex" ? "codex" : "claude"];
+  const cli = provider === "local" ? "Pi" : RUN_PROVIDER_LABEL[provider === "codex" ? "codex" : "claude"];
   return `This work cycle asked to resume session ${resumeTarget}, and ${cli} reported session ${reportedSessionId}. Later cycles will continue ${reportedSessionId}.`;
 }
 
@@ -8741,22 +8757,21 @@ export function pythonCacheEnv(cwd: string): Record<string, string> {
 }
 
 /**
- * The environment a work cycle is spawned with: `childEnv`'s, with a local
- * cycle's server and token over it.
+ * The environment a work cycle is spawned with: `childEnv`'s, turned into a Pi
+ * cycle's for a local run (`piCycleEnv`).
  *
  * One function for `runIteration`'s spawn and for the `cycleEnvPins` the run
- * loop puts on that cycle's argv, so the pins name the endpoint the cycle was
- * actually given. A local cycle's is its own server, and pinned off
- * `childEnv()` alone it would be sent to Anthropic under a model id Anthropic
- * does not have. The extras differ between the two calls and none of them sets
- * a pinned variable.
+ * loop puts on a Claude cycle's argv, so the pins name the endpoint the cycle
+ * was actually given. `piDeniedEnv` is null for every cycle that is not Pi's,
+ * and for a Pi cycle the managed policy's `credentials.envVars` — which nothing
+ * but this strip keeps from it.
  */
 export function cycleEnv(
   extra: Record<string, string>,
-  local: { signIn: LocalSignIn; model: string } | null,
+  piDeniedEnv: readonly string[] | null,
 ): NodeJS.ProcessEnv {
   const env = childEnv(extra);
-  return local ? localCycleEnv(env, local.signIn, local.model) : env;
+  return piDeniedEnv !== null ? piCycleEnv(env, piDeniedEnv) : env;
 }
 
 /**
@@ -8852,7 +8867,9 @@ export function cycleTelemetryEnv(
   adapter: CycleAdapter,
   required: boolean,
 ): Record<string, string> {
-  return adapter === CODEX_ADAPTER ? {} : telemetryEnv(runId, required);
+  // A Pi cycle exports nothing either, and the capability would reach an agent
+  // that can print its environment; `piCycleEnv` strips `OTEL_*` as well.
+  return adapter === CODEX_ADAPTER || adapter === PI_ADAPTER ? {} : telemetryEnv(runId, required);
 }
 
 /**
@@ -9231,6 +9248,21 @@ const CODEX_ADAPTER: CycleAdapter = Object.freeze({
 });
 
 /**
+ * Pi, the third adapter, and every local run's.
+ *
+ * Its executable is **bubblewrap**, not Pi: `buildPiArgs` puts the sandbox's
+ * argv first and Pi's command after it, so the whole Pi process — its
+ * in-process file tools, its extensions, every command — is inside the
+ * cycle's write set (`piSandboxArgs`). Spawning `PI_BIN` directly would leave
+ * only the uid drop between a local cycle and every repository on the mount.
+ */
+const PI_ADAPTER: CycleAdapter = Object.freeze({
+  bin: BWRAP_BIN,
+  buildArgs: buildPiArgs,
+  parseLine: handlePiStreamLine,
+});
+
+/**
  * The adapter this work cycle is spawned through.
  *
  * Called once per cycle, above the refusals that precede the charge and the argv
@@ -9255,9 +9287,9 @@ const CODEX_ADAPTER: CycleAdapter = Object.freeze({
  * from nothing while reporting that it had resumed.
  */
 export function selectCycleAdapter(provider: RunProviderDTO | null): CycleAdapter {
-  // `local` takes the Claude adapter on purpose: it is Claude Code with a
-  // different environment, which `runIteration` applies, not a third CLI.
-  return provider === "codex" ? CODEX_ADAPTER : CLAUDE_ADAPTER;
+  if (provider === "codex") return CODEX_ADAPTER;
+  if (provider === "local") return PI_ADAPTER;
+  return CLAUDE_ADAPTER;
 }
 
 /**
@@ -9310,7 +9342,7 @@ export function unmeasuredSpendNotice(
 ): string {
   const dollars =
     provider === "local"
-      ? "This run went to a local model, which Claude Code has no price for, so its spend is unknown rather than $0."
+      ? "This run went to a local model, which nothing here has a price for, so its spend is unknown rather than $0."
       : `This run was spawned as ${RUN_PROVIDER_LABEL[provider ?? "claude"]}, which reports no cost, so its spend is unknown rather than $0.`;
   if (!cutShort && bankedTokens <= 0) return `${dollars} Its token count is measured.`;
   if (provider !== "codex") {
@@ -9374,10 +9406,10 @@ export function runIteration(
   // survives a default: a call site that says nothing must get the narrowest
   // credential, never the widest. The run loop always passes one.
   githubToken: string = "",
-  // Set for a local-provider cycle, and the whole of what makes it one: the
-  // adapter is Claude's, so without this the cycle would go to Anthropic under
-  // a model id Anthropic does not have. `localProvider.ts` says what it changes.
-  local: { signIn: LocalSignIn; model: string } | null = null,
+  // Set for a Pi cycle only: the managed policy's denied environment variables,
+  // which `cycleEnv` strips with everything `piCycleEnv` strips. Null for
+  // every other adapter, and for a call site that says nothing.
+  piDeniedEnv: readonly string[] | null = null,
   // What this child's first `result` row is measured from. Display only, so
   // it is defaulted: omitting it measures from zero, which is right for a
   // child that resumed nothing and overstates only the feed for one that did.
@@ -9414,8 +9446,11 @@ export function runIteration(
     // it points at. Only the
     // list: whether the cycle is spawned at all is the run loop's containment
     // check's decision, and this does not revisit it.
+    //
+    // Nor a Pi cycle's: its sandbox is this app's bubblewrap, which binds no
+    // placeholder anywhere, so the fill would only litter the checkout.
     let mountPoints: MountPointResult = { created: [], problems: [] };
-    if (adapter !== CODEX_ADAPTER) {
+    if (adapter !== CODEX_ADAPTER && adapter !== PI_ADAPTER) {
       const slotStands = !cwdIsSlot || isSlotDirectory(cwd);
       if (!slotStands) {
         log(runId, `Sandbox mount points were not created in this cycle's checkout: ${slotGoneReason(cwd)}.`);
@@ -9473,7 +9508,7 @@ export function runIteration(
         ...knowledgeEnv(getRun(runId)?.knowledge ?? null, getSettings().runAutoMemory),
         ...pythonCacheEnv(cwd),
       },
-      local,
+      adapter === PI_ADAPTER ? (piDeniedEnv ?? []) : null,
     );
     const child: AgentProcess = spawn(launcher.command, [...launcher.args, ...args], {
       cwd,
@@ -9715,7 +9750,7 @@ export function runIteration(
       interruptRun(runId, {
         kind: "deadline",
         reason:
-          `No output from Claude Code for ${fmtDuration(allowedMs)}${subagentNote}, ` +
+          `No output from ${adapter === CODEX_ADAPTER ? "Codex" : adapter === PI_ADAPTER ? "Pi" : "Claude Code"} for ${fmtDuration(allowedMs)}${subagentNote}, ` +
           `so this work cycle was ended. A cycle that has stopped reporting is not ` +
           `going to finish on its own, and one left running holds this run's folder ` +
           `and its place in the queue until the server restarts.`,
@@ -11291,6 +11326,233 @@ function settleCodexNotice(acc: IterationResult): void {
 }
 
 /**
+ * One line of a Pi cycle's `--mode json` stdout, folded into the cycle's totals.
+ *
+ * Read off events measured on Pi 1.7.0 against Splash (2026-11-28) and Pi's
+ * json.md, the same way `handleCodexStreamLine` reads Codex's:
+ *
+ * - The **session header** names the session, once, first.
+ * - **`message_end`** carries each completed message whole. An assistant one is
+ *   the turn's text, its usage and its stop reason; the `message_update` deltas
+ *   before it are skipped, because a row per delta would fill `run_events` and
+ *   their usage stays zero until the end on a server that reports it late.
+ * - A server error is **not** a non-zero exit: Pi exits 0 with the failed turn
+ *   as an assistant message whose `stopReason` is `error` (measured against a
+ *   refused connection), after up to three retries of its own. So the error is
+ *   latched off that message, and a later turn that completed clears it — last
+ *   write wins, `handleCodexStreamLine`'s rule for retry notices.
+ * - **`agent_settled`** is the terminal event, not `agent_end`, which retries
+ *   and compaction can follow. A cycle killed by `SIGINT` exits 130 without one
+ *   (measured), so `sawResult` stays false and the loop reads it as a cycle that
+ *   did not finish, as it does a killed Claude cycle.
+ *
+ * Tool calls are written at `tool_execution_start` under Claude Code's names
+ * and with its `file_path` (`piToolForLog`), because the touched-files reading
+ * and the feed key on those; only a failed result is written, `toolResultFailures`'
+ * rule that `run_events` records failures rather than every output.
+ *
+ * Money stays zero, `providerReportsSpend`'s rule: Pi's own `cost` is computed
+ * from the zero rates `piModelsJson` writes, so it is not a reading.
+ */
+function handlePiStreamLine(
+  runId: string,
+  line: string,
+  acc: IterationResult,
+  onSession: (sessionId: string) => void,
+) {
+  let ev: Record<string, unknown>;
+  try {
+    ev = JSON.parse(line);
+  } catch {
+    // Pi's stdout is reserved for JSONL (its json.md), so this is the format
+    // moving; the bytes are the only evidence there is.
+    log(runId, line, { stream: "stdout" });
+    return;
+  }
+  const type = String(ev.type ?? "");
+  switch (type) {
+    case "session": {
+      const sessionId = ev.id;
+      if (typeof sessionId === "string" && sessionId && sessionId !== acc.sessionId) {
+        acc.sessionId = sessionId;
+        onSession(sessionId);
+      }
+      return;
+    }
+
+    // Known and carrying nothing this app reads; named so that they are not
+    // reported as unrecognised. `message_update` is every streamed delta.
+    case "message_update":
+    case "message_start":
+    case "agent_start":
+    case "agent_end":
+    case "turn_start":
+    case "tool_execution_update":
+    case "queue_update":
+    case "entry_appended":
+    case "session_info_changed":
+    case "thinking_level_changed":
+    case "summarization_retry_scheduled":
+    case "summarization_retry_attempt_start":
+    case "summarization_retry_finished":
+    case "compaction_start":
+      return;
+
+    case "turn_end":
+      acc.resultTurns = (acc.resultTurns ?? 0) + 1;
+      return;
+
+    case "message_end": {
+      const message = (ev.message ?? {}) as Record<string, unknown>;
+      if (message.role !== "assistant") return;
+      const usage = (message.usage ?? {}) as Record<string, unknown>;
+      const n = (v: unknown) => (typeof v === "number" ? v : 0);
+      // The four fields a request is billed in, as the Claude parser sums them.
+      // `reasoning` is already inside `output` (Pi's message-types.md), and
+      // `totalTokens` is these four, so neither is added.
+      acc.tokens += n(usage.input) + n(usage.output) + n(usage.cacheRead) + n(usage.cacheWrite);
+      // The resident window of this turn, last one wins: `startsFresh` asks what
+      // resuming would cost, which is the state the last turn left.
+      const window = n(usage.input) + n(usage.cacheRead) + n(usage.cacheWrite);
+      if (window > 0) acc.contextTokens = window;
+
+      const stopReason = String(message.stopReason ?? "");
+      if (stopReason === "error" || stopReason === "aborted") {
+        const errorMessage = typeof message.errorMessage === "string" ? message.errorMessage : stopReason;
+        acc.isError = true;
+        acc.apiError = errorMessage;
+        acc.errorText = errorMessage;
+        return;
+      }
+      // A turn that completed retires whatever an earlier attempt latched.
+      acc.isError = false;
+      acc.apiError = null;
+      acc.errorText = null;
+      const blocks = Array.isArray(message.content) ? message.content : [];
+      for (const block of blocks as Array<Record<string, unknown>>) {
+        if (block?.type !== "text" || typeof block.text !== "string" || !block.text.trim()) continue;
+        acc.finalText = block.text;
+        emit({ runId, ts: Date.now(), kind: "assistant", payload: { text: block.text } });
+      }
+      return;
+    }
+
+    case "tool_execution_start": {
+      const id = typeof ev.toolCallId === "string" ? ev.toolCallId : "";
+      const tool = piToolForLog(String(ev.toolName ?? "tool"), ev.args);
+      if (id) acc.toolCalls.set(id, { name: tool.name, command: toolArgs(tool.input) });
+      const stored = clipToolInput(tool.input);
+      emit({
+        runId,
+        ts: Date.now(),
+        kind: "tool",
+        payload: {
+          name: tool.name,
+          input: stored.input,
+          ...(stored.truncatedFrom !== undefined ? { truncatedFrom: stored.truncatedFrom } : {}),
+        },
+      });
+      return;
+    }
+
+    case "tool_execution_end": {
+      if (ev.isError !== true) return;
+      const id = typeof ev.toolCallId === "string" ? ev.toolCallId : "";
+      const call = id ? acc.toolCalls.get(id) : undefined;
+      const result = (ev.result ?? {}) as Record<string, unknown>;
+      emit({
+        runId,
+        ts: Date.now(),
+        kind: "tool_error",
+        payload: {
+          name: call?.name ?? String(ev.toolName ?? "tool"),
+          command: call?.command ?? "",
+          text: toolResultText(result.content),
+          toolUseId: id,
+        },
+      });
+      return;
+    }
+
+    case "compaction_end": {
+      // Read off the stream, which a Claude cycle's compactions never were for a
+      // local run: those were looked for in the meters' transcripts, where a
+      // local session is not.
+      const outcome = (ev.result ?? null) as Record<string, unknown> | null;
+      const reason = typeof ev.reason === "string" ? ev.reason : "threshold";
+      const before = typeof outcome?.tokensBefore === "number" ? outcome.tokensBefore : null;
+      const after = typeof outcome?.estimatedTokensAfter === "number" ? outcome.estimatedTokensAfter : null;
+      log(
+        runId,
+        outcome
+          ? `Pi compacted this conversation (${reason})${
+              before !== null && after !== null
+                ? `: about ${before.toLocaleString("en-US")} tokens before and ${after.toLocaleString("en-US")} after`
+                : ""
+            }.`
+          : `Pi could not compact this conversation (${reason}): ${String(ev.errorMessage ?? (ev.aborted ? "aborted" : "no reason given"))}.`,
+        { stream: "stdout" },
+      );
+      return;
+    }
+
+    case "auto_retry_start":
+      log(
+        runId,
+        `Pi is retrying a request to the local server (attempt ${String(ev.attempt ?? "?")} of ${String(ev.maxAttempts ?? "?")}): ${String(ev.errorMessage ?? "")}`,
+        { stream: "stdout" },
+      );
+      return;
+
+    case "auto_retry_end":
+      if (ev.success === false) {
+        const finalError = typeof ev.finalError === "string" ? ev.finalError : "the local server did not answer";
+        acc.isError = true;
+        acc.apiError = finalError;
+        acc.errorText = finalError;
+      }
+      return;
+
+    case "agent_settled":
+      acc.sawResult = true;
+      acc.subtype = acc.isError ? "error" : ev.aborted === true ? "aborted" : "success";
+      return;
+
+    default:
+      noteUnknownStreamEvent(runId, "Pi", type, ev, acc);
+  }
+}
+
+/**
+ * A Pi tool call as the log and the touched-files reading name a Claude one:
+ * `Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`, `LS`, with the path as
+ * `file_path`. Pi's own input is kept beside it, so nothing it said is lost.
+ * An MCP tool is `mcp__<server>__<tool>` in both CLIs and passes unchanged.
+ */
+export function piToolForLog(name: string, args: unknown): { name: string; input: unknown } {
+  const input = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
+  const withPath = () => (typeof input.path === "string" ? { file_path: input.path, ...input } : input);
+  switch (name) {
+    case "read":
+      return { name: "Read", input: withPath() };
+    case "write":
+      return { name: "Write", input: withPath() };
+    case "edit":
+      return { name: "Edit", input: withPath() };
+    case "bash":
+      return { name: "Bash", input };
+    case "grep":
+      return { name: "Grep", input };
+    case "find":
+      return { name: "Glob", input };
+    case "ls":
+      return { name: "LS", input };
+    default:
+      return { name, input: args };
+  }
+}
+
+/**
  * Interpret one line of `codex exec --json` output.
  *
  * A different vocabulary from `handleStreamLine`'s and not a translation of it.
@@ -11891,6 +12153,9 @@ type RunTaskboardDelivery =
   // A Codex cycle's: the same token in a headers file its MCP client reads
   // through `http_headers_helper`, written and removed like the config above.
   | { kind: "headers"; headersPath: string }
+  // A Pi cycle's: the token itself, which `preparePiCycleDir` writes into the
+  // cycle's own `mcp.json` and `releasePiCycleDir` removes with it.
+  | { kind: "pi"; token: string }
   | { kind: "unavailable"; reason: string };
 
 /**
@@ -11917,6 +12182,7 @@ function prepareRunTaskboard(
     // The same capability, in the shape each CLI reads: a Claude cycle's
     // `--mcp-config` file, or the headers file a Codex cycle's helper reads.
     // Revoked by the same `revokeRunCapabilities` in `startRun`'s `finally`.
+    if (provider === "local") return { kind: "pi", token: mintRunCapability(runId) };
     if (provider === "codex") {
       const headersPath = writeMcpHeaders(mintRunCapability(runId), null);
       // The helper is one string the CLI splits into a command and its
@@ -11934,9 +12200,7 @@ function prepareRunTaskboard(
     }
     return {
       kind: "ready",
-      mcpConfigPath: writeMcpConfig(mintRunCapability(runId), null, {
-        alwaysLoad: provider === "local",
-      }),
+      mcpConfigPath: writeMcpConfig(mintRunCapability(runId), null),
     };
   } catch (err) {
     return {
@@ -12341,10 +12605,10 @@ export async function startRun(id: string): Promise<void> {
       log(
         id,
         signIn
-          ? `This run's work cycles go to ${signIn.baseUrl} as ${run.model ?? signIn.model}, not to Anthropic. Their spend is unknown rather than $0, and the branch cannot land or be delivered until a frontier model's review approves it. ${
+          ? `This run's work cycles run in Pi inside this install's sandbox and go to ${signIn.baseUrl} as ${run.model ?? signIn.model}, not to Anthropic. Their spend is unknown rather than $0, and the branch cannot land or be delivered until a frontier model's review approves it. Pi carries no Claude Code plugins, hooks or sub-agents. ${
               signIn.contextTokens === null
-                ? "No context window was given at sign-in, so Claude Code assumes 200,000 tokens and compacts against that."
-                : `Claude Code is told the model's context window is ${signIn.contextTokens.toLocaleString("en-US")} tokens and compacts against that.`
+                ? `No context window was given at sign-in, so Pi assumes ${PI_DEFAULT_CONTEXT_TOKENS.toLocaleString("en-US")} tokens and compacts against that.`
+                : `Pi is told the model's context window is ${signIn.contextTokens.toLocaleString("en-US")} tokens and compacts against that.`
             }`
           : "This run is a local-model run and the local provider is signed out, so its next work cycle will be refused. Sign in under Settings.",
       );
@@ -12465,7 +12729,7 @@ export async function startRun(id: string): Promise<void> {
     // wins over the app's rule, and nothing else would say a run's agent waits
     // for its sub-agents for a length of time nobody set on the run.
     const operatorWait = operatorBackgroundWait(process.env);
-    if (operatorWait !== null && run.provider !== "codex") {
+    if (operatorWait !== null && run.provider !== "codex" && run.provider !== "local") {
       log(
         id,
         `${BACKGROUND_WAIT_ENV}=${operatorWait} is set on this container, so each ` +
@@ -12716,16 +12980,21 @@ export async function startRun(id: string): Promise<void> {
       // just used. Claude Code's tree only: a Codex session is not one of its transcripts, and a local cycle
       // writes under its own config directory. Above the pre-spawn re-check
       // because this awaits a walk, and a Stop pressed during it must still win.
+      //
+      // A local cycle's session is a Pi session file in its own store, looked up
+      // the way `buildPiArgs` will hand it over, so a store that lost it reads
+      // as gone here rather than as a fresh session answering a continuation.
       if (
         sessionId !== null &&
         cyclesThisSegment === 0 &&
         run.provider !== "codex" &&
-        run.provider !== "local" &&
-        (await sessionTranscriptPresence(sessionId)) === "absent"
+        (run.provider === "local"
+          ? piSessionFile(sessionId) === null
+          : (await sessionTranscriptPresence(sessionId)) === "absent")
       ) {
         log(
           id,
-          `Claude Code no longer has the transcript of this run's session (${sessionId}), so this work cycle starts over from the task instead of resuming it. The work so far is still on disk.`,
+          `${run.provider === "local" ? "Pi" : "Claude Code"} no longer has the transcript of this run's session (${sessionId}), so this work cycle starts over from the task instead of resuming it. The work so far is still on disk.`,
         );
         adoptSession(null);
         // Text this app resolved for that session — a pushback, a restart or
@@ -12843,7 +13112,15 @@ export async function startRun(id: string): Promise<void> {
             "Refusing to spawn a local-model work cycle: the local provider is signed out. Sign in under Settings and reopen the run.",
           );
         }
-        ensureLocalConfigDir();
+        // Before the charge, like the sign-in: an install that cannot confine a
+        // Pi cycle refuses every one of them, and `piSandboxRefusal` says why.
+        // The per-run write set is checked again at the argv, where it exists.
+        const refusal = piSandboxRefusal({
+          confinement: currentSandbox().state,
+          restrictsEgress: currentManagedConfinement().restrictsEgress,
+          writableRoots: [],
+        });
+        if (refusal) throw new Error(`Refusing to spawn a local-model work cycle: ${refusal}`);
         local = { signIn, model: run.model ?? signIn.model };
       }
 
@@ -12927,11 +13204,11 @@ export async function startRun(id: string): Promise<void> {
         adoptSession(null);
       }
 
-      // Read for a Claude Code cycle only: a Codex cycle's stream has no such
-      // events, so the answer would be null at the price of a query.
+      // Read for a Claude Code cycle only: a Codex or Pi cycle's stream has no
+      // such events, so the answer would be null at the price of a query.
       const backgroundNotice = handedBack
         ? handedBack.backgroundNotice
-        : run.provider === "codex"
+        : run.provider === "codex" || run.provider === "local"
           ? null
           : previousCycleStoppedTasksNotice(id);
       handedBack = null;
@@ -13268,7 +13545,7 @@ export async function startRun(id: string): Promise<void> {
       // `adapter` is the one chosen above, off the row rather than off anything
       // in this segment's own state, so a run picked up after a restart is
       // spawned as what it was created as.
-      const args = adapter.buildArgs({
+      const argOptions: Parameters<CycleAdapter["buildArgs"]>[0] = {
         prompt,
         model: local ? local.model : run.model,
         permissionMode: budget.permissionMode ?? "acceptEdits",
@@ -13388,7 +13665,7 @@ export async function startRun(id: string): Promise<void> {
         // `.claude/settings.json` can otherwise send this cycle's credential,
         // and the usage figures, to a host the repository names.
         // `PINNED_CYCLE_ENV` has the measurements.
-        envPins: cycleEnvPins(cycleEnv({}, local)),
+        envPins: cycleEnvPins(cycleEnv({}, null)),
         // The same temporary directory `writeSet` names, and for the same
         // reason in the file tools' terms: it is where scratch goes, and the
         // overlay refuses every file-tool write outside a working directory.
@@ -13405,7 +13682,50 @@ export async function startRun(id: string): Promise<void> {
         // `codex exec` resolves its workspace — and therefore what
         // `workspace-write` grants — from `-C`.
         workDir,
-      });
+      };
+
+      // A local cycle's Pi: its own config directory, written now, and the
+      // sandbox its whole process runs in, built from the same write set and
+      // read boundary a Claude cycle's `Bash` is handed above. Declared out
+      // here so the `finally` below removes the directory on every path.
+      let piDir: PiCycleDir | null = null;
+      if (adapter === PI_ADAPTER && local) {
+        const writableRoots = argOptions.writableRoots ?? null;
+        const managed = currentManagedConfinement();
+        const refusal = piSandboxRefusal({ confinement, restrictsEgress: managed.restrictsEgress, writableRoots });
+        if (refusal || writableRoots === null) {
+          throw new Error(`Refusing to spawn a local-model work cycle: ${refusal ?? "it has no write set"}`);
+        }
+        const sessionFile = sessionId === null ? null : piSessionFile(sessionId);
+        if (sessionId !== null && sessionFile === null) {
+          // Checked before the prompt on a segment's first cycle; this is a
+          // session that vanished between two cycles of one segment. Refused
+          // rather than started fresh: the prompt already built is a
+          // continuation, and answered with no conversation behind it the
+          // cycle would do something nobody asked for.
+          throw new Error(
+            `Refusing to spawn a local-model work cycle: Pi's session ${sessionId} is no longer in ${PI_SESSIONS_DIR}.`,
+          );
+        }
+        piDir = preparePiCycleDir({
+          signIn: local.signIn,
+          model: local.model,
+          placeholderToken: LOCAL_TOKEN_PLACEHOLDER,
+          mcpToken: taskboard.kind === "pi" ? taskboard.token : null,
+          appendedPrompt: piSystemPrompt(argOptions, taskboard.kind === "pi"),
+          gatePatterns: piGatePatterns(piCycleDenials(argOptions)),
+        });
+        argOptions.pi = piCycleArgs({
+          piDir,
+          sessionFile,
+          writableRoots,
+          readBoundary: argOptions.readBoundary ?? null,
+          vault: argOptions.vaultSkill ?? null,
+          readsOnly: argOptions.permissionMode === "plan" || argOptions.permissionMode === "default",
+          managed,
+        });
+      }
+      const args = adapter.buildArgs(argOptions);
 
       // Captured before the spawn, because `adoptSession` may move `sessionId`
       // while the child is still running.
@@ -13558,7 +13878,7 @@ export async function startRun(id: string): Promise<void> {
           },
           run.isolation === "worktree",
           github.token,
-          local,
+          local ? currentManagedConfinement().credentialEnvVars : null,
           // The baseline `cycleSpendOf` banks this cycle against below, handed
           // over so the feed's "cycle done" row agrees with it.
           resumeTarget !== null && sessionCostUSD !== null
@@ -13567,7 +13887,7 @@ export async function startRun(id: string): Promise<void> {
           // Worked out at the spawn, where the remainder of a time limit is
           // known, and never for Codex, whose CLI has no such wait. `startedAt`
           // and `pausedMs` are the very figures the duration guard reads.
-          run.provider === "codex"
+          run.provider === "codex" || run.provider === "local"
             ? null
             : backgroundWaitCeiling({
                 operatorValue: operatorBackgroundWait(process.env),
@@ -13603,6 +13923,10 @@ export async function startRun(id: string): Promise<void> {
         // disk is a live capability a sibling agent sharing this uid could read.
         if (taskboard.kind === "ready") removeMcpConfig(taskboard.mcpConfigPath);
         if (taskboard.kind === "headers") removeMcpConfig(taskboard.headersPath);
+        if (piDir) {
+          const left = releasePiCycleDir(piDir.dir);
+          if (left) log(id, `After this local work cycle: ${left}`);
+        }
         // After `endCodexCycle`, which reads the rollout through the shared
         // home rather than this one. A cycle that started a thread keeps its
         // home as the anchor of the path Codex recorded for it, which a resume
@@ -13634,7 +13958,7 @@ export async function startRun(id: string): Promise<void> {
       // handled, because the refund below reads it too and so does
       // `incompleteIteration`.
       const startupSentence =
-        run.provider === "codex" ? null : startupFailureSentence(res);
+        run.provider === "codex" || run.provider === "local" ? null : startupFailureSentence(res);
       // Whether the CLI refused before it called the API, so the cycle the loop
       // charged at the spawn is handed back. `refusedWithoutApiCall` has the
       // measurements and the conditions.

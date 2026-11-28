@@ -800,7 +800,7 @@ describe("the local provider's sign-in", () => {
     server = http.createServer((req, res) => {
       sawAuth = req.headers.authorization;
       res.writeHead(answer, { "content-type": "application/json" });
-      res.end(answer === 200 ? JSON.stringify({ type: "message", content: [] }) : "{}");
+      res.end(answer === 200 ? JSON.stringify({ object: "chat.completion", choices: [] }) : "{}");
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as { port: number };

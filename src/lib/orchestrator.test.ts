@@ -169,7 +169,7 @@ const {
   SURVIVAL_TABLE_CLI_VERSION,
 } = require("./orchestrator") as typeof import("./orchestrator");
 
-const { CLAUDE_BIN, CLAUDE_CONFIG_DIR, CODEX_BIN, WORKSPACE_MOUNTS, selectGithubToken } =
+const { BWRAP_BIN, CLAUDE_BIN, CLAUDE_CONFIG_DIR, CODEX_BIN, WORKSPACE_MOUNTS, selectGithubToken } =
   require("./config") as typeof import("./config");
 const { CODEX_FORBIDDEN_COMMANDS, codexRulesText } =
   require("./codexRules") as typeof import("./codexRules");
@@ -188,8 +188,7 @@ const { authEnv } = require("./claudeAuth") as typeof import("./claudeAuth");
 const { verifyEnv } = require("./landGate") as typeof import("./landGate");
 const { gitEnv } = require("./git") as typeof import("./git");
 const { cycleOutputs } = require("./cycles") as typeof import("./cycles");
-const { localCycleEnv } =
-  require("./localProvider") as typeof import("./localProvider");
+const { piCycleEnv } = require("./piCycle") as typeof import("./piCycle");
 const { cycleEnvPins, PINNED_CYCLE_ENV } =
   require("./cycleInvocation") as typeof import("./cycleInvocation");
 
@@ -2213,9 +2212,16 @@ describe("rate limits, apart from the rest", () => {
     assert.doesNotMatch(codexResume, /claude/i);
     assert.doesNotMatch(codexExit, /claude/i);
 
-    // The Claude sentences are unchanged, and a local run is still Claude Code
-    // — `refusalStopReason`'s rule — so neither is sent to the Codex CLI.
-    for (const provider of ["claude", "local", null] as const) {
+    // A local run is Pi's, and its hand command opens the local store; sent to
+    // `claude --resume` it would open the operator's Claude sessions.
+    assert.equal(exitStopReason("local", 2, null), "Pi exited with code 2.");
+    const localResume = exitStopReason("local", 2, "sess-1");
+    assert.match(localResume, /^Could not resume this run's Pi session \(exit 2\)\./);
+    assert.match(localResume, /pi --session-dir \S+ --session sess-1$/);
+    assert.doesNotMatch(localResume, /claude/i);
+
+    // The Claude sentences are unchanged, and neither is sent to the Codex CLI.
+    for (const provider of ["claude", null] as const) {
       assert.equal(exitStopReason(provider, 2, null), "Claude Code exited with code 2.");
       assert.equal(
         exitStopReason(provider, 2, "sess-1"),
@@ -2237,8 +2243,8 @@ describe("rate limits, apart from the rest", () => {
     );
     assert.doesNotMatch(codex, /Claude Code/);
 
-    // A local run is still Claude Code, as in `exitStopReason`.
-    for (const provider of ["claude", "local", null] as const) {
+    assert.match(changedSessionNotice("local", "sess-1", "sess-2"), /and Pi reported session sess-2/);
+    for (const provider of ["claude", null] as const) {
       assert.equal(
         changedSessionNotice(provider, "sess-1", "sess-2"),
         "This work cycle asked to resume session sess-1, and Claude Code reported session sess-2. Later cycles will continue sess-2.",
@@ -4216,16 +4222,21 @@ describe("cycleEnvPins — the endpoint a checkout's settings cannot move", () =
       else process.env.HTTPS_PROXY = previous;
     }
 
-    const signIn = {
-      baseUrl: "http://192.168.1.5:1234",
-      token: null,
-      model: "qwen",
-      contextTokens: null,
-      resolvesToolReferences: false,
-      signedInAt: 0,
-    };
-    const local = cycleEnvPins(cycleEnv({}, { signIn, model: "qwen" }));
-    assert.equal(local.ANTHROPIC_BASE_URL, "http://192.168.1.5:1234");
+    // A Pi cycle's environment carries no Anthropic variable at all: its
+    // endpoint is its `models.json`, and a credential with no reader left is
+    // still one the agent can print.
+    const previousKey = process.env.ANTHROPIC_API_KEY;
+    process.env.ANTHROPIC_API_KEY = "sk-ant-account-key";
+    try {
+      const local = cycleEnv({}, []);
+      assert.equal(local.ANTHROPIC_API_KEY, undefined);
+      assert.equal(local.ANTHROPIC_BASE_URL, undefined);
+      assert.equal(local.PI_OFFLINE, "1");
+      assert.equal(cycleEnv({}, null).ANTHROPIC_API_KEY, "sk-ant-account-key");
+    } finally {
+      if (previousKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = previousKey;
+    }
   });
 });
 
@@ -6805,13 +6816,6 @@ describe("every env that spawns claude — no session may reach another", () => 
       // `childEnv`'s extras land after its strip and win every key they name,
       // which is why this one key has to land after them.
       "childEnv with an extra naming the key": () => childEnv({ [KEY]: "1" }),
-      "a local cycle's env over childEnv": () =>
-        localCycleEnv(
-          childEnv(),
-          { baseUrl: "http://127.0.0.1:1234", token: null, contextTokens: null, resolvesToolReferences: false },
-          "m",
-          "/c",
-        ),
       chatEnv,
       reviewEnv,
       authEnv,
@@ -6838,18 +6842,10 @@ describe("childEnv — how long a work cycle waits for its background tasks", ()
     else process.env[KEY] = previous;
   });
 
-  it("reaches a Claude cycle and a local cycle alike", () => {
+  it("reaches a Claude cycle, and not a Pi cycle, which has no background sub-agents", () => {
     delete process.env[KEY];
     assert.equal(childEnv({ [KEY]: "90000" })[KEY], "90000");
-    assert.equal(
-      localCycleEnv(
-        childEnv({ [KEY]: "0" }),
-        { baseUrl: "http://127.0.0.1:1234", token: null, contextTokens: null, resolvesToolReferences: false },
-        "m",
-        "/c",
-      )[KEY],
-      "0",
-    );
+    assert.equal(piCycleEnv(childEnv({ [KEY]: "0" }))[KEY], undefined);
   });
 
   it("is not set by childEnv itself, which every child shares", () => {
@@ -7095,7 +7091,9 @@ describe("telemetryEnv — what the exporter authenticates with", () => {
     // never gets `required`, but `settings.telemetryForRuns` would hand it the
     // capability all the same, and its only use there is posting forged records.
     assert.deepEqual(cycleTelemetryEnv("run-codex", selectCycleAdapter("codex"), true), {});
-    for (const provider of [null, "claude", "local"] as const) {
+    // Nor to a Pi cycle, whose agent could print the capability and post with it.
+    assert.deepEqual(cycleTelemetryEnv("run-local", selectCycleAdapter("local"), true), {});
+    for (const provider of [null, "claude"] as const) {
       assert.match(
         cycleTelemetryEnv("run-claude", selectCycleAdapter(provider), true)
           .OTEL_EXPORTER_OTLP_HEADERS ?? "",
@@ -10263,5 +10261,311 @@ describe("isRunStatus", () => {
     assert.equal(isRunStatus("Failed"), false);
     assert.equal(isRunStatus(null), false);
     assert.equal(isRunStatus(7), false);
+  });
+});
+
+/**
+ * A local cycle's argv. Every way of getting it wrong is silent: a mode that
+ * widened runs every command where Claude refused it, a board without its tool
+ * pattern is connected and never offered, a Claude-only flag fails nothing in
+ * Pi's parser until it is read as a prompt, and a cycle spawned without the
+ * sandbox in front of Pi confines nothing.
+ */
+describe("buildPiArgs", () => {
+  const { buildPiArgs, PI_TOOLS, piSystemPrompt, codexPromptPreamble } =
+    require("./cycleInvocation") as typeof import("./cycleInvocation");
+  const pi = {
+    sandbox: ["--ro-bind", "/", "/", "--new-session", "--die-with-parent", "--"],
+    launcher: ["/usr/bin/node", "/pi/cli.js"],
+    agentDir: "/p/cycles/abc",
+    sessionDir: "/p/sessions",
+    sessionFile: null,
+    appendFile: "/p/cycles/abc/append-system-prompt.md",
+    gateFile: "/p/cycles/abc/uf-gate.js",
+    mcp: true,
+  };
+  const base = {
+    prompt: "do the thing",
+    model: "qwen3",
+    permissionMode: "acceptEdits" as const,
+    resumeSessionId: null,
+    isolated: true,
+    maxRunCostUSD: null,
+    spentGuardUSD: 0,
+    headroomUSD: null,
+    effort: "medium" as const,
+    pi,
+  };
+
+  it("pins the whole argv of a stock cycle, the sandbox first", () => {
+    assert.deepEqual(buildPiArgs(base), [
+      "--ro-bind", "/", "/", "--new-session", "--die-with-parent", "--",
+      "/usr/bin/node", "/pi/cli.js",
+      "--mode", "json", "--offline", "--no-approve",
+      "--agent-dir", "/p/cycles/abc",
+      "--session-dir", "/p/sessions",
+      "--provider", "uf-local", "--model", "qwen3",
+      "--thinking", "medium",
+      "-ne", "-e", "/p/cycles/abc/uf-gate.js", "-e", "builtin:mcp",
+      "-ns", "-np",
+      "--tools", "read,bash,edit,write,grep,find,ls,mcp__uf__*",
+      "--append-system-prompt", "/p/cycles/abc/append-system-prompt.md",
+      "--", "do the thing",
+    ]);
+  });
+
+  it("maps every permission mode onto a tool set, and never widens", () => {
+    for (const mode of ["plan", "default"] as const) {
+      for (const tool of ["bash", "edit", "write"]) {
+        assert.equal(PI_TOOLS[mode].includes(tool), false, `${mode} can ${tool}`);
+      }
+    }
+    assert.deepEqual([...PI_TOOLS.acceptEdits], [...PI_TOOLS.bypassPermissions]);
+    const tools = (mode: "plan" | "default" | "acceptEdits" | "bypassPermissions") => {
+      const args = buildPiArgs({ ...base, permissionMode: mode });
+      return args[args.indexOf("--tools") + 1];
+    };
+    assert.equal(tools("plan"), "read,grep,find,ls,mcp__uf__*");
+    assert.equal(tools("default"), "read,grep,find,ls,mcp__uf__*");
+  });
+
+  it("offers the board's tools only when the board is on, and contacts no server otherwise", () => {
+    const off = buildPiArgs({ ...base, pi: { ...pi, mcp: false } });
+    assert.equal(off.includes("builtin:mcp"), false);
+    assert.equal(off.includes("--no-mcp"), true);
+    assert.equal(off.some((a) => a.includes("mcp__")), false);
+  });
+
+  it("resumes by the session's file, and by nothing Pi could read as a new session", () => {
+    const file = "/p/sessions/2026-11-28T13-03-36-109Z_01a22241.jsonl";
+    const args = buildPiArgs({ ...base, resumeSessionId: "01a22241", pi: { ...pi, sessionFile: file } });
+    assert.equal(args[args.indexOf("--session") + 1], file);
+    for (const flag of ["--session-id", "--continue", "-c", "--resume", "-r"]) {
+      assert.equal(args.includes(flag), false, flag);
+    }
+  });
+
+  it("carries none of Claude Code's or Codex's flags", () => {
+    const args = buildPiArgs({
+      ...base,
+      envPins: { HTTPS_PROXY: "" },
+      writableRoots: ["/w"],
+      taskboard: { mcpConfigPath: "/x" },
+      lastMessageFile: "/l",
+      pluginDirs: ["/plugin"],
+    });
+    for (const flag of [
+      "-p", "--output-format", "--settings", "--max-budget-usd", "--include-hook-events", "--plugin-dir",
+      "--mcp-config", "--allowedTools", "--disallowedTools", "--permission-mode", "--effort",
+      "--add-dir", "--output-last-message", "exec",
+    ]) {
+      assert.equal(args.includes(flag), false, flag);
+    }
+  });
+
+  it("keeps a prompt that opens with @ from being read as a file to include", () => {
+    const args = buildPiArgs({ ...base, prompt: "@notes.txt summarise this" });
+    assert.equal(args.at(-1), " @notes.txt summarise this");
+    assert.equal(args.at(-2), "--");
+  });
+
+  it("loads the vault skill's directory, and nothing is discovered", () => {
+    const args = buildPiArgs({ ...base, vaultSkill: { pluginDir: "/skill/vault", vaultPath: "/vault" } });
+    assert.equal(args[args.indexOf("--skill") + 1], "/skill/vault/skills");
+    for (const flag of ["-ne", "-ns", "-np", "--no-approve", "--offline"]) assert.ok(args.includes(flag), flag);
+  });
+
+  it("refuses to build a cycle without its sandbox, or without the frozen model", () => {
+    assert.throws(() => buildPiArgs({ ...base, pi: null }), /without its Pi sandbox/);
+    assert.throws(() => buildPiArgs({ ...base, model: null }), /no model/);
+  });
+
+  it("appends the notice set a Codex cycle carries, the board's only with the board", () => {
+    // The same judgement as `codexPromptPreamble`: no delegation notice for a
+    // harness with no sub-agent tool, no rendering notice for a model declared
+    // text-only, no tmpdir notice about Claude's sandbox.
+    assert.equal(piSystemPrompt({}, true), codexPromptPreamble(null, true));
+    assert.equal(piSystemPrompt({}, false), codexPromptPreamble(null, false));
+    assert.notEqual(piSystemPrompt({}, true), piSystemPrompt({}, false));
+    const agent = { name: "reviewer", description: "d", prompt: "Review carefully.", model: null };
+    assert.match(piSystemPrompt({ agent }, false), /^You are working as the agent "reviewer"\.\n\nReview carefully\./);
+  });
+});
+
+describe("selectCycleAdapter — local runs are Pi's", () => {
+  it("spawns a local cycle through bubblewrap, with Pi's argv and parser, and nothing else through it", () => {
+    const { buildPiArgs } = require("./cycleInvocation") as typeof import("./cycleInvocation");
+    const local = selectCycleAdapter("local");
+    assert.equal(local.bin, BWRAP_BIN);
+    assert.equal(local.buildArgs, buildPiArgs);
+    assert.equal(Object.isFrozen(local), true);
+    assert.equal(selectCycleAdapter("local"), local);
+    for (const provider of ["claude", "codex", null] as const) {
+      assert.notEqual(selectCycleAdapter(provider), local);
+      assert.notEqual(selectCycleAdapter(provider).parseLine, local.parseLine);
+    }
+  });
+});
+
+/**
+ * Pi's `--mode json` stream, in the shapes measured on Pi 1.7.0 against Splash
+ * on 2026-11-28. A wrong reading here is a cycle that reports nothing, or —
+ * worse — one that reports success over a server that refused every request,
+ * which Pi exits 0 for.
+ */
+describe("handlePiStreamLine", () => {
+  const { parseLine } = selectCycleAdapter("local");
+  const fresh = () =>
+    ({
+      costUSD: 0,
+      tokens: 0,
+      contextTokens: 0,
+      sessionId: null,
+      finalText: "",
+      isError: false,
+      subagentNames: new Map(),
+      toolCalls: new Map(),
+      unknownEventTypes: new Set(),
+      sawResult: false,
+      subtype: null,
+      resultTurns: null,
+      apiError: null,
+      errorText: null,
+      stderrTail: "",
+    }) as Parameters<typeof parseLine>[2];
+  let seq = 0;
+  const run = (lines: unknown[]) => {
+    const runId = `pi-parse-${++seq}`;
+    db()
+      .prepare(
+        `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations, created_at, provider)
+         VALUES (?, ?, 'do the thing', 'running', '{}', 1, 0, ?, 'local')`,
+      )
+      .run(runId, `${ws}/Other`, Date.now() + seq);
+    const acc = fresh();
+    const sessions: string[] = [];
+    for (const line of lines) parseLine(runId, typeof line === "string" ? line : JSON.stringify(line), acc, (id) => sessions.push(id));
+    const { events } = runEvents(runId);
+    return {
+      acc,
+      sessions,
+      events,
+      logs: events.flatMap((e) => (e.kind === "log" ? [String((e.payload as { message: string }).message)] : [])),
+    };
+  };
+  const usage = (input: number, output: number, cacheRead: number) => ({
+    input, output, cacheRead, cacheWrite: 0, reasoning: 15, totalTokens: input + output + cacheRead,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  });
+  const assistant = (text: string, u = usage(219, 20, 2048), stopReason = "stop", extra: Record<string, unknown> = {}) => ({
+    type: "message_end",
+    message: {
+      role: "assistant",
+      content: [{ type: "thinking", thinking: "The user wants PONG." }, ...(text ? [{ type: "text", text }] : [])],
+      api: "openai-completions", provider: "uf-local", model: "qwen", usage: u, stopReason, ...extra,
+    },
+  });
+  const header = { type: "session", version: 3, id: "01a22241-04ad-73c8-af64-11062d00194e", cwd: "/w" };
+
+  it("takes the session header's id as the session id, once", () => {
+    const { acc, sessions } = run([header, { type: "agent_start" }, header]);
+    assert.equal(acc.sessionId, header.id);
+    assert.deepEqual(sessions, [header.id]);
+  });
+
+  it("sums the four billed fields of every assistant turn and keeps the last turn's window", () => {
+    const { acc } = run([
+      header,
+      { type: "message_end", message: { role: "user", content: "hi" } },
+      { type: "message_update", usage: usage(9, 9, 9), assistantMessageEvent: { type: "text_delta", delta: "P" } },
+      assistant("one", usage(1000, 50, 8000)),
+      assistant("two", usage(300, 20, 2000)),
+    ]);
+    assert.equal(acc.tokens, 1000 + 50 + 8000 + 300 + 20 + 2000);
+    assert.equal(acc.contextTokens, 2300);
+  });
+
+  it("writes each completed text once, and no row per streamed delta", () => {
+    const { acc, events } = run([
+      header,
+      { type: "message_update", usage: usage(0, 0, 0), assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "PO" } },
+      { type: "message_update", usage: usage(0, 0, 0), assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "NG" } },
+      assistant("PONG"),
+      { type: "turn_end" },
+      { type: "agent_end", messages: [], willRetry: false },
+      { type: "agent_settled", aborted: false },
+    ]);
+    assert.deepEqual(events.filter((e) => e.kind === "assistant").map((e) => (e.payload as { text: string }).text), ["PONG"]);
+    assert.equal(acc.finalText, "PONG");
+    assert.equal(acc.sawResult, true);
+    assert.equal(acc.subtype, "success");
+    assert.equal(acc.resultTurns, 1);
+    assert.equal(acc.isError, false);
+  });
+
+  it("reads a server that refused every attempt as an error, though Pi exits 0", () => {
+    const refused = "Connection error.: connect ECONNREFUSED 0.250.250.254:8199";
+    const failed = () => assistant("", usage(0, 0, 0), "error", { errorMessage: refused });
+    const { acc } = run([
+      header, failed(), { type: "auto_retry_start", attempt: 1, maxAttempts: 3, errorMessage: refused },
+      failed(), { type: "auto_retry_end", success: false, attempt: 3, finalError: refused },
+      { type: "agent_settled", aborted: false },
+    ]);
+    assert.equal(acc.isError, true);
+    assert.equal(acc.apiError, refused);
+    assert.equal(acc.subtype, "error");
+    assert.equal(acc.finalText, "");
+  });
+
+  it("retires an error an earlier attempt latched once a turn completes", () => {
+    const { acc, logs } = run([
+      header,
+      assistant("", usage(0, 0, 0), "error", { errorMessage: "529 overloaded" }),
+      { type: "auto_retry_start", attempt: 1, maxAttempts: 3, errorMessage: "529 overloaded" },
+      { type: "auto_retry_end", success: true, attempt: 2 },
+      assistant("DONE"),
+      { type: "agent_settled", aborted: false },
+    ]);
+    assert.equal(acc.isError, false);
+    assert.equal(acc.apiError, null);
+    assert.equal(acc.subtype, "success");
+    assert.ok(logs.some((l) => l.includes("retrying") && l.includes("529 overloaded")));
+  });
+
+  it("leaves a cycle that never settled unfinished, as SIGINT leaves one", () => {
+    const { acc } = run([header, { type: "agent_start" }, { type: "message_start", message: { role: "assistant" } }]);
+    assert.equal(acc.sawResult, false);
+  });
+
+  it("logs a tool call under Claude Code's name and path, and its failure once", () => {
+    const { acc, events } = run([
+      header,
+      { type: "tool_execution_start", toolCallId: "call_1", toolName: "write", args: { path: "inside.txt", content: "A" } },
+      { type: "tool_execution_end", toolCallId: "call_1", toolName: "write", result: { content: [{ type: "text", text: "ok" }] }, isError: false },
+      { type: "tool_execution_start", toolCallId: "call_2", toolName: "bash", args: { command: "echo C > /home/node/outside/y.txt" } },
+      { type: "tool_execution_end", toolCallId: "call_2", toolName: "bash", result: { content: [{ type: "text", text: "Read-only file system" }] }, isError: true },
+    ]);
+    const tools = events.filter((e) => e.kind === "tool").map((e) => e.payload as { name: string; input: Record<string, unknown> });
+    assert.deepEqual(tools.map((t) => t.name), ["Write", "Bash"]);
+    assert.equal(tools[0]!.input.file_path, "inside.txt");
+    const failures = events.filter((e) => e.kind === "tool_error").map((e) => e.payload as { name: string; command: string; text: string });
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0]!.name, "Bash");
+    assert.equal(failures[0]!.command, "echo C > /home/node/outside/y.txt");
+    assert.match(failures[0]!.text, /Read-only file system/);
+    assert.equal(acc.toolCalls.size, 2);
+  });
+
+  it("logs a compaction, and an event it does not know once per type", () => {
+    const { logs } = run([
+      header,
+      { type: "compaction_start", reason: "threshold" },
+      { type: "compaction_end", reason: "threshold", result: { tokensBefore: 150000, estimatedTokensAfter: 32000 }, aborted: false },
+      { type: "something_new" },
+      { type: "something_new" },
+      "not json at all",
+    ]);
+    assert.ok(logs.some((l) => /Pi compacted this conversation \(threshold\): about 150,000 tokens before and 32,000 after/.test(l)));
+    assert.equal(logs.filter((l) => l.includes('"something_new"')).length, 1);
   });
 });

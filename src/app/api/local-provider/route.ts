@@ -7,7 +7,6 @@ import {
   getLocalSignIn,
   parseLocalSignIn,
   probeLocalEndpoint,
-  probeToolReferences,
   saveLocalSignIn,
   type LocalSignIn,
 } from "../../../lib/localProvider";
@@ -25,7 +24,6 @@ function toDTO(signIn: LocalSignIn | null): LocalProviderDTO {
     model: signIn?.model ?? null,
     hasToken: !!signIn?.token,
     contextTokens: signIn?.contextTokens ?? null,
-    resolvesToolReferences: signIn?.resolvesToolReferences ?? false,
     signedInAt: signIn?.signedInAt ?? null,
   };
 }
@@ -57,16 +55,12 @@ async function postHandler(req: Request) {
   // 502: the operator's input parsed, and it was the endpoint that said no.
   if (failure) return NextResponse.json({ error: failure }, { status: 502 });
 
-  // After the endpoint probe, so a server that fails both is named for the
-  // failure that stops the sign-in rather than for the one that only narrows it.
-  const resolvesToolReferences = await probeToolReferences(parsed.value);
-  const signIn = saveLocalSignIn({ ...parsed.value, resolvesToolReferences });
+  const signIn = saveLocalSignIn(parsed.value);
   recordDurableMutation(req, "info", "auth.provider_signed_in", {
     provider: "local",
     host: new URL(signIn.baseUrl).host,
     model: signIn.model,
     contextTokens: signIn.contextTokens,
-    resolvesToolReferences,
   });
   return NextResponse.json(toDTO(signIn));
 }

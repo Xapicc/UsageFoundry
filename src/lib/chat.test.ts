@@ -2490,25 +2490,6 @@ describe("writeMcpConfig — the capability never lands in a shared directory", 
     assert.equal(fs.existsSync(dir), false);
   });
 
-  // A local cycle's server keeps its tools out of tool search; every other
-  // cycle's leaves the CLI's default. Both directions are silent: lost, a local
-  // run re-reads its whole conversation the first time it searches for
-  // `list_my_tasks` (89 to 191 s measured); spread to a Claude cycle, every
-  // request carries the server's schemas whether the cycle reaches for them
-  // or not.
-  it("loads the server's tools up front only when asked to", () => {
-    for (const alwaysLoad of [true, false]) {
-      const file = writeMcpConfig("cap-token-load", null, { alwaysLoad });
-      try {
-        const server = JSON.parse(fs.readFileSync(file, "utf8")).mcpServers.uf;
-        assert.equal(server.alwaysLoad, alwaysLoad ? true : undefined);
-        assert.equal(server.headers.Authorization, "Bearer cap-token-load");
-      } finally {
-        removeMcpConfig(file);
-      }
-    }
-  });
-
   it("takes the directory with it when the turn ends", () => {
     // A per-turn directory left behind is a slow leak in a path nothing else
     // sweeps, and one still holding its file is the original defect with an

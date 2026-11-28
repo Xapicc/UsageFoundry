@@ -5041,7 +5041,6 @@ export function chatCapabilityDenyRead(
 export function writeMcpConfig(
   token: string,
   ownership: McpConfigOwnership | null = mcpConfigOwnership(),
-  options: { alwaysLoad?: boolean } = {},
 ): string {
   return writeCapabilityFile(
     "config.json",
@@ -5051,15 +5050,6 @@ export function writeMcpConfig(
           type: "http",
           url: MCP_SELF_URL,
           headers: { Authorization: `Bearer ${token}` },
-          // A local cycle's: the server's tools sit in the first request
-          // rather than behind tool search. A local server renders the tool
-          // list at the head of the prompt, so each tool a search added changed
-          // the head and re-read the whole conversation — 89 to 191 s at 110,000
-          // to 213,000 tokens, every time a local run first reached for
-          // `list_my_tasks` or `complete_task` (Splash on an M5 Ultra,
-          // 2026-11-27). A Claude cycle keeps the default, which Anthropic's API
-          // expands in place without touching the cached prefix.
-          ...(options.alwaysLoad ? { alwaysLoad: true } : {}),
         },
       },
     }),

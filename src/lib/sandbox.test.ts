@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  managedConfinementOf,
   sandboxArrangement,
   sandboxFailureNote,
   sandboxRefusal,
@@ -363,5 +364,54 @@ describe("sandboxFailureNote", () => {
       sandboxFailureNote({ count: 1, hours: 24, latest: null }) ?? "",
       /^1 tool call died/,
     );
+  });
+});
+
+/**
+ * What a local cycle's own bubblewrap carries from the managed policy. It reads
+ * nothing else, so a key read wrongly here is a path the operator's policy
+ * hides that a local cycle can read — and the run works either way.
+ */
+describe("managedConfinementOf", () => {
+  const present = (sandbox: unknown): ManagedSettings => ({ kind: "present", json: { sandbox } });
+
+  it("reads this install's own policy: the two denied trees and the hidden credential", () => {
+    const found = managedConfinementOf(
+      present({
+        enabled: true,
+        network: { allowAllUnixSockets: true },
+        filesystem: { denyRead: ["/data", "/backups"] },
+        credentials: { files: [{ path: "/home/node/.claude/.credentials.json", mode: "deny" }] },
+      }),
+    );
+    assert.deepEqual(found, {
+      denyRead: ["/data", "/backups"],
+      denyWrite: [],
+      credentialFiles: ["/home/node/.claude/.credentials.json"],
+      credentialEnvVars: [],
+      restrictsEgress: false,
+    });
+  });
+
+  it("says egress is limited by any of the three keys that limit it", () => {
+    for (const network of [{ allowedDomains: ["github.com"] }, { deniedDomains: ["x.com"] }, { allowManagedDomainsOnly: true }]) {
+      assert.equal(managedConfinementOf(present({ enabled: true, network })).restrictsEgress, true, JSON.stringify(network));
+    }
+  });
+
+  it("drops entries of any other shape, and reads nothing from a file that is absent or unreadable", () => {
+    const found = managedConfinementOf(
+      present({
+        filesystem: { denyRead: ["/ok", 7, null], denyWrite: "nope" },
+        credentials: { files: [{ path: "/allowed", mode: "allow" }, { mode: "deny" }], envVars: ["TOKEN", { name: "KEY", mode: "deny" }] },
+      }),
+    );
+    assert.deepEqual(found.denyRead, ["/ok"]);
+    assert.deepEqual(found.denyWrite, []);
+    assert.deepEqual(found.credentialFiles, []);
+    assert.deepEqual(found.credentialEnvVars, ["TOKEN", "KEY"]);
+    for (const nothing of [{ kind: "absent" } as const, { kind: "unreadable", problem: "EACCES" } as const]) {
+      assert.deepEqual(managedConfinementOf(nothing).denyRead, []);
+    }
   });
 });

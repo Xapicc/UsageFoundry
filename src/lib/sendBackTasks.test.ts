@@ -226,7 +226,6 @@ describe("Send back and the board", () => {
       token: null,
       model: "local-model",
       contextTokens: null,
-      resolvesToolReferences: false,
     });
 
     const sent = await certifying.sendBack("fix-3", review);

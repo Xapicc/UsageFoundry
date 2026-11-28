@@ -1097,7 +1097,7 @@ describe("gh extensions survive the rebuild that installs them by hand does not"
     );
   });
 
-  it("ships that directory in the image, so a fresh volume is not root's", () => {
+  it("ships that directory in the image, so a fresh volume is root's and not the agents'", () => {
     // A named volume takes its root's ownership from the directory at the mount
     // point when Docker first creates it. Absent from the image, that root is
     // root-owned 0755 and the children — which are the only thing that runs an
@@ -2444,9 +2444,9 @@ describe("a local-model run's session survives the rebuild", () => {
   const entrypoint = fs.readFileSync(path.join(root, "docker-entrypoint.sh"), "utf8");
 
   /** The directory the entrypoint treats as the local config home. */
-  function claudeLocalVolume(): string {
-    const match = /^CLAUDE_LOCAL_VOLUME=(\S+)$/m.exec(entrypoint);
-    assert.ok(match, "docker-entrypoint.sh no longer names the local config directory");
+  function piLocalVolume(): string {
+    const match = /^PI_LOCAL_VOLUME=(\S+)$/m.exec(entrypoint);
+    assert.ok(match, "docker-entrypoint.sh no longer names the local Pi home");
     return match[1];
   }
 
@@ -2454,15 +2454,14 @@ describe("a local-model run's session survives the rebuild", () => {
     const configDir = /^\s*CLAUDE_CONFIG_DIR:\s*(\S+)\s*$/m.exec(compose)?.[1];
     assert.ok(configDir, "docker-compose.yml no longer sets CLAUDE_CONFIG_DIR");
     assert.equal(
-      claudeLocalVolume(),
-      path.posix.join(path.posix.dirname(configDir), ".claude-local"),
-      "LOCAL_CLAUDE_CONFIG_DIR is the sibling .claude-local of CLAUDE_CONFIG_DIR, " +
-        "and the volume is not mounted there",
+      piLocalVolume(),
+      path.posix.join(path.posix.dirname(configDir), ".pi-local"),
+      "PI_HOME is the sibling .pi-local of CLAUDE_CONFIG_DIR, and the volume is not mounted there",
     );
   });
 
   it("mounts a named volume over that directory", () => {
-    const target = claudeLocalVolume();
+    const target = piLocalVolume();
     assert.match(
       compose,
       new RegExp(`^\\s*-\\s*[A-Za-z0-9][\\w.-]*:${target}\\s*$`, "m"),
@@ -2473,12 +2472,18 @@ describe("a local-model run's session survives the rebuild", () => {
   });
 
   it("ships that directory in the image, so a fresh volume is not root's", () => {
-    const target = claudeLocalVolume();
+    const target = piLocalVolume();
     assert.match(
       dockerfile,
       new RegExp(`mkdir -p[^\\n]*(\\\\\\s*\\n[^\\n]*)*${target}`),
-      `the image never creates ${target}, so the volume created over it belongs ` +
-        `to root until the first local cycle re-owns it`,
+      `the image never creates ${target}, so a fresh volume over it takes whatever ` +
+        `owner the first write gives it`,
+    );
+    assert.match(
+      dockerfile,
+      new RegExp(`chown root:root ${target}`),
+      `the image ships ${target} as the agents', who could then plant files in ` +
+        `the parent of every local cycle's config directory`,
     );
   });
 });

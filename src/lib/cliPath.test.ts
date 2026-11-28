@@ -34,7 +34,7 @@ let codexAuth: typeof import("./codexAuth");
 let chat: typeof import("./chat");
 let stacks: typeof import("./stacks");
 
-const SAVED = ["PATH", "UF_AGENT_PATH", "CLAUDE_BIN", "CODEX_BIN", "CLAUDE_HOME", "CODEX_HOME", "DATA_DIR"].map(
+const SAVED = ["PATH", "UF_AGENT_PATH", "CLAUDE_BIN", "CODEX_BIN", "PI_BIN", "BWRAP_BIN", "CLAUDE_HOME", "CODEX_HOME", "DATA_DIR"].map(
   (key) => [key, process.env[key]] as const,
 );
 
@@ -78,6 +78,10 @@ process.stdout.write(JSON.stringify({ loggedIn: false, authMethod: "none" }) + "
   process.env.UF_AGENT_PATH = `${agentDir}${path.delimiter}${process.env.PATH}`;
   process.env.CLAUDE_BIN = "claude";
   process.env.CODEX_BIN = "uf-absent-codex";
+  // Absolute, so neither is the warning under test: an absolute path is kept as
+  // written whether or not anything is there (`resolveExecutable`).
+  process.env.PI_BIN = path.join(scratch, "pi");
+  process.env.BWRAP_BIN = path.join(scratch, "bwrap");
   process.env.CLAUDE_HOME = path.join(scratch, "claude-home");
   process.env.CODEX_HOME = path.join(scratch, "codex-home");
   process.env.DATA_DIR = path.join(scratch, "data");

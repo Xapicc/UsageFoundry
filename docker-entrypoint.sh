@@ -112,18 +112,25 @@ if [ -n "${UF_AGENT_UID:-}" ] && [ -d "$PY_TOOLS_VOLUME" ]; then
   fi
 fi
 
-# Local-model runs' Claude Code home, in its own named volume so a picked-up
-# local run still has the session it resumes. The same ownership guard:
-# `ensureLocalConfigDir` re-owns the directory itself every cycle, but not the
-# sessions inside it, which a changed UF_AGENT_UID would leave unwritable. `-R`
-# does not follow the two links into ~/.claude that directory holds.
-CLAUDE_LOCAL_VOLUME=/home/node/.claude-local
-if [ -n "${UF_AGENT_UID:-}" ] && [ -d "$CLAUDE_LOCAL_VOLUME" ]; then
-  want="${UF_AGENT_UID}:${UF_AGENT_GID:-$UF_AGENT_UID}"
-  have="$(stat -c '%u:%g' "$CLAUDE_LOCAL_VOLUME" 2>/dev/null || echo '')"
-  if [ "$have" != "$want" ] && ! chown -R "$want" "$CLAUDE_LOCAL_VOLUME" 2>/dev/null; then
-    echo "[usagefoundry] cannot give $CLAUDE_LOCAL_VOLUME to $want — a local-model" \
-         "run will fail on a session directory it cannot write." >&2
+# Local-model runs' Pi home, in its own named volume so a picked-up local run
+# still has the session it resumes. The volume and `cycles/` are root's —
+# each cycle's config directory is made by the server, and agents owning the
+# parent could plant files the next cycle's Pi loads — and `sessions/` is the
+# agents', re-owned when UF_AGENT_UID changes, as the volumes above are.
+#
+# `cycles/` is emptied at every boot: nothing is running yet, and a directory a
+# crash left behind holds a cycle's `mcp.json`.
+PI_LOCAL_VOLUME=/home/node/.pi-local
+if [ -d "$PI_LOCAL_VOLUME" ]; then
+  chown root:root "$PI_LOCAL_VOLUME" 2>/dev/null && chmod 0755 "$PI_LOCAL_VOLUME"
+  rm -rf "$PI_LOCAL_VOLUME/cycles"
+  if [ -n "${UF_AGENT_UID:-}" ] && [ -d "$PI_LOCAL_VOLUME/sessions" ]; then
+    want="${UF_AGENT_UID}:${UF_AGENT_GID:-$UF_AGENT_UID}"
+    have="$(stat -c '%u:%g' "$PI_LOCAL_VOLUME/sessions" 2>/dev/null || echo '')"
+    if [ "$have" != "$want" ] && ! chown -R "$want" "$PI_LOCAL_VOLUME/sessions" 2>/dev/null; then
+      echo "[usagefoundry] cannot give $PI_LOCAL_VOLUME/sessions to $want — a" \
+           "local-model run will fail on a session directory it cannot write." >&2
+    fi
   fi
 fi
 

@@ -65,6 +65,7 @@ measurement under *Verified* and cut the item down to what is still open.
 | Other providers | [other-providers.md](verification/other-providers.md) — Codex, and the local provider |
 | Other providers | [other-providers-local-tool-search.md](verification/other-providers-local-tool-search.md) — whether a local server takes a tool search result, and the switch it sets |
 | Other providers | [other-providers-local-performance.md](verification/other-providers-local-performance.md) — what a tool search, concurrency and effort cost a local run, and the benchmark that measures it |
+| Other providers | [other-providers-local-pi.md](verification/other-providers-local-pi.md) — the Pi harness local runs are spawned in: its sandbox, sessions, endings and one run end to end |
 | Other providers | [codex-account-and-models.md](verification/codex-account-and-models.md) — Codex's usage windows and model list, read through `codex app-server` |
 | Knowledge and plugins | [knowledge-and-plugins.md](verification/knowledge-and-plugins.md) |
 | Dreaming | [dreaming.md](verification/dreaming.md) |

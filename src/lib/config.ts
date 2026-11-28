@@ -126,8 +126,26 @@ export const TRANSCRIPT_CACHE_MAX_ENTRIES = ((): number => {
 export const CLAUDE_CONFIG_DIR = env("CLAUDE_CONFIG_DIR", CLAUDE_HOME);
 
 /**
- * The config directory a local-provider work cycle's Claude Code is given
- * instead of `CLAUDE_CONFIG_DIR`.
+ * Where local-model work cycles keep what outlives a cycle: Pi's sessions,
+ * and the parent of each cycle's own config directory (`piCycle.ts`).
+ *
+ * A sibling of `CLAUDE_CONFIG_DIR` rather than anything inside it, for the
+ * reason the Claude-local directory before it was: what has to stay apart is
+ * the meters' `projects/`, and a directory invented inside the operator's own
+ * `~/.claude` is one `sandboxMountPoints.ts` refuses to make.
+ *
+ * On a stock install it is `/home/node/.pi-local`, which compose mounts as the
+ * `usagefoundry-pi-local` volume, so a local run's session survives
+ * `docker compose up --build` and can be picked up again. Moving this path
+ * without moving that mount puts the sessions back in the writable layer, which
+ * is how 5c71e3e2's pick-ups broke for the Claude-local directory.
+ */
+export const PI_HOME = path.join(path.dirname(CLAUDE_CONFIG_DIR), ".pi-local");
+
+/**
+ * The config directory a local-provider work cycle's Claude Code was given
+ * instead of `CLAUDE_CONFIG_DIR`, before local cycles moved to Pi. Kept only
+ * so the agent-cost route can still read the turns those runs wrote there.
  *
  * A sibling of it rather than anything inside it, because what has to be kept
  * apart is its `projects/`: every meter here scans `PROJECTS_DIR`, and a local
@@ -741,6 +759,18 @@ export const CLAUDE_BIN = serverExecutable(env("CLAUDE_BIN", "claude"));
  */
 export const CODEX_BIN = serverExecutable(env("CODEX_BIN", "codex"));
 
+/**
+ * The Pi coding agent, which every local-model work cycle is spawned as. It is
+ * resolved as `CLAUDE_BIN` is, and spawned through `BWRAP_BIN` (`piCycle.ts`).
+ */
+export const PI_BIN = serverExecutable(env("PI_BIN", "pi"));
+
+/**
+ * Bubblewrap, which a local cycle's whole Pi process runs inside. The image's
+ * own, the same binary Claude Code's sandbox wraps each command in.
+ */
+export const BWRAP_BIN = serverExecutable(env("BWRAP_BIN", "bwrap"));
+
 function notOnServerPath(variable: string, bin: string): string {
   return (
     `${variable} is \`${bin}\`, which is on none of this server's PATH ` +
@@ -756,6 +786,8 @@ export function unresolvedExecutableWarnings(): string[] {
     [
       ["CLAUDE_BIN", CLAUDE_BIN],
       ["CODEX_BIN", CODEX_BIN],
+      ["PI_BIN", PI_BIN],
+      ["BWRAP_BIN", BWRAP_BIN],
     ] as const
   )
     .filter(([, bin]) => !path.isAbsolute(bin))
@@ -807,7 +839,8 @@ export function spawnCommand(
   searchPath: string = SERVER_PATH,
 ): { command: string; args: string[] } {
   if (!path.isAbsolute(bin)) {
-    const variable = bin === CODEX_BIN ? "CODEX_BIN" : "CLAUDE_BIN";
+    const variable =
+      bin === CODEX_BIN ? "CODEX_BIN" : bin === PI_BIN ? "PI_BIN" : bin === BWRAP_BIN ? "BWRAP_BIN" : "CLAUDE_BIN";
     throw new Error(notOnServerPath(variable, bin));
   }
   const interpreter = envInterpreter(bin);

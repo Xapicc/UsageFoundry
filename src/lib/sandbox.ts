@@ -324,6 +324,65 @@ export function currentSandbox(): SandboxDTO {
   return sandboxArrangement(readManagedSettings());
 }
 
+/**
+ * The parts of the managed policy a confinement this app builds itself has to
+ * carry: a local cycle's bubblewrap around Pi (`piCycle.ts`), which reads none
+ * of the CLI's settings and so applies only what is handed to it here.
+ */
+export interface ManagedConfinement {
+  /** `filesystem.denyRead`: paths no cycle may read. */
+  denyRead: string[];
+  /** `filesystem.denyWrite`: paths no cycle may write, inside a write set or not. */
+  denyWrite: string[];
+  /** `credentials.files` entries in `deny` mode: files hidden from a cycle. */
+  credentialFiles: string[];
+  /** `credentials.envVars` in `deny` mode: variables kept out of a cycle's environment. */
+  credentialEnvVars: string[];
+  /**
+   * Whether the policy limits egress. The CLI enforces that through a proxy of
+   * its own that a bubblewrap this app builds has no equivalent of, so a caller
+   * that cannot carry it has to refuse rather than run with the whole network.
+   */
+  restrictsEgress: boolean;
+}
+
+/**
+ * `ManagedConfinement` out of what the managed file says. Pure, for
+ * `sandboxArrangement`'s reason: a key read wrongly here is a path a cycle can
+ * read that the operator's policy says it cannot, and nothing would say so.
+ * Strings only; an entry of any other shape is dropped rather than guessed at.
+ */
+export function managedConfinementOf(found: ManagedSettings): ManagedConfinement {
+  const sandbox = found.kind === "present" ? objectAt(found.json, "sandbox") : null;
+  const filesystem = objectAt(sandbox, "filesystem");
+  const network = objectAt(sandbox, "network");
+  const credentials = objectAt(sandbox, "credentials");
+  const strings = (value: unknown) =>
+    Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v.length > 0) : [];
+  const denied = (value: unknown, key: string) =>
+    Array.isArray(value)
+      ? value
+          .map((entry) => entry as Record<string, unknown> | null)
+          .filter((entry) => entry && entry.mode === "deny" && typeof entry[key] === "string")
+          .map((entry) => entry![key] as string)
+      : [];
+  return {
+    denyRead: strings(filesystem?.denyRead),
+    denyWrite: strings(filesystem?.denyWrite),
+    credentialFiles: denied(credentials?.files, "path"),
+    credentialEnvVars: [...strings(credentials?.envVars), ...denied(credentials?.envVars, "name")],
+    restrictsEgress:
+      hasEntries(network?.allowedDomains) ||
+      hasEntries(network?.deniedDomains) ||
+      network?.allowManagedDomainsOnly === true,
+  };
+}
+
+/** `managedConfinementOf` the managed file as it is now. */
+export function currentManagedConfinement(): ManagedConfinement {
+  return managedConfinementOf(readManagedSettings());
+}
+
 /* ------------------------------------------------------------------ */
 /* Whether that arrangement is working, from what runs recorded        */
 /* ------------------------------------------------------------------ */

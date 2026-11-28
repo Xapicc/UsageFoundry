@@ -13,12 +13,15 @@
  * of `ToolCall` is `import type` and erases at compile time, so the two modules
  * are not a cycle at run time.
  */
+import path from "node:path";
 import { sessionAgentArgs, type AgentDefinition } from "./agents";
+import { MCP_SELF_SERVER } from "./config";
 import { pluginDirArgs } from "./plugins";
 import type { PermissionMode } from "./settings";
 import type { CodexEffortLevel, EffortLevel } from "./apiTypes";
 import { shortId } from "./format";
 import type { ToolCall } from "./orchestrator";
+import { PI_PROVIDER_ID } from "./piCycle";
 
 export interface IterationResult {
   exitCode: number;
@@ -1878,6 +1881,14 @@ export function buildArgs(opts: {
    * gets, since both lists are then empty.
    */
   stackGrants?: { allow: readonly string[]; deny: readonly string[] } | null;
+  /**
+   * What a local cycle's Pi is spawned with beyond the shared fields: the
+   * sandbox around it, the command that starts it, its config directory and the
+   * session to resume. Ignored by `buildArgs` and `buildCodexArgs`; required by
+   * `buildPiArgs`, which throws without it, because a Pi cycle without its
+   * sandbox is not one that may run (`piSandboxRefusal`).
+   */
+  pi?: PiCycleArgs | null;
 }): string[] {
   // The file shape is Claude Code's; the URL shape is a Codex cycle's and
   // means nothing on this argv.
@@ -2413,6 +2424,165 @@ export function buildCodexArgs(opts: Parameters<typeof buildArgs>[0]): string[] 
   return args;
 }
 
+/** What `buildPiArgs` needs that the shared options do not carry. */
+export interface PiCycleArgs {
+  /** `piSandboxArgs`' argv, ending in the `--` the Pi command follows. */
+  sandbox: readonly string[];
+  /** The command that starts Pi, interpreter first: `spawnCommand(PI_BIN, [])`. */
+  launcher: readonly string[];
+  /** This cycle's own config directory (`preparePiCycleDir`). */
+  agentDir: string;
+  /** Where every local session lives. */
+  sessionDir: string;
+  /** The session file to resume, or null to start one (`piSessionFile`). */
+  sessionFile: string | null;
+  /** The appended system prompt's file in `agentDir`, or null for none. */
+  appendFile: string | null;
+  /** The gate extension in `agentDir`, or null when no pattern applies. */
+  gateFile: string | null;
+  /** Whether `agentDir`'s `mcp.json` names this app's server. */
+  mcp: boolean;
+}
+
+/**
+ * The tools a Pi cycle is declared, per permission mode. **No row is wider
+ * than the mode a Claude cycle got**, `CODEX_PERMISSIONS`' rule:
+ *
+ * - **`plan`** and **`default`** → read-only tools. Under `-p` a Claude cycle
+ *   in either mode was refused every edit — nothing was there to approve one —
+ *   so neither gets `edit`, `write` or `bash` here, and the sandbox binds the
+ *   checkout read-only besides. That costs a `default` local run its tests;
+ *   `acceptEdits`, the run form's default, is the mode that runs them.
+ * - **`acceptEdits`** → the full set. A Claude cycle's `Bash` ran without
+ *   asking because the managed sandbox would contain it, and a Pi cycle's
+ *   `bash` runs inside the same write set for the same reason; edits were
+ *   allowed in the working directories, which is what the sandbox's write set
+ *   is.
+ * - **`bypassPermissions`** → the same full set, inside the same sandbox: the
+ *   managed sandbox confined a bypassing Claude cycle's commands as well.
+ *
+ * Pi's `find` and `ls` sit beside `grep` as Claude's `Glob` and `LS` did.
+ */
+export const PI_TOOLS: Readonly<Record<PermissionMode, readonly string[]>> = Object.freeze({
+  plan: Object.freeze(["read", "grep", "find", "ls"]),
+  default: Object.freeze(["read", "grep", "find", "ls"]),
+  acceptEdits: Object.freeze(["read", "bash", "edit", "write", "grep", "find", "ls"]),
+  bypassPermissions: Object.freeze(["read", "bash", "edit", "write", "grep", "find", "ls"]),
+});
+
+/**
+ * Every `--disallowedTools` rule a Claude cycle would carry, for the gate a Pi
+ * cycle loads instead (`piGatePatterns`). The vault's `Edit` deny is absent
+ * on purpose: a Pi cycle's sandbox binds the vault read-only, which holds the
+ * file tools as well as `bash`, where the rule held only the file tools.
+ */
+export function piCycleDenials(opts: Pick<Parameters<typeof buildArgs>[0], "stackGrants">): string[] {
+  return [...PROCESS_KILLERS, ...(opts.stackGrants?.deny ?? [])];
+}
+
+/**
+ * The system prompt a Pi cycle appends, written into its config directory and
+ * named by `--append-system-prompt`.
+ *
+ * A file rather than the text, because Pi reads the flag's value as a path
+ * whenever a file of that name exists, and the cycle's working directory is the
+ * repository's. The set is `codexPromptPreamble`'s, for its reasons:
+ * `SELF_HOSTING_NOTICE` matters more here than for Claude, because the kill
+ * denial is a string match (`piGatePatterns`); the delegation notice names a
+ * sub-agent tool Pi does not have, the rendering one an image input the model
+ * is not declared with, and `tmpdirNotice` describes Claude's sandbox. Unlike
+ * Codex, Pi has a system prompt to append to, so these sit there rather than
+ * in the conversation. The agent a run was started as rides here too, since Pi
+ * has no `--agent`: its prompt is what the run opens with.
+ */
+export function piSystemPrompt(
+  opts: Pick<Parameters<typeof buildArgs>[0], "fileCostNotice" | "agent">,
+  taskboard: boolean,
+): string {
+  return [
+    opts.agent ? `You are working as the agent "${opts.agent.name}".\n\n${opts.agent.prompt}` : null,
+    SELF_HOSTING_NOTICE,
+    COMMIT_IDENTITY_NOTICE,
+    taskboard ? TASKBOARD_NOTICE : null,
+    opts.fileCostNotice?.trim(),
+  ]
+    .filter((notice): notice is string => Boolean(notice?.trim()))
+    .join("\n\n");
+}
+
+/**
+ * The prompt as a positional argument Pi will read as text.
+ *
+ * Pi reads a positional argument that starts with `@` as a file to include,
+ * after `--` as well (measured on 1.7.0: `@notes.txt what does this say?` was
+ * refused as "File not found: …/notes.txt what does this say?"). A task or a
+ * follow-up that opens with a mention would either fail the cycle or, naming a
+ * file that exists, have the file read in its place. A leading space is
+ * invisible to the model and is not an `@`.
+ */
+export function piPromptArg(prompt: string): string {
+  return prompt.startsWith("@") ? ` ${prompt}` : prompt;
+}
+
+/**
+ * A local work cycle's argv: bubblewrap's, then Pi's command, then Pi's flags.
+ *
+ * The executable is `BWRAP_BIN` (`PI_ADAPTER`), so everything that runs —
+ * Pi itself, its file tools, its extensions and every command — is inside the
+ * sandbox `piSandboxArgs` built. Every flag rides every cycle, resumed or
+ * not: Pi restores the conversation from the session file and nothing else.
+ *
+ * - `--mode json`: one JSONL event per line on stdout, which `handlePiStreamLine`
+ *   reads.
+ * - `--agent-dir` and `--session-dir` always, so `~/.pi/agent` — its
+ *   `auth.json` and any extension planted there — is never read, and a
+ *   repository's `.pi/settings.json` cannot move the session store (Pi reads its
+ *   `sessionDir` before trust).
+ * - `--no-approve`: no project `.pi/` resource loads, extensions above all.
+ * - `--provider` with the exact model: `PI_PROVIDER_ID`'s reason.
+ * - `-ne`/`-ns`/`-np` with explicit `-e`/`--skill`: nothing is discovered,
+ *   only what this argv names is loaded. `builtin:mcp` only with the board;
+ *   `--no-mcp` otherwise, so no server is contacted at all.
+ * - `--tools` per `PI_TOOLS`, plus this app's MCP tools by pattern when the
+ *   board is on: with an explicit list Pi declares an MCP tool only if an entry
+ *   names it (Pi's cli.md), so without the pattern the board would be connected
+ *   and never offered.
+ * - `--session <file>`, never `--session-id` or `--continue`: `piSessionFileIn`.
+ */
+export function buildPiArgs(opts: Parameters<typeof buildArgs>[0]): string[] {
+  const pi = opts.pi;
+  if (!pi) throw new Error("A local work cycle was built without its Pi sandbox and config directory.");
+  if (!opts.model) throw new Error("A local work cycle was built with no model; the sign-in's model is frozen on the run.");
+  const args = [
+    ...pi.sandbox,
+    ...pi.launcher,
+    "--mode",
+    "json",
+    "--offline",
+    "--no-approve",
+    "--agent-dir",
+    pi.agentDir,
+    "--session-dir",
+    pi.sessionDir,
+    "--provider",
+    PI_PROVIDER_ID,
+    "--model",
+    opts.model,
+  ];
+  if (opts.effort) args.push("--thinking", opts.effort);
+  args.push("-ne");
+  if (pi.gateFile) args.push("-e", pi.gateFile);
+  args.push(...(pi.mcp ? ["-e", "builtin:mcp"] : ["--no-mcp"]));
+  args.push("-ns");
+  if (opts.vaultSkill) args.push("--skill", path.join(opts.vaultSkill.pluginDir, "skills"));
+  args.push("-np");
+  args.push("--tools", [...PI_TOOLS[opts.permissionMode], ...(pi.mcp ? [`mcp__${MCP_SELF_SERVER}__*`] : [])].join(","));
+  if (pi.appendFile) args.push("--append-system-prompt", pi.appendFile);
+  if (pi.sessionFile) args.push("--session", pi.sessionFile);
+  args.push("--", piPromptArg(opts.prompt));
+  return args;
+}
+
 /**
  * Everything the run loop knows about the agent CLI it spawns.
  *
@@ -2430,10 +2600,7 @@ export function buildCodexArgs(opts: Parameters<typeof buildArgs>[0]): string[] 
  * and its executable be chosen by different code at different times, which is
  * the same failure one step further down.
  *
- * **There is exactly one implementation and adding a second is a separate
- * change.** `proposals/ProviderFallback/05-option-c-provider-at-spawn.md` sets
- * out what a second one owes — a column, a form field, an admission refusal for
- * a policy whose only limits this app cannot enforce — and none of it is here.
+ * Three implementations: Claude Code, Codex, and Pi for every local run.
  */
 export interface CycleAdapter {
   /**

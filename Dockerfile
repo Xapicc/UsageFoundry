@@ -582,6 +582,17 @@ RUN npm install -g "@openai/codex@${CODEX_CLI_VERSION}" \
  && npm cache clean --force \
  && codex --version
 
+# Pi, the harness every local-model work cycle runs in (`piCycle.ts`), spawned
+# inside bubblewrap by the server. Pinned for the reason the two CLIs above are:
+# `buildPiArgs` and `handlePiStreamLine` are written against this version's
+# flags and event stream. `--ignore-scripts` because nothing it needs runs at
+# install, and `pi --version` catches a broken install here rather than at a
+# local cycle's spawn.
+ARG PI_VERSION=1.7.0
+RUN npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSION}" \
+ && npm cache clean --force \
+ && pi --version
+
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
@@ -656,10 +667,11 @@ COPY scripts/apply-stacks.mjs ./scripts/
 # so it ships owned by `node` and a fresh volume inherits that. The code itself
 # is root's, under /opt, and is not made here.
 #
-# `/home/node/.claude-local` is the children's once more, as gh's and pytools'
-# are: local-model work cycles run Claude Code with it as their config
-# directory, so it ships owned by `node` and a fresh volume inherits that.
-# Nothing is put in it here; `ensureLocalConfigDir` fills it per cycle.
+# `/home/node/.pi-local` is **not** the children's, though local-model cycles
+# use it: the server makes each cycle's own config directory under its
+# `cycles/`, and a parent the agents owned would let one cycle plant files the
+# next one's Pi loads. It ships root's and 0755 and a fresh volume inherits
+# that; `piCycle.ts` makes `sessions/` the agents' and `cycles/` root's 0711.
 #
 # `/home/node/.codex` is where the agent uid signs in to Codex and every Codex
 # cycle authenticates from, but it does **not** ship as the agents': it is
@@ -695,8 +707,10 @@ COPY scripts/apply-stacks.mjs ./scripts/
 RUN mkdir -p /data /workspace /workspace2 /workspace3 /workspace4 /home/node/.claude \
       /home/node/go/build-cache /home/node/.local/share/gh/extensions \
       /home/node/pytools/tools /home/node/pytools/bin /home/node/pytools/python \
-      /home/node/.tokeneconomizer /home/node/.claude-local /home/node/.codex \
+      /home/node/.tokeneconomizer /home/node/.pi-local /home/node/.codex \
  && chown -R node:node /workspace /workspace2 /workspace3 /workspace4 /home/node \
+ && chown root:root /home/node/.pi-local \
+ && chmod 0755 /home/node/.pi-local \
  && chown root:node /home/node/.codex \
  && chmod 1770 /home/node/.codex \
  && chown root:root /data \

@@ -513,15 +513,15 @@ services:
       # that can change it.
       - usagefoundry-tokeneconomizer:/home/node/.tokeneconomizer
 
-      # Local-model runs' Claude Code home, `LOCAL_CLAUDE_CONFIG_DIR`: the
-      # sessions a picked-up local run resumes. A named volume for the reason
-      # the ones above are — the default location is the writable layer — and
-      # losing it is a run that cannot be continued: after an `up --build`,
-      # picking one up failed within a second on "No conversation found with
-      # session ID" (5c71e3e2, 2026-09-28). A sibling of the ~/.claude bind
-      # mount rather than inside it, because these transcripts are kept out of
-      # every meter that scans that tree.
-      - usagefoundry-claude-local:/home/node/.claude-local
+      # Local-model runs' Pi home, `PI_HOME`: the sessions a picked-up local run
+      # resumes, and each cycle's own config directory while it runs. A named
+      # volume for the reason the ones above are — the default location is the
+      # writable layer — and losing it is a run that cannot be continued: after
+      # an `up --build`, picking one up failed within a second when the Claude
+      # harness kept its sessions there (5c71e3e2, 2026-09-28). A sibling of
+      # the ~/.claude bind mount rather than inside it, because these sessions
+      # are kept out of every meter that scans that tree.
+      - usagefoundry-pi-local:/home/node/.pi-local
 
       # The Codex CLI's home, `CODEX_HOME`: the ChatGPT or API-key sign-in the
       # Settings panel writes, and the `sessions/` threads a picked-up Codex run
@@ -849,6 +849,6 @@ volumes:
   usagefoundry-gh:
   usagefoundry-pytools:
   usagefoundry-tokeneconomizer:
-  usagefoundry-claude-local:
+  usagefoundry-pi-local:
   usagefoundry-codex:
   usagefoundry-stacks:

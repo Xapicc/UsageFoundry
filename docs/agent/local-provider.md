@@ -1,24 +1,37 @@
 # The local provider
 
-> **Read before editing `localProvider.ts`, `localCertification.ts`, `certifyingReview.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of `runIteration` or the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
+> **Read before editing `localProvider.ts`, `piCycle.ts`, `buildPiArgs` and `PI_TOOLS` in `cycleInvocation.ts`, `PI_ADAPTER` and `handlePiStreamLine` in `orchestrator.ts`, `localCertification.ts`, `certifyingReview.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
 
-A third value of `runs.provider`: a model behind an Anthropic-compatible API on a machine the operator runs, signed into from Settings > Local model. Experimental, on the `local-provider` branch. Every rule below fails silently — nothing throws, and a local run that broke one looks like a local run that worked.
+A third value of `runs.provider`: a model behind an OpenAI-compatible API on a machine the operator runs, signed into from Settings > Local model, whose work cycles run in Pi inside a bubblewrap this app builds. Every rule below fails silently — nothing throws, and a local run that broke one looks like a local run that worked.
 
-Each rule now lives in the topic file its heading links to, moved verbatim on 2026-11-27 when this file passed 20 KB: find the rule by its lead claim below and open that one file.
+Each rule lives in the topic file its heading links to: find the rule by its lead claim below and open that one file.
+
+## [A local cycle is Pi, in this app's sandbox](local-provider/pi-harness.md)
+
+- Every local run is spawned in Pi, and nothing else.
+- The executable is bubblewrap, and Pi runs inside it whole.
+- No managed sandbox, no local run.
+- Each permission mode is a tool list that is never wider than the mode was for Claude.
+- Each cycle gets a fresh config directory of root's, sticky, and removed after it.
+- Nothing is discovered: everything Pi loads is named on the argv.
+- What a Claude cycle carried and a Pi cycle does not.
+- The kill denial is a string match, and the notice says why it is there.
+- A session is resumed by its file, never by an id Pi could read as a new one.
+- The parser reads Pi's own words for an ending, which are not its exit code.
+- A prompt that opens with `@` would be a file include.
 
 ## [A local cycle's environment, meters and credentials](local-provider/cycle-environment.md)
 
-- A local run is Claude Code pointed elsewhere, and the difference is the environment and nothing else.
-- A local cycle's base URL and tool-deferral switch are set on the child, because the server's environment no longer points anywhere.
+- A local cycle's endpoint is its `models.json`, and its environment carries no Anthropic variable.
+- The key and the board's token are literals in root's files, never `!command` or `${VAR}`.
 - A local cycle's reasoning effort is its own setting, `medium` by default.
-- A local cycle's own MCP server loads its tools up front, never behind tool search.
+- A local cycle's MCP server is declared directly, never behind `codemode` or tool search.
 - Every work cycle's Python caches its bytecode in the checkout's own git directory.
-- A local cycle waits fifteen minutes for a byte, not three.
+- A local cycle waits fifteen minutes for a byte.
 - One local run works at a time unless the operator says otherwise.
-- A local cycle compacts against the window the sign-in names, not the one the CLI assumes.
-- A local cycle has its own `CLAUDE_CONFIG_DIR`, and that is what keeps it out of every meter.
+- A local cycle compacts against the window the sign-in names.
+- A local cycle's sessions are kept out of every meter.
 - The subscription credential can never reach the local server.
-- Every model role is named, not only `--model`.
 - Spend is unknown, not zero, and so is live telemetry.
 
 ## [Signing in, and starting a local run](local-provider/sign-in-and-runs.md)

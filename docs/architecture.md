@@ -44,7 +44,12 @@ src/lib/
                    next prompt and every notice appended to it, `cycleEnding`'s
                    two contracts, and `buildArgs`. Lifted out of the file above,
                    which re-exports each name it used to own, so nothing that
-                   imports `@/lib/orchestrator` moved
+                   imports `@/lib/orchestrator` moved. `buildCodexArgs` and
+                   `buildPiArgs` beside it are the other two providers' argv
+  piCycle.ts       what a local cycle's Pi is spawned with: its root-owned
+                   per-cycle config directory (`models.json`, `settings.json`,
+                   `mcp.json`, the operator's rules), the bubblewrap around the
+                   whole process, its environment, and where its sessions are
   runTasks.ts      the background tasks a run started, reduced from the
                    `system:task_*` events the loop above already stores — the
                    log feed drops every `system:` line on purpose, so this is
