@@ -4,6 +4,20 @@
 
 ## Verified
 
+- **Run briefs named `get_task`, recounted 2026-11-14 from the vault.** 30
+  refusals of `get_task` by worker runs since 2026-10-20 (16 on CLI 2.1.319,
+  14 on 2.1.280/2.1.310), all `claude-sonnet-5-5`, read only over
+  `~/.claude/projects`: every opening prompt in the latest batch named
+  `get_task` and none named `get_my_task`, and the first `get_my_task` call
+  lacked `taskId` in 24 of 219 Sonnet sessions and 0 of 96 Opus ones; each
+  recovered within 1–6 s. No description or system prompt in the source told a
+  model to write `get_task` into a brief — the wording was the model's, the
+  `list_tasks` description imitated — so the fix is at the doors that decide
+  the brief's words (`propose_run`'s and `emit_runs`' `task`, both system
+  prompts). Caveat: the recount is evidence of the guidance's absence, not a
+  measurement of the fix, which lands unmeasured until a recount over freshly
+  written briefs after a deploy.
+
 - **The taskboard in a browser, 2026-09-07**, standalone server, seeded
   `tasks`: a clipped 310-character brief survived a title-only save; every
   operator move worked through its own button; a refusal rendered
@@ -234,13 +248,15 @@
   `prompt.md`-versus-shipped comparison over more than the three cases the
   control covered.
 
-- **`get_my_task` has never been called by a model.** What it was added to
-  replace — a run told to read its brief in full digging the body out of
-  transcripts on disk — is what is unmeasured: whether a cycle handed a clipped
-  `bodyPreview` calls it, once, before working. Settle it after
-  `docker compose up --build` by starting a run from a task whose body is well
-  over 200 characters and reading the first cycle's transcript for a
-  `get_my_task` call and for no read under `~/.claude/projects`.
+- **`get_my_task` is called by models, but only behind a brief that named the
+  one they lack; the healthy call is unmeasured.** What was added with it —
+  a run told to read its brief in full digging the body out of transcripts on
+  disk — is what is unmeasured: whether a cycle handed a clipped `bodyPreview`
+  calls it, once, without a refused call in front of it, before working.
+  Settle it after `docker compose up --build` by starting a run from a task
+  whose body is well over 200 characters and reading the first cycle's
+  transcript for a `get_my_task` call and for no read under
+  `~/.claude/projects`.
 
 - **No model has called `release_task`, and the judgement it asks for is
   unmeasured.** The write is covered in `tasks.test.ts` and through the route

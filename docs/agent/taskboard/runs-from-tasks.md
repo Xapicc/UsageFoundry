@@ -139,6 +139,22 @@ rather than a refusal at the door: how many tasks fit in a cycle is a property
 of the tasks, and a count would refuse five small ones as readily as it let
 through two large ones.
 
+**A brief tells the run how to read a task, and the reader it names must be one
+the run has.** `get_task` is the chat-and-block tool, and a worker run is
+handed `get_my_task` and no `get_task`; the brief is the run's opening prompt,
+so a brief that said "call get_task" sent the run for a tool it does not have.
+Nothing in the source told a model to write that word, and the sentence nearest
+it is `list_tasks`' own "call get_task for a whole brief", which is the two
+orchestrator subjects reading the board for themselves — so the wording was
+the model's, and the refusal a run hit was the only thing between it and the
+work. The doors that decide the brief's words now say the lookup out loud
+instead: `propose_run`'s `task` and `emit_runs`' `task` each name `get_my_task`
+on the full 36-character id, and the chat's and the block's system prompts
+carry the same sentence, which `route.test.ts` pins for the two descriptions
+from the wire. The refusal a run nevertheless hitting `get_task` already
+points it at `get_my_task` and the ids `list_my_tasks` shows; it stays as the
+fallback for a brief written before this.
+
 **A brief that names a board task its run is not linked to is refused, and that
 is what keeps the list from being optional.** A list the model may leave short is
 the single column again with more room in it. `readTaskLinks` in `tasks.ts` reads
