@@ -318,7 +318,7 @@ describe("piSandboxPolicy", () => {
     piDirs: ["/pi/cycles/abc", "/pi/sessions/run-1"],
     piStores: ["/pi/cycles", "/pi/sessions"],
     claudeConfigDir: "/home/node/.claude",
-    isDirectory: (p: string) => (p === "/gone" || p === "/absent" ? null : true),
+    isDirectory: (p: string) => (p === "/gone" || p === "/absent" ? null : !p.endsWith(".json")),
   };
 
   it("takes the operator's ~/.claude out of the write set, and drops a denial with nothing there", () => {
@@ -326,6 +326,18 @@ describe("piSandboxPolicy", () => {
     assert.deepEqual(policy.writable, ["/w/slot", "/w/repo/.git", "/tmp"]);
     assert.deepEqual(policy.denyAlways.map((d) => d.path), ["/data"]);
     assert.deepEqual(policy.hideFiles, ["/home/node/.claude/.credentials.json"]);
+  });
+
+  // The managed policy names the credential file whether or not there is one.
+  // Bubblewrap cannot make a mount point for a missing file on the read-only
+  // root, so every local cycle of an install with no Claude sign-in died
+  // before Pi started.
+  it("hides a credential file only where there is one, and covers one that is a directory", () => {
+    const managed = { ...base.managed, credentialFiles: ["/absent", "/home/node/.claude/.credentials.json", "/home/node/.aws"] };
+    const policy = mod.piSandboxPolicy({ ...base, managed });
+    assert.deepEqual(policy.hideFiles, ["/home/node/.claude/.credentials.json"]);
+    assert.deepEqual(policy.denyAlways.map((d) => d.path), ["/data", "/home/node/.aws"]);
+    assert.equal(mod.piSandboxArgs(policy).includes("/absent"), false);
   });
 
   // Every local run's sessions and every live cycle's config directory are in

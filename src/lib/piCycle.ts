@@ -680,7 +680,13 @@ export function piSandboxArgs(policy: PiSandboxPolicy): string[] {
  *
  * A denied path that does not exist is dropped rather than covered: bubblewrap
  * cannot put a tmpfs on a path the read-only root has no directory for, and
- * there is nothing there to hide. `isDirectory` answers null for one.
+ * there is nothing there to hide. `isDirectory` answers null for one. **A
+ * credential file is held to the same rule**, and it was not: on an install
+ * with no Claude sign-in the managed policy still names `.credentials.json`,
+ * bubblewrap could not make a mount point for it on the read-only root, and
+ * every local cycle died before Pi started ("Can't create file at …: Read-only
+ * file system", through the app, 2026-11-28). One that is a directory is
+ * covered like a denied directory, since `/dev/null` cannot be bound over it.
  */
 export function piSandboxPolicy(o: {
   writableRoots: readonly string[];
@@ -702,10 +708,11 @@ export function piSandboxPolicy(o: {
       const directory = o.isDirectory(p);
       return directory === null ? [] : [{ path: p, directory }];
     });
+  const credentials = existing(o.managed.credentialFiles);
   return {
     denyRead: existing([...(o.readBoundary?.denyRead ?? []), ...o.piStores]),
-    denyAlways: existing(o.managed.denyRead),
-    hideFiles: [...o.managed.credentialFiles],
+    denyAlways: [...existing(o.managed.denyRead), ...credentials.filter((c) => c.directory)],
+    hideFiles: credentials.filter((c) => !c.directory).map((c) => c.path),
     writable: o.readsOnly ? [] : o.writableRoots.filter((w) => !within(w, o.claudeConfigDir)),
     allowRead: [...(o.readBoundary?.allowRead ?? [])],
     readOnly: [...(o.vault && !o.vault.writable ? [o.vault.vaultPath] : []), ...o.managed.denyWrite],

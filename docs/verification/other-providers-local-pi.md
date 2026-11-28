@@ -32,6 +32,12 @@ What was measured about the Pi harness local runs are spawned in (`docs/agent/lo
 
 - **An install denial applied before the binds is read back, and after them is not, 2026-11-28.** Through `piSandboxArgs` as it was and bubblewrap 0.8.0: a credential file inside a writable root, a `denyRead` directory inside the checkout, and a path in both `denyRead` and `denyWrite` each returned their contents. With the denials after the binds, a Pi cycle's `bash` got ENOENT for the path denied both ways and "Permission denied" for the credential file in its checkout, and a `touch` in the denied tree got EROFS.
 
+- **A credential file that is not there stopped every local cycle, 2026-11-28.** On a throwaway instance with no Claude sign-in (`usagefoundry:bench-base`, sandbox on, its own volumes), eight local runs each ended in under a second on "Pi exited with code 1" with `bwrap: Can't create file at /home/node/.claude/.credentials.json: Read-only file system` on their logs: the managed policy names the file and `piSandboxArgs` bound `/dev/null` over it whether or not it existed. With missing credential files dropped by `piSandboxPolicy`, the same eight runs on the same instance completed.
+
+- **The skipped rules through the app, 2026-11-28.** On that instance, with this operator's five rule files in its `~/.claude/rules` and a Python-only repository: each local run logged "No file in this repository matches the paths of interface-copy.md, typescript.md in the operator's rules" once, before its first cycle.
+
+- **Stop through the app kills what the cycle left, 2026-11-28.** On the throwaway instance, a local run was stopped from the API while its `bash` ran `uv run --frozen pytest` (four processes of the cycle alive): the run's log read "Stopped 5 processes this work cycle's commands left running after Pi exited", with the shell, `uv`, the two Python processes and a resource tracker by pid, and none of the checkout's processes was left twenty seconds later. Across the other 55 local runs of that session no sweep killed anything and none failed to run; their cycle directories were gone and each run's sessions sat in its own directory.
+
 - **A cycle sees only its own directories in Pi's stores, 2026-11-28.** A Pi cycle's `ls` of `.pi-local/cycles` and `.pi-local/sessions` listed its own config directory and its own run's directory; another cycle's `mcp.json` and another run's session were ENOENT, a `touch` in the session store got EROFS, and the cycle wrote in its checkout.
 
 - **Pi resumes a session in the directory its header records, 2026-11-28.** A session resumed with `--session <file>` from another directory kept its first `<cwd>` in the system prompt and ran `bash` there (`pwd` printed the recorded directory, and a `touch` failed EROFS under a sandbox built for the new one). With the recorded directory removed, Pi exited 1 with no event and "Stored session working directory does not exist".
@@ -48,7 +54,7 @@ What was measured about the Pi harness local runs are spawned in (`docs/agent/lo
 
 ## Not yet verified by hand
 
-- **The sweep, the session standing and the skipped rules through the app.** Each was measured against Pi with this app's functions, outside the run loop. To settle: on a test instance, press Stop on a local run mid-`sleep` and read its log for the "Stopped N processes" line and `pgrep sleep`; start a local run on a repository with no Python file and read its first log lines and `runs.pi_skipped_rules`.
+- **The session standing through the app.** Measured against Pi with this app's functions, outside the run loop. To settle: on a test instance, move a finished local run's worktree, reopen the run with a follow-up, and read its first log line.
 
 - **A threshold compaction at the new reserve.** The stand-in conversation was too short for Pi to find anything to summarise, so no `compaction_start` was seen at 100,000 of 131,072 tokens. To settle: the long local run below, with `contextTokens` 131,072, and the token count at its first `compaction_end`.
 
