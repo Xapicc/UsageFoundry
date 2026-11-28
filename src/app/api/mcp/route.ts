@@ -21,6 +21,7 @@ import {
   findPastProposals,
   PAST_PROPOSALS_DEFAULT,
   PAST_PROPOSALS_MAX,
+  PAST_PROPOSALS_MIN,
   proposalByReference,
   proposalDeps,
   proposalGuards,
@@ -32,6 +33,14 @@ import {
   type ProposalStatus,
   type QuestionInput,
 } from "../../../lib/chat";
+import {
+  FAILURES_LISTED_DEFAULT,
+  FAILURES_LISTED_MIN,
+  MAX_FAILURES_LISTED,
+  RECENT_ROWS_DEFAULT,
+  RECENT_ROWS_MAX,
+  RECENT_ROWS_MIN,
+} from "../../../lib/mcpLimits";
 import {
   describeSchedule,
   getSchedule,
@@ -190,38 +199,6 @@ const PROPOSABLE_BLOCK_KINDS = [
   "review",
   "gate",
 ] as const satisfies readonly WorkflowNodeKind[];
-
-/**
- * The most `list_recurring_failures` returns per list.
- *
- * The Dreaming proposal (`git show a74a1bb:"proposals/implemented - Dreaming/"`)
- * measured 78 signatures spanning two or more days over 23 days of this
- * install's corpus, each carrying a sample, and a turn that read
- * all of them has spent part of `chatTurnBudgetUSD` on error text before
- * thinking about any of it.
- */
-export const MAX_FAILURES_LISTED = 40;
-
-/**
- * The default `list_recurring_failures` answers with, beside the cap above.
- *
- * One constant for the clamp and the schema: the model reads the schema before
- * it calls, so a number in the one the other does not honour is a bound that
- * refuses what it promised.
- */
-export const FAILURES_LISTED_DEFAULT = 15;
-
-/**
- * How many recent rows `list_runs` (runs) and `get_run` (its log) answer with
- * by default, and the range the clamp holds either to.
- *
- * One set for the two, because they are the same clamp with the same numbers,
- * and the schema's `default`, `minimum` and `maximum` are written off it beside
- * the clamp, so the bound a model is told and the one it is clipped to are one.
- */
-export const RECENT_ROWS_DEFAULT = 20;
-export const RECENT_ROWS_MIN = 1;
-export const RECENT_ROWS_MAX = 100;
 
 /**
  * The longest `list_my_tasks` or `list_tasks` search honoured, the run list's
@@ -676,7 +653,7 @@ const SHARED_TOOLS = [
         limit: {
           type: "number",
           default: FAILURES_LISTED_DEFAULT,
-          minimum: 1,
+          minimum: FAILURES_LISTED_MIN,
           maximum: MAX_FAILURES_LISTED,
           description: "How many of each list to return.",
         },
@@ -1305,7 +1282,7 @@ const CHAT_TOOLS = [
         limit: {
           type: "number",
           default: PAST_PROPOSALS_DEFAULT,
-          minimum: 1,
+          minimum: PAST_PROPOSALS_MIN,
           maximum: PAST_PROPOSALS_MAX,
           description: "How many to return.",
         },
@@ -3821,7 +3798,7 @@ async function recurringFailuresTool(args: Record<string, unknown>) {
   if (notString) return notString;
   const settings = getSettings();
   const limit = Math.min(
-    Math.max(Math.trunc(Number(args.limit)) || FAILURES_LISTED_DEFAULT, 1),
+    Math.max(Math.trunc(Number(args.limit)) || FAILURES_LISTED_DEFAULT, FAILURES_LISTED_MIN),
     MAX_FAILURES_LISTED,
   );
   const query = String(args.query ?? "").trim().toLowerCase();

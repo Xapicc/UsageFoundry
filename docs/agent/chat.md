@@ -46,6 +46,7 @@ The paragraphs themselves live in `docs/agent/chat/`, one topic file per heading
 - The chat's child authenticates with a capability, never with `UF_AUTH_TOKEN`.
 - `initialize` answers with the client's version only when it implements one.
 - A request reaching the route is answered for its origin before it is answered for its capability.
+- The readers carry `readOnlyHint`, and a clamped bound rides the schema rather than the prose.
 
 ## [The chat child's permissions and sandbox](chat/child-permissions-and-sandbox.md)
 

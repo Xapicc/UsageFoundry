@@ -138,6 +138,15 @@
 - **Whether the shipped chat leaves files alone when a fix is one edit away
   has not been measured.**
 
+- **The pinned Claude Code's treatment of a tool's `readOnlyHint` annotation,
+  2026-11-28.** The shared readers and the chat's own readers on `/api/mcp`
+  carry `annotations.readOnlyHint: true` (`route.ts`), and the doc reads it as
+  a behaviour change in what a client prompts the operator about — but the
+  spec leaves a hint's effect to the client, and no live chat turn has
+  measured whether the pinned CLI prompts less, or the same, for a marked
+  read. Settle it: in a live chat, have it call `list_runs` and call
+  `save_template`, and compare the approval prompts (or their absence).
+
 - **No chat turn has run the fill against a real CLI, 2026-09-09.** `bwrap`
   cannot nest in that container and a live turn would bill unattended; the
   stub is not bwrap. Expected after a rebuild: 51 failures, not zero, and no

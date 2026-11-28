@@ -942,15 +942,24 @@ test("where the id is the point of the call, a missing id is not told it may be 
  * that moves in the clamp and not the schema (or the other way) fails the
  * equality here, and nothing else that reads the same constant does.
  *
- * `readOnlyHint` is pinned on the whole list the same way. A client such as
- * Claude Code reads it to decide what a tool call may do before it prompts
- * the operator, so the exact set that carries it is a behaviour: a write
- * marked read-only is a press the operator never gets, and a reader marked
- * otherwise is a prompt that costs a turn to answer.
+ * `readOnlyHint` is pinned on the whole list the same way. The spec's
+ * `readOnlyHint` marks a call as one that does not change the system and
+ * leaves it to the client what that means for prompting, so the exact set
+ * that carries it is a behaviour: a write marked read-only is a press the
+ * operator never gets, and a reader marked otherwise is a prompt that costs a
+ * turn to answer. All three subjects `toolsFor` serves are checked — the chat's
+ * and the run's lists, and the block's, which is the shared list beside its
+ * writers: a writer marked would be invisible to the other two.
  */
 test("clamped limits ride the schema, and exactly the readers carry readOnlyHint", async () => {
   const projects = await import("../../../lib/projects");
+  const limits = await import("../../../lib/mcpLimits");
   const chatToken = chat.mintCapability({ kind: "chat", chatId: randomUUID() });
+  const blockToken = chat.mintCapability({
+    kind: "block",
+    instanceId: randomUUID(),
+    nodeId: "decide",
+  });
   const run = seedRun(HERE);
 
   const listed = async (token: string) =>
@@ -971,10 +980,16 @@ test("clamped limits ride the schema, and exactly the readers carry readOnlyHint
   // The chat carries all five; a work cycle's arguments are strings.
   const chatTools = (await listed(chatToken)).tools;
   const bounds: [string, string, number, number, number][] = [
-    ["list_runs", "limit", route.RECENT_ROWS_DEFAULT, route.RECENT_ROWS_MIN, route.RECENT_ROWS_MAX],
-    ["get_run", "events", route.RECENT_ROWS_DEFAULT, route.RECENT_ROWS_MIN, route.RECENT_ROWS_MAX],
-    ["list_recurring_failures", "limit", route.FAILURES_LISTED_DEFAULT, 1, route.MAX_FAILURES_LISTED],
-    ["list_past_proposals", "limit", chat.PAST_PROPOSALS_DEFAULT, 1, chat.PAST_PROPOSALS_MAX],
+    ["list_runs", "limit", limits.RECENT_ROWS_DEFAULT, limits.RECENT_ROWS_MIN, limits.RECENT_ROWS_MAX],
+    ["get_run", "events", limits.RECENT_ROWS_DEFAULT, limits.RECENT_ROWS_MIN, limits.RECENT_ROWS_MAX],
+    [
+      "list_recurring_failures",
+      "limit",
+      limits.FAILURES_LISTED_DEFAULT,
+      limits.FAILURES_LISTED_MIN,
+      limits.MAX_FAILURES_LISTED,
+    ],
+    ["list_past_proposals", "limit", chat.PAST_PROPOSALS_DEFAULT, chat.PAST_PROPOSALS_MIN, chat.PAST_PROPOSALS_MAX],
     ["list_projects", "limit", projects.MAX_PROJECTS, 1, projects.MAX_PROJECTS],
   ];
   for (const [toolName, propName, def, min, max] of bounds) {
@@ -1005,15 +1020,26 @@ test("clamped limits ride the schema, and exactly the readers carry readOnlyHint
     "list_templates",
     "list_workflows",
   ]);
+  // The block's list is the shared list beside its writers: the shared readers,
+  // and no writer of its own.
+  assert.deepEqual(readers((await listed(blockToken)).tools), [
+    "get_run",
+    "get_run_diff",
+    "get_task",
+    "get_usage",
+    "list_agents",
+    "list_folders",
+    "list_recurring_failures",
+    "list_runs",
+    "list_tasks",
+    "list_templates",
+    "list_workflows",
+  ]);
   assert.deepEqual(readers((await listed(run.token)).tools), ["get_my_task", "list_my_tasks"]);
 
   // And nothing that is not a reader carries an annotations object at all.
-  const readerNames = new Set<string>([
-    ...readers(chatTools),
-    "get_my_task",
-    "list_my_tasks",
-  ]);
-  for (const token of [chatToken, run.token]) {
+  const readerNames = new Set<string>([...readers(chatTools), "get_my_task", "list_my_tasks"]);
+  for (const token of [chatToken, blockToken, run.token]) {
     for (const tool of (await listed(token)).tools) {
       assert.deepEqual(
         tool.annotations,
