@@ -49,6 +49,7 @@ import {
   windowGuardRefusal,
 } from "../../../lib/budget";
 import { auditMutation, SUBJECT_HEADER } from "../../../lib/requestLog";
+import { currentTaskKnowledge, readTaskLinks } from "../../../lib/tasks";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -413,6 +414,23 @@ async function postHandler(req: Request) {
     return NextResponse.json({ error: deps.error }, { status: 400 });
   }
 
+  // Board links are read only when the body names some, so a form run whose
+  // prompt merely mentions a task id is not refused by the mention check — the
+  // form has no field to put it in. A caller that does name links (the
+  // operator's MCP session) gets the chat's rules whole: the same reader, so a
+  // task this door links is one a proposal could have linked.
+  let taskIds: string[] = [];
+  if (body.taskIds !== undefined || body.relatedTaskIds !== undefined || body.taskId !== undefined) {
+    const links = readTaskLinks(
+      { taskIds: body.taskIds, relatedTaskIds: body.relatedTaskIds, taskId: body.taskId },
+      text.prompt ?? "",
+      currentTaskKnowledge(),
+      { localRun: provider === "local" },
+    );
+    if (!links.ok) return NextResponse.json({ error: links.reason }, { status: 400 });
+    taskIds = links.taskIds;
+  }
+
   // A 5-hour percentage used to be required here, on the reasoning that without
   // one nothing could ever ask the run to step aside. That is no longer true:
   // the run also steps aside when Claude itself refuses a cycle for want of
@@ -455,6 +473,7 @@ async function postHandler(req: Request) {
       budget: policy,
       dependsOn: deps.value,
       knowledge: body.knowledge === "none" ? "none" : undefined,
+      taskIds,
       // The one route a person reaches with a form in front of them. There is
       // no authorising record beyond the request itself, which the request log
       // holds — see the `x-uf-subject` header set on the response below.

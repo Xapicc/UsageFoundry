@@ -63,6 +63,7 @@ Units that are about no test file in the tree:
 | Test file | Also in |
 |---|---|
 | `http.test.ts` | [harnesses] |
+| `operatorMcp.test.ts` |  |
 | `otlp.test.ts` |  |
 | `settings.test.ts` |  |
 | `src/app/api/fleet/route.test.ts` |  |

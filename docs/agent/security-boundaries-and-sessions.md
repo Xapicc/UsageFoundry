@@ -119,6 +119,7 @@ This page is the second part of the index at [security.md](security.md), which s
 - `/api/login` is the one unauthenticated write surface here, so it is where the limit on guessing the master token lives. (was line 30)
 - A bearer is a guess at the same secret, and is charged like one.
 - The session cookie is a handle, and the master token is what it is deliberately not. (was line 31)
+- `/api/operator/mcp` is gated rather than exempted, and grants nothing a bearer does not already hold.
 
 ## [The audit trail](security/audit-trail.md)
 

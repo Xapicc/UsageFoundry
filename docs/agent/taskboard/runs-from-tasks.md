@@ -240,3 +240,5 @@ every surface that draws it tells that apart from "no task": the run page says
 *a task since deleted*, the proposal card says the same, and neither links,
 because the row they would open is not there. A surface that collapsed the two
 would lose exactly the provenance the column exists to hold.
+
+**`POST /api/runs` takes `taskIds` and `relatedTaskIds`, and reads them only when the body names one.** That is the operator MCP's `start_run` (`src/lib/operatorMcp.ts`). The links go through `readTaskLinks`, the same reader a chat proposal's do, so this door refuses what a proposal would: a prefix id, an operator-only or operator-held task, a needs-frontier task on a local run, and a brief that names a board task it does not link. The links then reach `createRun` as `taskIds`, so `claimTasksForRun` claims them at the run's start. The reader runs only when one of those fields (or the retired `taskId`) is present, because the new-run form has no field for them. Run unconditionally, its mention check would refuse a form run whose prompt merely quotes a task id, a refusal the person at the form could not act on.

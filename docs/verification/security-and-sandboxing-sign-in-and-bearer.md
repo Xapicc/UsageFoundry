@@ -4,6 +4,8 @@
 
 ## Verified
 
+- **The operator MCP endpoint against a standalone build and the real CLI, 2026-11-29.** `npm run build` of the working tree (main 687940b6 plus the `/api/operator/mcp` change; Next 15.5) in `node:22-bookworm`, served from `.next/standalone/server.js` on a throwaway `DATA_DIR` and a `CLAUDE_BIN` that exits 1. With no credential the endpoint answered 401. With the bearer it answered `initialize`, `tools/list` (19 tools) and a notification (202). `create_task`, `comment_on_task` and `start_run` with `taskIds` succeeded. That run's `get_run` listed the task, `get_task` showed it `claimed` by that run, and `update_task` moved it to `done`. Each mutation wrote a `request_log` row under the REST path (`/api/tasks`, `/api/runs`, `/api/tasks/<id>/comments`) with actor `bearer`. Host Claude Code 2.1.332 connected (`claude mcp list`: Connected) both with `--header 'Authorization: Bearer ${UF_AUTH_TOKEN}'` and with a `headersHelper`. With `UF_AUTH_TOKEN` unset, a listener captured the header sent as the literal `Bearer ${UF_AUTH_TOKEN}`, twice per `mcp list`. Caveat: not run under `docker compose`, and no run got as far as a real agent cycle.
+
 - **The gate's bearer budget holds between requests in the standalone build,
   2026-10-06.** `npm run build` on the branch carrying `bearerLimiter.ts`
   (main 3d325d3 plus four commits; Next 15.5.24; no CLI involved), then
@@ -153,6 +155,8 @@
   and ran with auth off.
 
 ## Not yet verified by hand
+
+- **The operator MCP against the compose container from a host session.** Only a standalone build in a bare `node:22-bookworm` container was used. Settle with `docker compose up --build`, then on the host `claude mcp add --scope user --transport http usagefoundry http://127.0.0.1:3000/api/operator/mcp --header 'Authorization: Bearer ${UF_AUTH_TOKEN}'`. Run `claude mcp list` with the token exported and expect Connected. Then start one cycle with `taskboardForRuns` on and expect its log's MCP line not to name `usagefoundry`.
 
 - **That the bearer budget survives a dev-server reload of `middleware.ts`.**
   It is on `globalThis` for that reason, but `next dev` was not run here.

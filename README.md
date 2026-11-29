@@ -403,6 +403,38 @@ afterwards.
 
 ---
 
+## Driving it from another Claude Code session
+
+`/api/operator/mcp` is an MCP endpoint for your own Claude Code sessions outside
+the container. From one you can start, stop and resume runs, read their status
+and diffs, and file, edit, move, comment on, link and delete board tasks. It
+sits behind the same token as every other route, and each tool calls the REST
+handler the pages use, so it can do nothing a `curl` with the token could not.
+
+```bash
+export UF_AUTH_TOKEN=...   # the value from .env, in the shell you start claude from
+claude mcp add --scope user --transport http usagefoundry \
+  http://127.0.0.1:3000/api/operator/mcp \
+  --header 'Authorization: Bearer ${UF_AUTH_TOKEN}'
+```
+
+The single quotes keep the token out of `~/.claude.json`. Claude Code expands the
+variable each time it connects. Register it in the **user** scope on the host
+and nowhere else. Do not put it in a repository's `.mcp.json`, and do not put it
+under `~/.claude/`: the container mounts that directory for its agents. An agent
+holds no token, and Claude Code sends an unset variable literally. The
+container would then count every work cycle's connection attempt as a wrong
+guess at the token, and enough of those lock your scripts out for a minute.
+
+To avoid exporting the token, register a `headersHelper` instead: a script that
+prints `{"Authorization":"Bearer <token>"}`, read from `.env`, added with
+`claude mcp add-json --scope user usagefoundry '{"type":"http","url":"http://127.0.0.1:3000/api/operator/mcp","headersHelper":"/path/to/script"}'`.
+Keep the script outside `UF_WORKSPACE`. Claude Code runs it on the host on every
+connect, and agents can write to every file under that mount.
+
+Every tool documents its own arguments. `start_run` takes `taskIds` to make the
+run claim board tasks when it starts.
+
 ## Read this before you trust a number
 
 Your 5-hour and weekly limits are **shared across every Claude surface**, but
