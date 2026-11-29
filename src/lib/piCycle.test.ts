@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { before, describe, it } from "node:test";
 
@@ -229,6 +229,58 @@ describe("the gate", () => {
     assert.match(source, /before_provider_request/);
     assert.doesNotMatch(source, /\bimport\b|require\(/, "the file a cycle loads reads nothing beside it");
     assert.match(mod.piGateExtensionSource([], null), /const BOARD_TOOL_PREFIX = null;/);
+    assert.ok(source.includes(mod.PI_KEEP_OUTPUT_SOURCE));
+  });
+});
+
+describe("keeping a command's output", () => {
+  // The shipped source, evaluated, for the gate's reason.
+  const kept = (command: string, logPath = "/tmp/uf-output-x-1.log") =>
+    (new Function(`${mod.PI_KEEP_OUTPUT_SOURCE}\nreturn keptOutputCommand;`)() as (
+      command: string,
+      logPath: string,
+    ) => { head: string; command: string } | null)(command, logPath);
+
+  it("puts a tee after the first stage of a command that merges its stderr into a pipe", () => {
+    assert.deepEqual(kept("npm test 2>&1 | tail -30"), {
+      head: "npm test 2>&1",
+      command: "npm test 2>&1 | tee -p '/tmp/uf-output-x-1.log' | tail -30",
+    });
+    assert.equal(
+      kept('cd /w/a && NODE_ENV=development npm test 2>&1 | grep -B2 -A12 "^not ok" | head -80')?.command,
+      "cd /w/a && NODE_ENV=development npm test 2>&1 | tee -p '/tmp/uf-output-x-1.log' | grep -B2 -A12 \"^not ok\" | head -80",
+    );
+    assert.equal(kept("pytest -q 2>&1|tail -3")?.command, "pytest -q 2>&1 | tee -p '/tmp/uf-output-x-1.log' |tail -3");
+    assert.equal(kept("npm test 2>&1 | tail", "/tmp/it's.log")?.command, "npm test 2>&1 | tee -p '/tmp/it'\\''s.log' | tail");
+  });
+
+  it("finds the stage's end past quoted, escaped and parenthesised pipes", () => {
+    assert.equal(kept("grep 'a|b' x 2>&1 | wc -l")?.head, "grep 'a|b' x 2>&1");
+    assert.equal(kept('grep "a|b" x 2>&1 | wc -l')?.head, 'grep "a|b" x 2>&1');
+    assert.equal(kept("grep a\\|b x 2>&1 | wc -l")?.head, "grep a\\|b x 2>&1");
+    assert.equal(kept("echo $(ls | wc -l) 2>&1 | cat")?.head, "echo $(ls | wc -l) 2>&1");
+  });
+
+  it("leaves alone what it cannot read with certainty, and what it has no reason to keep", () => {
+    for (const command of [
+      "npm test | tail -3", "npm test 2>&1", "npm test 2>&1 || echo failed", "npm test 2>&1 |& tail",
+      "cat <<EOF | sh\nnpm test 2>&1\nEOF", "echo `npm test 2>&1` | tail", "npm test 2>&1 # | tail", "", "git log | head",
+    ]) {
+      assert.equal(kept(command), null, command);
+    }
+  });
+
+  it("writes a command that still runs, and still filters, under bash", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "uf-keep-"));
+    try {
+      const log = path.join(dir, "out.log");
+      const rewritten = kept("printf 'a\\nb\\nc\\n' 2>&1 | tail -1", log)!.command;
+      const out = execFileSync("bash", ["-c", rewritten], { encoding: "utf8" });
+      assert.equal(out, "c\n");
+      assert.equal(fs.readFileSync(log, "utf8"), "a\nb\nc\n");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

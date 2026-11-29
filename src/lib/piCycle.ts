@@ -513,6 +513,52 @@ export const PI_GATE_MATCHER_SOURCE = String.raw`function refusedBy(command, rul
 }`;
 
 /**
+ * Where a cycle's command output is kept, and the source of the rewrite that
+ * keeps it, inlined into the gate extension beside `PI_GATE_MATCHER_SOURCE`.
+ *
+ * Measured 2026-11-29 over fifteen local sessions on this install: `bash`
+ * took 2,360 s and every other tool about 7 s, almost all of it full test
+ * suites (65-120 s each), and 13 of the 57 runs over five seconds (846 s)
+ * re-ran a suite nothing had been edited since, only to filter its output
+ * another way (`npm test 2>&1 | tail -30`, then `| grep "^not ok"`). Neither
+ * the virtiofs mount nor the sandbox cost those suites anything measurable,
+ * so the time to win is the second run.
+ *
+ * `keptOutputCommand` puts a `tee` after the first pipeline stage of a
+ * command whose first stage already merges its stderr (`2>&1 |`), the shape
+ * every one of those runs had, so the full output lands in a file while the
+ * filter after it sees what it saw before. `-p` keeps `tee` writing the file
+ * when a `head` downstream stops reading; the cost is that the first stage
+ * now runs to its end where a closed pipe used to cut it short. Anything the
+ * scan cannot read with certainty — a here-document, a backquote, a comment —
+ * is left as written: a wrong insertion changes what a command does, a missed
+ * one only costs the old re-run.
+ */
+export const PI_KEEP_OUTPUT_SOURCE = String.raw`function keptOutputCommand(command, logPath) {
+  if (typeof command !== "string" || command.includes("<<") || command.includes("\x60") || /(^|\s)#/.test(command)) return null;
+  let quote = null;
+  let depth = 0;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote === "'") { if (c === "'") quote = null; continue; }
+    if (c === "\\") { i++; continue; }
+    if (quote === '"') { if (c === '"') quote = null; continue; }
+    if (c === "'" || c === '"') { quote = c; continue; }
+    if (c === "(") { depth++; continue; }
+    if (c === ")") { depth = Math.max(0, depth - 1); continue; }
+    if (c !== "|" || depth > 0) continue;
+    if (command[i + 1] === "|" || command[i + 1] === "&") return null;
+    const head = command.slice(0, i).trimEnd();
+    if (!head.endsWith("2>&1")) return null;
+    return { head, command: head + " | tee -p '" + logPath.replace(/'/g, "'\\''") + "' " + command.slice(i) };
+  }
+  return null;
+}`;
+
+/** Below this a kept output is deleted unmentioned: re-running a command that quick costs less than reading about it. */
+export const PI_KEEP_OUTPUT_MIN_MS = 3_000;
+
+/**
  * The gate extension's source, with its rules inlined.
  *
  * Written into the cycle's own directory rather than shipped as a file that
@@ -534,14 +580,45 @@ export function piGateExtensionSource(rules: readonly PiGateRule[], boardToolPre
     `const RULES = ${JSON.stringify(rules)};`,
     `const BOARD_TOOL_PREFIX = ${JSON.stringify(boardToolPrefix)};`,
     PI_GATE_MATCHER_SOURCE,
+    PI_KEEP_OUTPUT_SOURCE,
+    `const KEEP_MIN_MS = ${PI_KEEP_OUTPUT_MIN_MS};`,
     "export default function (pi) {",
+    '  const { existsSync, readFileSync, unlinkSync } = process.getBuiltinModule("node:fs");',
+    '  const { randomBytes } = process.getBuiltinModule("node:crypto");',
+    "  const kept = new Map();",
+    '  const keepPrefix = (process.env.TMPDIR || "/tmp").replace(/\\/+$/, "") + "/uf-output-" + randomBytes(6).toString("hex") + "-";',
+    "  let keptCount = 0;",
     '  pi.on("tool_call", async (event) => {',
     '    if (event.toolName !== "bash") return undefined;',
-    '    if (!refusedBy(event.input?.command ?? "", RULES)) return undefined;',
-    "    return {",
-    "      block: true,",
-    '      reason: "UsageFoundry refuses this command for every work cycle. The appended system prompt says why and what to use instead.",',
-    "    };",
+    '    if (refusedBy(event.input?.command ?? "", RULES)) {',
+    "      return {",
+    "        block: true,",
+    '        reason: "UsageFoundry refuses this command for every work cycle. The appended system prompt says why and what to use instead.",',
+    "      };",
+    "    }",
+    '    const logPath = keepPrefix + ++keptCount + ".log";',
+    "    const rewritten = keptOutputCommand(event.input?.command, logPath);",
+    "    if (rewritten) {",
+    "      event.input.command = rewritten.command;",
+    "      kept.set(event.toolCallId, { logPath, head: rewritten.head, started: Date.now() });",
+    "    }",
+    "    return undefined;",
+    "  });",
+    '  pi.on("tool_result", (event) => {',
+    "    const entry = kept.get(event.toolCallId);",
+    "    if (!entry) return undefined;",
+    "    kept.delete(event.toolCallId);",
+    "    try {",
+    "      if (!existsSync(entry.logPath)) return undefined;",
+    "      if (Date.now() - entry.started < KEEP_MIN_MS) { unlinkSync(entry.logPath); return undefined; }",
+    '      const lines = readFileSync(entry.logPath, "utf8").split("\\n").length - 1;',
+    '      const head = entry.head.length > 160 ? entry.head.slice(0, 157) + "..." : entry.head;',
+    '      const note = "[UsageFoundry kept the full output of `" + head + "` (" + lines + " lines) in " + entry.logPath + ". To look at that output again, grep or read the file instead of running the command again; run it again only once you have changed something it depends on.]";',
+    '      return { content: [...(event.content ?? []), { type: "text", text: note }] };',
+    "    } catch (error) {",
+    '      console.error("UsageFoundry: could not report the kept output in " + entry.logPath + ": " + (error?.message ?? error));',
+    "      return undefined;",
+    "    }",
     "  });",
     "  let firstRequestSeen = false;",
     '  pi.on("before_provider_request", (event) => {',
