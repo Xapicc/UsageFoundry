@@ -19,6 +19,7 @@ import { PROJECTS_DIR } from "@/lib/config";
 import { loginExpiryProblems } from "@/lib/claudeAuth";
 import { configProblems } from "@/lib/configCheck";
 import { jsonMaybeGzipped } from "@/lib/http";
+import { localTokensByModel } from "@/lib/localProvider";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -130,6 +131,7 @@ export async function GET(req: Request) {
       codex: codexSignedIn
         ? { plan: codexPlan, error: codexPlan ? null : codexUsageError() }
         : null,
+      local: localTokensByModel(snapshot.weekly.startsAt),
       meta: {
         transcriptDir: PROJECTS_DIR,
         fileCount: scan.fileCount,

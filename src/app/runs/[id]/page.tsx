@@ -2017,8 +2017,12 @@ export default function RunDetail({
                       dash is the mark this page already uses for a reading it
                       does not have — see `exit —` one column over. Tokens are
                       measured on both providers and are shown on both. */}
+                  {/* A local run's spend is its tokens, which is what the
+                      operator reads a local model's cost in. */}
                   {reportsSpend ? (
                     <Stat>{fmtUSD(run.spent_usd)}</Stat>
+                  ) : run.provider === "local" ? (
+                    <Stat>{fmtTokens(tokenFigures.counted)} tokens</Stat>
                   ) : (
                     <Stat>&mdash;</Stat>
                   )}
@@ -2032,6 +2036,8 @@ export default function RunDetail({
                         {fmtTokens(tokenFigures.counted)} tokens,{" "}
                         {fmtBankedTokens(tokenFigures.banked)}
                       </>
+                    ) : run.provider === "local" ? (
+                      "as Pi reported them, over finished cycles"
                     ) : (
                       <>
                         {fmtTokens(run.spent_tokens)} tokens, as{" "}
@@ -2045,7 +2051,7 @@ export default function RunDetail({
                       short reports none
                     </Hint>
                   )}
-                  {!reportsSpend && (
+                  {!reportsSpend && run.provider !== "local" && (
                     <div className={SUB}>
                       {RUN_PROVIDER_LABEL[run.provider ?? "claude"]} reports no
                       cost, so this is unknown rather than $0

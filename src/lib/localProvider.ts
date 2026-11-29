@@ -278,6 +278,34 @@ export async function probeLocalEndpoint(
 export const LOCAL_TOKEN_PLACEHOLDER = "local-provider";
 
 /**
+ * Local runs alive inside a window or stopped in it, in tokens, by model: the
+ * usage page's only reading of a local model, because a Pi session is in none of
+ * the transcripts the meters scan. Whole runs, on `installCodexTokens`' rule —
+ * a row carries one total rather than one per cycle, so a run that began before
+ * the window counts in full. Display only; no guard reads it.
+ */
+export function localTokensByModel(
+  since: number,
+): Array<{ model: string; runs: number; tokens: number }> {
+  return db()
+    .prepare(
+      `SELECT model, COUNT(*) AS runs, SUM(tokens) AS tokens
+         FROM (SELECT COALESCE(model, '(unknown)') AS model,
+                      spent_tokens AS tokens,
+                      COALESCE(finished_at,
+                               CASE WHEN status IN ('paused', 'waiting-for-stack')
+                                    THEN paused_at END)
+                        AS stoppedAt
+                 FROM runs
+                WHERE provider = 'local' AND started_at IS NOT NULL)
+        WHERE stoppedAt IS NULL OR stoppedAt >= ?
+        GROUP BY model
+        ORDER BY tokens DESC`,
+    )
+    .all(since) as Array<{ model: string; runs: number; tokens: number }>;
+}
+
+/**
  * The effort a work cycle of a run on `provider` gets: `--effort` for Claude,
  * `--thinking` for a local cycle's Pi.
  *

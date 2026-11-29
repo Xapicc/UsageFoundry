@@ -817,9 +817,14 @@ function RunList({
                       `$0.00` down a list of runs is a measurement claim nobody
                       made. The run's own page says which provider and why; here
                       there is no room for that, so it says only "not a figure".
-                      Tokens are real for both providers and stay printed. */}
+                      A local run's spend is its tokens, the operator's call: the
+                      model costs nothing per token, so tokens are what it used. */}
                   <Td num label="Spent" className="whitespace-nowrap align-top">
-                    {providerReportsSpend(r.provider) ? fmtUSD(r.spent_usd) : "—"}
+                    {providerReportsSpend(r.provider)
+                      ? fmtUSD(r.spent_usd)
+                      : r.provider === "local"
+                        ? `${fmtTokens(r.spent_tokens)} tok`
+                        : "—"}
                   </Td>
                   {kind === "history" && (
                     <Td

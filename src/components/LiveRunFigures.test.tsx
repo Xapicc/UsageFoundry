@@ -49,13 +49,15 @@ test("both figures are shown apart and never added", () => {
   assert.match(html, /Telemetry — first-party/);
 });
 
-test("a provider that reports no cost gets no spent figure at all", () => {
+// The operator reads a local model's cost in tokens, so its Spent figure is
+// those, and never a dollar amount the model has no rate for.
+test("a local run's spent figure is its tokens, never money", () => {
   const html = text(
     renderToStaticMarkup(
-      <LiveRunFigures run={{ provider: "local", spent_usd: 0, spent_tokens: 0, spent_tokens_est: 0, cycleTelemetry: null, cycleCodex: null }} />,
+      <LiveRunFigures run={{ provider: "local", spent_usd: 0, spent_tokens: 4_457_439, spent_tokens_est: 0, cycleTelemetry: null, cycleCodex: null }} />,
     ),
   );
-  assert.match(html, /provider reports no cost/);
+  assert.match(html, /4\.\d+M tokens/);
   assert.doesNotMatch(html, /\$0\.00/);
 });
 

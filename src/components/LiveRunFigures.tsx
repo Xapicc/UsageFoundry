@@ -45,9 +45,17 @@ export function LiveRunFigures({
     <div className="grid grid-cols-2 gap-3">
       <div className="min-w-0">
         <div className="text-xs font-semibold text-ink">Spent</div>
-        <Stat>{reportsSpend ? fmtUSD(run.spent_usd) : "—"}</Stat>
+        <Stat>
+          {reportsSpend
+            ? fmtUSD(run.spent_usd)
+            : run.provider === "local"
+              ? `${fmtTokens(run.spent_tokens)} tokens`
+              : "—"}
+        </Stat>
         <div className={SUB}>
-          {reportsSpend ? "finished cycles" : "provider reports no cost"}
+          {reportsSpend || run.provider === "local"
+            ? "finished cycles"
+            : "provider reports no cost"}
         </div>
       </div>
       <div className="min-w-0">

@@ -474,6 +474,46 @@ export default function UsagePage() {
           )}
         </Card>
 
+        {/* Its own card, not rows in the breakdown above: a local model's
+            sessions are in no transcript, so its tokens are a different
+            reading over whole runs, and the breakdown's shares must still add
+            to its own total. */}
+        {data.local.length > 0 && (
+          <Card emphasis="quiet" className="mb-4">
+            <CardTitle>Local model — {s.weekly.label.toLowerCase()}</CardTitle>
+            <Table stack>
+              <caption className="sr-only">
+                Tokens by local model over {s.weekly.label.toLowerCase()}
+              </caption>
+              <THead>
+                <tr>
+                  <Th>Model</Th>
+                  <Th num>Runs</Th>
+                  <Th num>Tokens</Th>
+                </tr>
+              </THead>
+              <TBody>
+                {data.local.map((r) => (
+                  <Tr key={r.model}>
+                    <Td className="max-md:break-all">
+                      <span className="mono">{r.model}</span>
+                    </Td>
+                    <Td num label="Runs">
+                      {r.runs.toLocaleString()}
+                    </Td>
+                    <Td num label="Tokens">
+                      {fmtTokens(r.tokens)}
+                    </Td>
+                  </Tr>
+                ))}
+              </TBody>
+            </Table>
+            <div className="mt-2 text-xs text-ink-muted">
+              Whole runs active in this window; no cost reported
+            </div>
+          </Card>
+        )}
+
         {/* Sits with the breakdowns because it reads the same transcripts, and
             it is deliberately *not* a fourth slice of them: every row above is a
             share of the money, and every row here is a share of the characters.

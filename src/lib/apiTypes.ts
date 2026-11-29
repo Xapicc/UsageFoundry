@@ -642,6 +642,12 @@ export interface UsageResponse {
    * compared against the Claude figures above.
    */
   codex: CodexUsageDTO | null;
+  /**
+   * Local runs active in `snapshot.weekly`'s window, in tokens, by model. A
+   * separate reading: a local model's sessions are in no transcript the meters
+   * read, so nothing here is in `snapshot` and nothing may be summed into it.
+   */
+  local: Array<{ model: string; runs: number; tokens: number }>;
 }
 
 /**
