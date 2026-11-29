@@ -29,6 +29,14 @@ export type OperatorRoute =
   | "run"
   | "run.resume"
   | "run.diff"
+  | "run.land"
+  | "run.deliver"
+  | "run.reopen"
+  | "run.review"
+  | "run.sendBack"
+  | "run.setAside"
+  | "branches"
+  | "queue"
   | "tasks"
   | "task"
   | "task.comments"
@@ -128,12 +136,22 @@ function onId(
   method: OperatorMethod,
   idKey: string,
   carries: "nothing" | "body" | "query" = "nothing",
+  /**
+   * Body fields the tool sets itself, written over the caller's arguments. The
+   * land route picks its action off the body, so `action` is fixed per tool:
+   * `land_run` cannot be talked into a purge by an argument, and only
+   * `purge_branch`, which requires the branch name, reaches one.
+   */
+  fixed: Record<string, unknown> = {},
 ) {
   return (args: Record<string, unknown>): OperatorCallReading => {
     const id = idArgument(args, idKey);
     if (!id.ok) return id;
     if (carries === "body") {
-      return { ok: true, call: { route, method, id: id.id, body: bodyWithout(args, idKey) } };
+      return {
+        ok: true,
+        call: { route, method, id: id.id, body: { ...bodyWithout(args, idKey), ...fixed } },
+      };
     }
     if (carries === "query") {
       const read = queryOf(bodyWithout(args, idKey), Object.keys(bodyWithout(args, idKey)));
@@ -143,6 +161,12 @@ function onId(
     return { ok: true, call: { route, method, id: id.id } };
   };
 }
+
+const LAND_STRATEGY = {
+  type: "string",
+  enum: ["merge", "squash"],
+  description: "Leave out for the install's default strategy.",
+};
 
 const TOOLS: readonly OperatorTool[] = [
   {
@@ -252,6 +276,144 @@ const TOOLS: readonly OperatorTool[] = [
     description: "Put a parked run back in the queue now. Its guards are read again before it spawns, so a full window parks it again.",
     inputSchema: schema({ runId: RUN_ID }, ["runId"]),
     toCall: onId("run.resume", "POST", "runId"),
+  },
+  {
+    name: "list_branches",
+    description:
+      "Every run branch and what landing it would take: landed, ahead, behind, conflicting. repo narrows it to one repository.",
+    inputSchema: schema({ repo: { type: "string", description: "A repository path, as this list returns it." }, ...PAGE }),
+    toCall: get("branches", ["repo", "limit", "offset"]),
+  },
+  {
+    name: "preview_land",
+    description:
+      "What landing a run's branch would do, worked out in memory without touching a working tree: fast-forward, clean merge, or the files that conflict. Also the delivery state and the latest conflict resolution.",
+    inputSchema: schema({ runId: RUN_ID }, ["runId"]),
+    toCall: onId("run.land", "GET", "runId"),
+  },
+  {
+    name: "land_run",
+    description:
+      "Merge a run's branch into its target branch, in the operator's checkout. Refused, naming the files, if it conflicts; see resolve_conflicts.",
+    inputSchema: schema({ runId: RUN_ID, strategy: LAND_STRATEGY }, ["runId"]),
+    toCall: onId("run.land", "POST", "runId", "body", { action: "land" }),
+  },
+  {
+    name: "commit_pending",
+    description: "Commit everything uncommitted in the run's checkout onto the run's branch. Nothing in the operator's own tree is touched.",
+    inputSchema: schema({ runId: RUN_ID, message: { type: "string" } }, ["runId", "message"]),
+    toCall: onId("run.land", "POST", "runId", "body", { action: "commit" }),
+  },
+  {
+    name: "resolve_conflicts",
+    description:
+      "Merge the target into the run's branch in its own checkout and have a billed Claude agent resolve the conflicts, so landing becomes a fast-forward. Poll preview_land for the outcome.",
+    inputSchema: schema({ runId: RUN_ID }, ["runId"]),
+    toCall: onId("run.land", "POST", "runId", "body", { action: "resolve" }),
+  },
+  {
+    name: "delete_branch",
+    description: "Delete a run's branch whose commits are all in its target already. Refused for an unmerged branch; see purge_branch.",
+    inputSchema: schema({ runId: RUN_ID }, ["runId"]),
+    toCall: onId("run.land", "POST", "runId", "body", { action: "delete" }),
+  },
+  {
+    name: "purge_branch",
+    description:
+      "Delete a run's branch whatever state it is in, with its commits and anything uncommitted in its checkout. Cannot be undone. confirmBranch must be the branch's exact name, as preview_land or list_branches gives it.",
+    inputSchema: schema({ runId: RUN_ID, confirmBranch: { type: "string" } }, ["runId", "confirmBranch"]),
+    toCall: onId("run.land", "POST", "runId", "body", { action: "purge" }),
+  },
+  {
+    name: "get_merge_queue",
+    description: "The merge queue: batches waiting or landing now. history adds the finished batches.",
+    inputSchema: schema({ history: { type: "boolean" } }),
+    toCall: (args): OperatorCallReading => {
+      if (args.history !== undefined && typeof args.history !== "boolean") {
+        return { ok: false, error: "history has to be true or false." };
+      }
+      return {
+        ok: true,
+        call: {
+          route: "queue",
+          method: "GET",
+          query: args.history === true ? { history: "1" } : ({} as Record<string, string>),
+        },
+      };
+    },
+  },
+  {
+    name: "queue_landings",
+    description:
+      "Queue several runs' branches to land one after another, in the order given. autoResolve lets a billed agent resolve a conflict instead of stopping the batch there.",
+    inputSchema: schema(
+      {
+        runIds: { type: "array", items: { type: "string" } },
+        strategy: LAND_STRATEGY,
+        autoResolve: { type: "boolean" },
+      },
+      ["runIds"],
+    ),
+    toCall: (args) => ({ ok: true, call: { route: "queue", method: "POST", body: args } }),
+  },
+  {
+    name: "cancel_merge_batch",
+    description: "Drop what has not started landing yet in a queued batch. A landing already under way finishes.",
+    inputSchema: schema({ batchId: { type: "string" } }, ["batchId"]),
+    toCall: (args) => ({ ok: true, call: { route: "queue", method: "DELETE", body: args } }),
+  },
+  {
+    name: "deliver_run",
+    description: "Push a run's branch to its GitHub remote and open a pull request against its target.",
+    inputSchema: schema(
+      { runId: RUN_ID, title: { type: "string" }, body: { type: "string", description: "The pull request's description." } },
+      ["runId"],
+    ),
+    toCall: onId("run.deliver", "POST", "runId", "body"),
+  },
+  {
+    name: "reopen_run",
+    description:
+      "Pick a finished run up again on its own branch, under a new budget, optionally with a follow-up instruction. Limits left out take the install's defaults.",
+    inputSchema: schema(
+      {
+        runId: RUN_ID,
+        followUp: { type: "string", description: "What to do next, appended for the agent." },
+        budget: { type: "object", description: "The same limits start_run takes." },
+      },
+      ["runId"],
+    ),
+    toCall: onId("run.reopen", "POST", "runId", "body"),
+  },
+  {
+    name: "list_reviews",
+    description: "The reviews of a run's diff, newest first, with their verdicts, and whether a rejected local-model branch can be sent back.",
+    inputSchema: schema({ runId: RUN_ID }, ["runId"]),
+    toCall: onId("run.review", "GET", "runId"),
+  },
+  {
+    name: "start_review",
+    description: "Have a billed reviewer read the run's diff. Poll list_reviews for the verdict.",
+    inputSchema: schema({ runId: RUN_ID }, ["runId"]),
+    toCall: onId("run.review", "POST", "runId"),
+  },
+  {
+    name: "send_back",
+    description: "Start a run that carries a rejected local-model branch on to fix what the review found.",
+    inputSchema: schema({ runId: RUN_ID, reviewId: { type: "string", description: "The rejecting review, from list_reviews." } }, ["runId", "reviewId"]),
+    toCall: onId("run.sendBack", "POST", "runId", "body"),
+  },
+  {
+    name: "set_aside",
+    description: "Mark a run as set aside, out of the way of the branch list and landing, and stop it if it is running.",
+    inputSchema: schema({ runId: RUN_ID }, ["runId"]),
+    toCall: onId("run.setAside", "POST", "runId"),
+  },
+  {
+    name: "clear_set_aside",
+    description: "Take a run's set-aside mark off.",
+    inputSchema: schema({ runId: RUN_ID }, ["runId"]),
+    toCall: onId("run.setAside", "DELETE", "runId"),
   },
   {
     name: "list_tasks",
@@ -399,6 +561,14 @@ const ROUTE_PATHS: Record<OperatorRoute, (id: string) => string> = {
   run: (id) => `/api/runs/${id}`,
   "run.resume": (id) => `/api/runs/${id}/resume`,
   "run.diff": (id) => `/api/runs/${id}/diff`,
+  "run.land": (id) => `/api/runs/${id}/land`,
+  "run.deliver": (id) => `/api/runs/${id}/deliver`,
+  "run.reopen": (id) => `/api/runs/${id}/reopen`,
+  "run.review": (id) => `/api/runs/${id}/review`,
+  "run.sendBack": (id) => `/api/runs/${id}/review/send-back`,
+  "run.setAside": (id) => `/api/runs/${id}/set-aside`,
+  branches: () => "/api/branches",
+  queue: () => "/api/branches/queue",
   tasks: () => "/api/tasks",
   task: (id) => `/api/tasks/${id}`,
   "task.comments": (id) => `/api/tasks/${id}/comments`,

@@ -406,8 +406,9 @@ afterwards.
 ## Driving it from another Claude Code session
 
 `/api/operator/mcp` is an MCP endpoint for your own Claude Code sessions outside
-the container. From one you can start, stop and resume runs, read their status
-and diffs, and file, edit, move, comment on, link and delete board tasks. It
+the container. From one you can start, stop, resume and reopen runs, read their
+status and diffs, preview, land, queue, deliver, review and purge their
+branches, and file, edit, move, comment on, link and delete board tasks. It
 sits behind the same token as every other route, and each tool calls the REST
 handler the pages use, so it can do nothing a `curl` with the token could not.
 
@@ -433,7 +434,10 @@ Keep the script outside `UF_WORKSPACE`. Claude Code runs it on the host on every
 connect, and agents can write to every file under that mount.
 
 Every tool documents its own arguments. `start_run` takes `taskIds` to make the
-run claim board tasks when it starts.
+run claim board tasks when it starts. `purge_branch` deletes a branch with its
+unlanded commits and has no undo, so it requires the branch's exact name, as
+the page's button does. `resolve_conflicts`, `start_review` and
+`queue_landings` with `autoResolve` start billed agents.
 
 ## Read this before you trust a number
 

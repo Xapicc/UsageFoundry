@@ -15,6 +15,18 @@ import { GET as listRuns, POST as startRun } from "../../runs/route";
 import { GET as getRun, DELETE as stopRun } from "../../runs/[id]/route";
 import { POST as resumeRun } from "../../runs/[id]/resume/route";
 import { GET as runDiff } from "../../runs/[id]/diff/route";
+import { GET as previewLand, POST as landAction } from "../../runs/[id]/land/route";
+import { POST as deliverRun } from "../../runs/[id]/deliver/route";
+import { POST as reopenRun } from "../../runs/[id]/reopen/route";
+import { GET as listReviews, POST as startReview } from "../../runs/[id]/review/route";
+import { POST as sendBack } from "../../runs/[id]/review/send-back/route";
+import { POST as setAside, DELETE as clearSetAside } from "../../runs/[id]/set-aside/route";
+import { GET as listBranches } from "../../branches/route";
+import {
+  GET as mergeQueue,
+  POST as queueLandings,
+  DELETE as cancelBatch,
+} from "../../branches/queue/route";
 import { GET as listTasks, POST as createTask } from "../../tasks/route";
 import { GET as getTask, PATCH as updateTask, DELETE as deleteTask } from "../../tasks/[id]/route";
 import { GET as listComments, POST as addComment } from "../../tasks/[id]/comments/route";
@@ -28,8 +40,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * MCP for the operator's own Claude Code sessions: start runs and work the
- * taskboard from a terminal outside this app.
+ * MCP for the operator's own Claude Code sessions: start runs, land, deliver
+ * and review their branches, and work the taskboard from a terminal outside
+ * this app.
  *
  * **Behind the ordinary gate, and that is the difference from `/api/mcp`.**
  * `middleware.ts` exempts `/api/mcp` because its credential is a per-turn or
@@ -74,6 +87,14 @@ const HANDLERS: Record<OperatorRoute, Partial<Record<OperatorMethod, Handler>>> 
   run: { GET: getRun, DELETE: stopRun },
   "run.resume": { POST: resumeRun },
   "run.diff": { GET: runDiff },
+  "run.land": { GET: previewLand, POST: landAction },
+  "run.deliver": { POST: deliverRun },
+  "run.reopen": { POST: reopenRun },
+  "run.review": { GET: listReviews, POST: startReview },
+  "run.sendBack": { POST: sendBack },
+  "run.setAside": { POST: setAside, DELETE: clearSetAside },
+  branches: { GET: listBranches },
+  queue: { GET: mergeQueue, POST: queueLandings, DELETE: cancelBatch },
   tasks: { GET: listTasks, POST: createTask },
   task: { GET: getTask, PATCH: updateTask, DELETE: deleteTask },
   "task.comments": { GET: listComments, POST: addComment },

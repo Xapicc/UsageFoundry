@@ -79,9 +79,36 @@ describe("operatorCall", () => {
   });
 
   it("names the tools it has when asked for one it does not", () => {
-    const reading = operatorCall("land_run", {});
+    const reading = operatorCall("merge_everything", {});
     assert.equal(reading.ok, false);
-    assert.match(reading.ok ? "" : reading.error, /Unknown tool: land_run.*start_run/);
+    assert.match(reading.ok ? "" : reading.error, /Unknown tool: merge_everything.*start_run/);
+  });
+
+  it("fixes the land route's action per tool, so no argument can turn a land into a purge", () => {
+    assert.deepEqual(call("land_run", { runId: "r-1", strategy: "squash" }), {
+      route: "run.land",
+      method: "POST",
+      id: "r-1",
+      body: { strategy: "squash", action: "land" },
+    });
+    const smuggled = operatorCall("land_run", { runId: "r-1", action: "purge" });
+    assert.equal(smuggled.ok, false);
+    assert.match(smuggled.ok ? "" : smuggled.error, /no argument "action"/);
+
+    assert.deepEqual(call("purge_branch", { runId: "r-1", confirmBranch: "uf/x-1" }).body, {
+      confirmBranch: "uf/x-1",
+      action: "purge",
+    });
+    assert.equal(call("delete_branch", { runId: "r-1" }).body?.action, "delete");
+    assert.equal(call("commit_pending", { runId: "r-1", message: "m" }).body?.action, "commit");
+    assert.equal(call("resolve_conflicts", { runId: "r-1" }).body?.action, "resolve");
+    assert.equal(operatorCallPath(call("land_run", { runId: "r-1" })), "/api/runs/r-1/land");
+  });
+
+  it("asks the merge queue for its history the way the route reads it", () => {
+    assert.equal(operatorCallPath(call("get_merge_queue", { history: true })), "/api/branches/queue?history=1");
+    assert.equal(operatorCallPath(call("get_merge_queue", {})), "/api/branches/queue");
+    assert.equal(operatorCall("get_merge_queue", { history: "yes" }).ok, false);
   });
 
   it("lists only required arguments the schema also describes", () => {
