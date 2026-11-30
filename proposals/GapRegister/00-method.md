@@ -600,16 +600,21 @@ and says so in the sentence that makes it:
 
 **Backup and restore: which half was checked.** The half this pass could check is
 **the code and the record** — both scripts in the regions above, the unit tests
-read for what they pin, and `docs/verification.md:409-437`'s account of the
-mechanism driven end to end against a live writer (a `cp` at 25 runs against
-`backup-db.mjs` at 386, both passing `integrity_check`). The half it could **not**
+read for what they pin, and the *Backup and restore against a live writer*
+entry in `docs/verification/container-and-environment-deployment.md`
+(`docs/verification.md:409-437` at `66fdbab`, before the 2026-09-27 split),
+which records the mechanism driven end to end against a live writer (a `cp` at
+25 runs against `backup-db.mjs` at 386, both passing `integrity_check`). The half it could **not**
 check is everything about actually running them: no backup was taken, no restore
 rehearsed, and `/backups` was never listed, because that path is outside what
 this uid may read. The packaging half — that the runtime image carries `scripts/`,
 resolves `better-sqlite3`, has `sqlite3` on the PATH, and that `/backups` is
-writable by the uid compose runs as — is already on
-`docs/verification.md:4100-4113`'s own list with the four commands that would
-close it, and this pass adds nothing to it and does not refile it.
+writable by the uid compose runs as — is already on the *Backup and restore
+inside Docker* entry in
+`docs/verification/container-and-environment-deployment.md`
+(`docs/verification.md:4100-4113` at `66fdbab`, before the 2026-09-27 split),
+with the four commands that would close it, and this pass adds nothing to it and
+does not refile it.
 
 **And no run history, as on every pass before this one.** `DATA_DIR` is
 unreadable by the agent uid, so no table was counted: not `chat_messages`, not

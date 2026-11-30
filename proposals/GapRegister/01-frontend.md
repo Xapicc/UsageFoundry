@@ -374,11 +374,14 @@ complete list. Sixteen and a half thousand lines of page code, all the state
 machinery, every fetch boundary, every poll gate, is checked by a human opening
 a browser or not at all.
 
-**And often not at all.** `docs/verification.md:1865` — "## Not yet verified by
-hand" — is **91 entries** at `66fdbab`, **ten** of which name a narrow viewport,
-including the stacked tables at 390px (`:3040`) and the mobile form pass
-(`:3104`), with the note at `:3253` that *the browser refused to resize*. That
-list was four narrow-viewport entries when this row was written.
+**And often not at all.** `docs/verification.md`'s "## Not yet verified by
+hand" section (`:1865` at `66fdbab`, before the 2026-09-27 split; the list is
+now the *Not yet verified by hand* sections under `docs/verification/`) is
+**91 entries** at `66fdbab`, **ten** of which name a narrow viewport, including
+the stacked tables at 390px (`:3040`), the mobile form pass (`:3104`) and the
+note at `:3253` that *the browser refused to resize* — all three now in
+`docs/verification/interface-narrow-viewports.md`'s *Not yet verified by hand*
+section. That list was four narrow-viewport entries when this row was written.
 `docs/agent/conventions.md` makes stacking a hard invariant:
 a table stacks below `md` only with `Table stack` **and** a `label` on every
 `Td`, and one without the other is a column of unnamed figures. That invariant

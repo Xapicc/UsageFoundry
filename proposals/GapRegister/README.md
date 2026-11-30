@@ -320,7 +320,9 @@ under it.
 3. **What should check the UI** — **20,447** lines of page code at `66fdbab`
    (16,529 when surveyed), zero page tests, no jsdom, no browser in CI, and
    **ten** narrow-viewport entries on `docs/verification.md`'s "Not yet verified
-   by hand" list (`:1865`), which is 91 entries long. A survey rather than "add
+   by hand" list (`:1865` at `66fdbab`, before the 2026-09-27 split; now the
+   *Not yet verified by hand* sections under `docs/verification/`), which is 91
+   entries long. A survey rather than "add
    Playwright", because the operator's own vault has already read the coverage
    literature that stops the obvious answer being taken on faith. **This is the
    one recommendation whose case has strengthened rather than been overtaken**:
@@ -588,8 +590,11 @@ driver are readings of files rather than observations of a running thing, and
 every row says so in its own text. `/backups` and `DATA_DIR` are both outside
 what this uid may read, so no snapshot was listed, no restore rehearsed and no
 table counted — which means the half of backup and restore this pass checked is
-**the code and the record in `docs/verification.md:409-437`**, and the half it
-did not is the packaging, which `docs/verification.md:4100-4113` already names
+**the code and the record in `docs/verification/container-and-environment-deployment.md`'s
+*Backup and restore against a live writer* entry (`docs/verification.md:409-437`
+at `66fdbab`, before the 2026-09-27 split)**, and the half it
+did not is the packaging, which the *Backup and restore inside Docker* entry there
+(`:4100-4113` at that pin) already names
 and lists the four commands for.
 Full accounting in [00-method.md](00-method.md#the-operations-pass-2026-09-06).
 
