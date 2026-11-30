@@ -5,21 +5,18 @@
 ## Verified
 
 - **The workflow split into five modules, 2026-11-30** (worktree off `main`
-  at b37be70b, `tsc --noEmit`, full `npm test`): spec normalisation and step
-  planning moved to `workflowSpec.ts`, a block turn's plan and settlement to
-  `workflowBlockTurn.ts`, the plans to `workflowPlans.ts`, the halt walk to
-  `workflowHalt.ts`, the instance-row readings to `workflowReading.ts`, and
-  `workflows.ts` came down from 11,259 lines to 8,173; the eleven moved names
-  that the rest of the file still calls gained `export`, and all 58 of the
-  file's former exports are re-exported from it, so no importer changes. The
-  moved bodies are a byte-for-byte copy of the pre-split lines, checked
-  mechanically against the pre-split file. Typecheck is green, and the suite
-  is exactly the pre-split baseline — 5,945 pass, 2 fail (the known
-  `docClaims` drift, present before the split), 17 skipped — with
-  `workflows.test.ts` untouched. Caveat: no run was driven through the split
-  and the smoke page did not run; what moved are function bodies unchanged,
-  so the exposed surface is import wiring, which is what the typecheck and the
-  suite cover.
+  at b37be70b; `tsc --noEmit` and full `npm test` on both sides): the spec and
+  its step planning, a block turn's plan, settlement and spend, the plans, the
+  halt walk and the instance-row readings moved to `workflowSpec.ts`,
+  `workflowBlockTurn.ts`, `workflowPlans.ts`, `workflowHalt.ts` and
+  `workflowReading.ts`, and `workflows.ts` came down from 11,259 lines to
+  8,173, every moved line a byte-for-byte copy of the pre-split file, the only
+  textual change thirteen moved names gaining `export`, all 159 former exports
+  still importable from it and `workflows.test.ts` untouched. The suite is
+  exactly the pre-split baseline — 5,945 pass, 2 fail (the known `docClaims`
+  drift, present at b37be70b), 17 skipped — and the typecheck is green on both
+  sides. Caveat: no run was driven through the split and the smoke page did not
+  run.
 
 - **A loop as a region, 2026-09-21** (production standalone build from this
   branch, scratch `DATA_DIR`, one-repo vault, Chromium): a graph whose section
