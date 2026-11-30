@@ -2,7 +2,7 @@
 
 [← dreaming index](../dreaming.md)
 
-Read before editing `src/app/dreaming/`, `src/app/api/dreaming/`, Dreaming's row in `src/components/shell/panes.ts`, or `list_recurring_failures` in `src/lib/mcpTools/reads.ts`.
+Read before editing `src/app/dreaming/`, `src/app/api/dreaming/`, Dreaming's row in `src/components/shell/panes.ts`, or `list_recurring_failures` in `src/lib/mcpTools/shared.ts`, its handler in `src/lib/mcpTools/reads.ts`, and its case in `src/app/api/mcp/route.ts`.
 
 **The pane must keep three kinds of nothing apart**, and an empty table is the
 wrong answer to all of them: never configured (a sentence and a link to

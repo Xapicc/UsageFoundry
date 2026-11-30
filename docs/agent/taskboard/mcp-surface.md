@@ -2,7 +2,7 @@
 
 [← taskboard index](../taskboard.md)
 
-Read before editing the board's tool handlers in `src/lib/mcpTools/taskboard.ts` or `toolsFor` in `src/app/api/mcp/route.ts`, `taskVisibleToRun` in `src/lib/tasks.ts`, or `mintRunCapability` in `src/lib/chat.ts`.
+Read before editing the board's tool declarations in `src/lib/mcpTools/shared.ts`, `src/lib/mcpTools/chat.ts` and `src/lib/mcpTools/run.ts`, their handlers in `src/lib/mcpTools/taskboard.ts`, or `toolsFor` in `src/app/api/mcp/route.ts`, `taskVisibleToRun` in `src/lib/tasks.ts`, or `mintRunCapability` in `src/lib/chat.ts`.
 
 **Which subject may do what to the board, and the one thing none of them may
 do.** `src/app/api/mcp/route.ts` gates its tool list by capability subject, and
