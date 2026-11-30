@@ -106,7 +106,6 @@ export function EnvRow({ label, children }: { label: string; children: ReactNode
   );
 }
 
-/** One `label: value` line in the environment summary under the title. */
 /**
  * The one way to end a session from inside the app.
  *
