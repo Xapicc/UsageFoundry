@@ -2,30 +2,17 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
-  BudgetPolicyDTO,
-  CodexEffortLevel,
   CodexModelDiscoveryCheckDTO,
-  EffortLevel,
   ModelDiscoveryCheckDTO,
-  PluginDTO,
-  RunGuardsDTO,
   SettingsDTO,
-  TokenEconomizerLoopguard,
-  TokenEconomizerMicroskills,
-  TokenEconomizerToolprune,
 } from "@/lib/apiTypes";
 import { actionFailureMessage, jsonRequest } from "@/lib/jsonRequest";
 import { Button } from "@/components/ui/Button";
 import { Card, Empty } from "@/components/ui/Card";
-import { Disclosure } from "@/components/ui/Disclosure";
 import { Field, Input } from "@/components/ui/Field";
-import { ListGroup, ListRow } from "@/components/ui/List";
+import { ListGroup } from "@/components/ui/List";
 import { Notice } from "@/components/ui/Notice";
-import {
-  SEGMENT,
-  SegmentedControl,
-  type SegmentedOption,
-} from "@/components/ui/SegmentedControl";
+import { SEGMENT } from "@/components/ui/SegmentedControl";
 import { isPlainCommandChord } from "@/components/shell/shortcuts";
 import { FIVE_HOURS_MS, parseGlobs, parseGlobsByRepo, parseVerifyByRepo } from "./_components/text";
 import { useSectionData } from "./_components/useSectionData";
@@ -42,20 +29,6 @@ import { ToolsSection } from "./sections/ToolsSection";
 import { KnowledgeSection } from "./sections/KnowledgeSection";
 import { DreamingSection } from "./sections/DreamingSection";
 import { StorageSection } from "./sections/StorageSection";
-import {
-  FOLD_BODY,
-  FOLD_SUMMARY,
-  FLUSH,
-  FormField,
-  EditedRail,
-  FoldSummary,
-  PERMISSION_OPTIONS,
-  PromptFold,
-  Section,
-  SettingName,
-  SettingRow,
-} from "./_components/FormPrimitives";
-
 
 export default function SettingsPage() {
   const [s, setS] = useState<SettingsDTO | null>(null);
