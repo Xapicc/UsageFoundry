@@ -266,10 +266,12 @@ import {
 // re-exported whole, so every importer of this file keeps its names.
 import { bus, emit, log, emitRunEvent, logLifecycle, noteUnknownStreamEvent, type RunStatus, type RunEvent, type PersistedRunEvent } from "./runEvents";
 import { hookInjection, hookRefusal, permissionDenials, toolResultText, toolResultFailures, cycleCostAfterResult, cycleSpendOf, toolProgressReading, clearToolProgress, toolActivity, subscribeToolActivity, clearSubagents, backgroundSubagentCount, subagentActivity, subscribeSubagentActivity, handleStreamLine, type ToolCall, type ToolFailure } from "./streamLine";
-import { handlePiStreamLine } from "./piStreamLine";
+import { handlePiStreamLine, piToolForLog } from "./piStreamLine";
+import { isCodexUsageLimit, isCodexPolicyRefusal } from "./codexRefusals";
 export { emitRunEvent, logLifecycle, type RunStatus, type RunEvent, type PersistedRunEvent } from "./runEvents";
 export { hookInjection, hookRefusal, permissionDenials, toolResultFailures, cycleCostAfterResult, cycleSpendOf, toolProgressReading, toolActivity, subscribeToolActivity, subagentActivity, subscribeSubagentActivity, type ToolCall, type ToolFailure } from "./streamLine";
 export { piToolForLog } from "./piStreamLine";
+export { isCodexUsageLimit, isCodexPolicyRefusal } from "./codexRefusals";
 
 /**
  * Runs Claude Code headlessly against a folder, iteration by iteration, and
@@ -1901,33 +1903,6 @@ export function isUsageLimit(text: string): boolean {
     /usage limit reached/i.test(text) ||
     /\b(?:hit|reached) your\s+(?:[\w-]+\s+){0,2}limit/i.test(text)
   );
-}
-
-/**
- * The Codex CLI's wall, which `isUsageLimit` cannot read for it.
- *
- * Every variant the pinned 0.153.4 prints opens "You've hit your usage limit"
- * (read out of the binary), and one of them goes on "Visit …/codex/settings/usage
- * to purchase more credits" — an upsell on an allowance that refills, which the
- * credit exclusion above would file as a spend cap and end the run over. So the
- * Codex test is the opening sentence alone. The Claude predicate is untouched:
- * its credit exclusion is about Claude's own spend-cap wording.
- */
-export function isCodexUsageLimit(text: string): boolean {
-  return /you(?:'|’)?ve hit your usage limit/i.test(text);
-}
-
-/**
- * OpenAI refusing a Codex request on content policy, which no retry or wait
- * clears.
- *
- * Measured on a real run, 2026-10-07: "This content was flagged for possible
- * cybersecurity risk…", `codex_error_info` `cyber_policy` in the session file,
- * on a bug-hunting brief. Named so the run ends with a sentence about what to
- * change rather than "refused the request".
- */
-export function isCodexPolicyRefusal(text: string): boolean {
-  return /flagged for possible cybersecurity risk|cyber_policy|misalignment_policy/i.test(text);
 }
 
 /**
