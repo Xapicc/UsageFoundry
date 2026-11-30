@@ -2,9 +2,10 @@
  * The plans: what a proposed workflow would run, and what one node's run would
  * be — with every refusal the disk never gets to see.
  *
- * Pure: a plan is a list of refusals or a list of runs-to-start, decided from
- * the catalogue and the knowledge the caller holds. `workflows.ts` re-exports
- * all of it, so the split is invisible to importers.
+ * No row read and nothing spawned: a plan is a list of refusals or a list of
+ * runs-to-start, decided from the catalogue and the knowledge the caller
+ * holds, plus one lookup into the static mount list for a folder label.
+ * `workflows.ts` re-exports all of it, so the split is invisible to importers.
  */
 
 import {
