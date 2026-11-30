@@ -387,7 +387,6 @@ export default function SettingsPage() {
     );
   }, [savedS]);
 
-
   // Both refusals the PUT can answer with, checked here as well so the first
   // the operator hears of one is not a failed save. The server still decides.
   //
@@ -488,7 +487,6 @@ export default function SettingsPage() {
   const workspaceMounts = Array.isArray(env.workspaceMounts)
     ? (env.workspaceMounts as Array<{ id: string; label: string; path: string }>)
     : [];
-
 
   return (
     <>
