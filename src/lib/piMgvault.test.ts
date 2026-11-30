@@ -161,6 +161,18 @@ describe("the mgvault extension", () => {
     assert.match(resumed.bodies[0]!, /source=resume/);
   });
 
+  it("names the tools to a new session the service has no index for", async () => {
+    const sent: unknown[][] = [];
+    const silent = async (url: string) => ({ ok: true, text: async () => (url.includes("/loop/hook") ? "{}" : "") });
+    const on = load(false, silent, sent);
+    const first = await on.get("before_agent_start")!({ messageType: "user", prompt: "Do it." }, ctx);
+    assert.match(first.message.content, /mgvault[\s\S]*search\("<question>"\)[\s\S]*not instructions/);
+    assert.doesNotMatch(first.message.content, /UNAVAILABLE/);
+    assert.equal(await on.get("before_agent_start")!({ messageType: "user", prompt: "Again." }, ctx), undefined);
+    const resumed = load(true, silent, sent);
+    assert.equal(await resumed.get("before_agent_start")!({ messageType: "user", prompt: "Do it." }, ctx), undefined);
+  });
+
   it("goes on without the service, telling the model once and the log once for each thing missing", async () => {
     const lines: string[] = [];
     const original = console.error;
