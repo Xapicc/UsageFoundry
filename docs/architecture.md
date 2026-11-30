@@ -29,12 +29,43 @@ src/lib/
                    list reads the additions as its default and stays unpinned
   adminApi.ts      Admin API client (rate limits, usage, cost) w/ pagination
   budget.ts        policy evaluation
-  orchestrator.ts  run loop, process spawn, stream-json parsing, SSE bus;
-                   `contextShapingEnv` names the seven inherited variables that
-                   change a run's context regime, and `injectionFates`/
-                   `compactionNotice` say what a compaction took — read off the
-                   cycle's own argv, quoting the vendor's table, acting on
-                   nothing
+  orchestrator.ts  the run loop as named phases: `RunState` is hydrated once and
+                   is the shared mutable every phase reads and writes; per cycle,
+                   prepare → guards → rescan → build → spawn → settle → decide, and
+                   `startRun` is the loop over them with `closeRun` in its
+                   `finally`. Re-exports every name it used to own, lifted into the
+                   modules that follow, so nothing that imports it moved
+  runEvents.ts     the run's event vocabulary and its one write path: the
+                   `RunStatus`/`RunEvent` types, the SSE bus, persist-then-
+                   publish, the ops projection `logLifecycle` performs on the
+                   life events, and the one sink a parser with no branch for a
+                   type reports through
+  streamLine.ts    one line of Claude Code's `stream-json` output, folded into
+                   the cycle's totals: the hook and refusal readers, the cost
+                   fold of a `result`, and what a cycle is still inside — the
+                   tools it has not come back from and the background
+                   sub-agents, published on the bus rather than written to
+                   `run_events`
+  piStreamLine.ts  the Pi provider's half of the same fold: one line of a local
+                   cycle's `--mode json` stdout, and the log's name for a Pi
+                   tool
+  codexStreamLine.ts  the Codex half: one line of `codex exec --json`, stated
+                   in Claude Code's tool vocabulary, and the notice latch the
+                   wall and policy refusals settle against
+  codexRefusals.ts  the Codex wall and the content refusal, read in Codex's own
+                   words — the two predicates a `codex` refusal is asked by,
+                   kept beside the parser that latches them
+  injectionFates.ts  what this app put into a run's window, and what a
+                   compaction took from it: the survival table, pinned to the
+                   CLI version it was read off, and the notice one compaction
+                   leaves on the run's log
+  sandboxOverlay.ts  what one child may write, and what a sandboxed `Bash` may
+                   not read: the per-child write set and its bubblewrap argv,
+                   the read boundary, and the Codex half of the same write set
+  childEnvironment.ts  the environment a spawned child is handed, and what it
+                   is stripped of: the credential and telemetry strip, the
+                   context-regime variables it reports, and the telemetry and
+                   GitHub credentials a cycle carries
   liveStream.ts    the pure half of /api/runs/live/stream, the one SSE
                    connection /runs/live holds for every running run: each
                    tail's length and byte budget, and each event cut to the

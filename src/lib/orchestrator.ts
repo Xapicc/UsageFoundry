@@ -55,10 +55,12 @@ import {
   limitConfig,
   newWorkPaused,
   type PermissionMode,
+  type Settings,
 } from "./settings";
 import {
   type BudgetPolicy,
   type BudgetStopCode,
+  type SpendHeadroom,
   type BudgetVerdict,
   type GuardSnapshots,
   type GuardWindows,
@@ -252,7 +254,7 @@ import {
   type CycleAdapter,
   type IterationResult,
 } from "./cycleInvocation";
-import { priorReadsFor, recordLiveSiblings } from "./priorReads";
+import { priorReadsFor, recordLiveSiblings, type PriorReads } from "./priorReads";
 import {
   findProjectNote,
   projectNoteNotice,
@@ -261,6 +263,25 @@ import {
   type ProjectNote,
   type VaultPointer,
 } from "./vaultPointer";
+// What the stream parsers, the run's event sink and the child's argv and
+// environment each live in now: lifted into their own modules and
+// re-exported whole, so every importer of this file keeps its names.
+import { bus, emit, log, emitRunEvent, logLifecycle, noteUnknownStreamEvent, type RunStatus, type RunEvent, type PersistedRunEvent } from "./runEvents";
+import { hookInjection, hookRefusal, permissionDenials, toolResultText, toolResultFailures, cycleCostAfterResult, cycleSpendOf, toolProgressReading, clearToolProgress, toolActivity, subscribeToolActivity, clearSubagents, backgroundSubagentCount, subagentActivity, subscribeSubagentActivity, handleStreamLine, type ToolCall, type ToolFailure } from "./streamLine";
+import { handlePiStreamLine, piToolForLog } from "./piStreamLine";
+import { unwrapCodexShell, readCodexItem, handleCodexStreamLine, type CodexToolCall, type CodexItemReading } from "./codexStreamLine";
+import { isCodexUsageLimit, isCodexPolicyRefusal } from "./codexRefusals";
+import { SURVIVAL_TABLE_CLI_VERSION, injectionFates, compactionNotice, type WindowInjection } from "./injectionFates";
+import { sandboxSettings, sandboxArgs, sandboxOverlay, sandboxWritableRoots, cycleReadBoundary, codexWritableRoots, agentCanCreateIn, agentWritableStackStateDirs, sandboxOverlayFor, within, type SandboxPolicy, type SandboxScope, type SandboxOverlay, type MountEntry, type CreatableStats } from "./sandboxOverlay";
+import { contextShapingEnv, childEnv, knowledgeEnv, pythonCacheEnv, cycleEnv, needsLiveSpendTelemetry, telemetryEnv, agentGitEnv } from "./childEnvironment";
+export { emitRunEvent, logLifecycle, type RunStatus, type RunEvent, type PersistedRunEvent } from "./runEvents";
+export { hookInjection, hookRefusal, permissionDenials, toolResultFailures, cycleCostAfterResult, cycleSpendOf, toolProgressReading, toolActivity, subscribeToolActivity, subagentActivity, subscribeSubagentActivity, type ToolCall, type ToolFailure } from "./streamLine";
+export { piToolForLog } from "./piStreamLine";
+export { unwrapCodexShell, readCodexItem, type CodexToolCall, type CodexItemReading } from "./codexStreamLine";
+export { isCodexUsageLimit, isCodexPolicyRefusal } from "./codexRefusals";
+export { SURVIVAL_TABLE_CLI_VERSION, injectionFates, compactionNotice, type WindowInjection } from "./injectionFates";
+export { sandboxSettings, sandboxArgs, sandboxOverlay, sandboxWritableRoots, cycleReadBoundary, codexWritableRoots, agentCanCreateIn, sandboxOverlayFor, type SandboxPolicy, type SandboxScope, type SandboxOverlay, type MountEntry, type CreatableStats } from "./sandboxOverlay";
+export { CONTEXT_SHAPING_ENV, contextShapingEnv, childEnv, knowledgeEnv, pythonCacheEnv, cycleEnv, needsLiveSpendTelemetry, telemetryEnv, githubEnv, agentGitEnv } from "./childEnvironment";
 
 /**
  * Runs Claude Code headlessly against a folder, iteration by iteration, and
@@ -281,59 +302,6 @@ import {
  * What it costs is the in-flight cycle's work and its self-reported cost;
  * `reconcileKilledCycle` recovers an estimate of the latter from transcripts.
  */
-
-export type RunStatus =
-  /**
-   * Waiting for the runs it was told to start after, and holding nothing while
-   * it waits: no folder, no checkout slot, no concurrency slot, and absent from
-   * `activeRuns()`. It becomes `queued` — and only then takes a claim on
-   * anything — when `releaseDependents` decides its dependencies have settled.
-   */
-  | "waiting"
-  | "queued"
-  | "running"
-  /** Stepped aside for a full 5-hour window; the sweeper will re-queue it. */
-  | "paused"
-  /**
-   * Asked for a stack with `request_stack` and is parked until the operator
-   * installs it or declines it.
-   *
-   * A park on `paused`'s model, and a park on a different clock: nothing here
-   * clears on its own. Stacks are applied only at boot, from a read-only bind of
-   * the host's `./stacks`, so the wait ends when a person writes a `stack.json`
-   * and restarts the container — or presses Decline — and `releaseStackWaits`
-   * re-queues the run through `promoteQueued` with a notice saying which. Like
-   * a parked run it keeps its checkout and yields its folder, its waiting time
-   * is closed into `paused_ms` rather than counted as worked, and the cycle that
-   * asked is refunded within `MAX_STACK_WAITS_PER_RUN`. Unlike one it survives a
-   * restart whatever its age, because the restart is what it is waiting for,
-   * and it notifies, because only a person can end it.
-   */
-  | "waiting-for-stack"
-  | "completed"
-  /**
-   * The agent judged it could not finish the task and said so.
-   *
-   * A fourth ending, and the only one in the ladder that is a statement about
-   * the *task* rather than about the machine. `completed` is written both for a
-   * run that replied DONE and for one that used up its cycle cap, and
-   * `maxIterations` defaults to 1 — so before this existed a run that met a wall
-   * it could not pass was filed green beside runs that did the job. Not
-   * `failed`, which is where something went wrong; not `stopped`, which is a
-   * person or a rule they configured deciding; not `blocked`, which is refused
-   * before its first work cycle. This one worked, spent money, and reached a
-   * judgement worth a person's attention.
-   */
-  | "needs-review"
-  | "stopped"
-  | "failed"
-  | "blocked"
-  /**
-   * Set to start only if a run failed, and that run did not — or behind a run
-   * that was itself not needed. Never started, spent nothing, and is not
-   * `blocked`: nothing went wrong, and an instance with one reads finished.
-   */
-  | "not-needed";
 
 export interface RunRow {
   id: string;
@@ -679,52 +647,6 @@ export function workDirOf(run: { folder: string; work_dir?: string | null }): st
   return run.work_dir ?? run.folder;
 }
 
-export interface RunEvent {
-  runId: string;
-  ts: number;
-  kind:
-    | "status"
-    | "log"
-    /** The main thread's own words. A delegated turn is `subagent`. */
-    | "assistant"
-    /** A turn forwarded by `--forward-subagent-text`. See `handleStreamLine`. */
-    | "subagent"
-    | "tool"
-    /** A tool call that came back an error. See `toolResultFailures`. */
-    | "tool_error"
-    /**
-     * A tool call that failed for a sandbox reason. See `sandboxRefusal`, and
-     * `RunEventDTO` for why it is beside the `tool_error` rather than on it.
-     */
-    | "sandbox"
-    | "iteration"
-    | "budget"
-    | "result"
-    | "handoff"
-    | "land"
-    // The other exit. `land` is work entering the operator's own
-    // checkout; `deliver` is it leaving the machine for a remote.
-    | "deliver"
-    | "review"
-    | "error";
-  payload: Record<string, unknown>;
-}
-
-/**
- * An event as it exists once written: the same thing plus the row id.
- *
- * Read history and the live tail are the same type on purpose. The SSE route
- * puts this id on the frame's `id:` line, and a browser's `Last-Event-ID` only
- * advances on frames that carry one — so a live event published without an id
- * leaves the client pinned to the last *replayed* event, and the next reconnect
- * re-sends every live event it already showed.
- */
-export type PersistedRunEvent = RunEvent & { id: number };
-
-const bus = ((globalThis as unknown as { __ufBus?: EventEmitter }).__ufBus ??=
-  new EventEmitter());
-bus.setMaxListeners(0);
-
 /** stdin is "ignore", so the child has readable stdout/stderr and no stdin. */
 type AgentProcess = ChildProcessByStdio<null, Readable, Readable>;
 
@@ -1063,207 +985,6 @@ export function quietDeadlineMs(
   return backgroundAgents > 0
     ? Math.max(silenceMs, FALLBACK_CYCLE_SILENCE_MINUTES * 60_000)
     : silenceMs;
-}
-
-/* ------------------------------------------------------------------ */
-/* Persistence helpers                                                 */
-/* ------------------------------------------------------------------ */
-
-function emit(e: RunEvent) {
-  // Persist first, then publish — that ordering is what makes a reconnect and
-  // a late page load lossless. It is also where the id comes from: the row is
-  // what orders the log, so the subscriber is handed the id the insert just
-  // assigned rather than a number invented before the write.
-  const written = db()
-    .prepare(
-      "INSERT INTO run_events (run_id, ts, kind, payload) VALUES (?, ?, ?, ?)",
-    )
-    .run(e.runId, e.ts, e.kind, JSON.stringify(e.payload));
-  const published: PersistedRunEvent = { ...e, id: Number(written.lastInsertRowid) };
-  bus.emit(e.runId, published);
-  bus.emit("*", published);
-  logLifecycle(published);
-  // Third sink, same event, same position: after the publish and never before
-  // it. It reads what `logLifecycle` reads on purpose — that projection is an
-  // already-reviewed decision about what may leave this container — and it
-  // starts no request at all unless `UF_WEBHOOK_URL` is set. **It must never
-  // become an `await`.** This function is synchronous from the INSERT to here,
-  // and a run ending waiting on a receiver's socket is the one way an outbound
-  // notification can break the loop it reports on.
-  notifyLifecycle(published);
-}
-
-/**
- * The statuses whose stdout line routes at `warn`, and its own constant.
- *
- * Deliberately **not** `TERMINAL_STATUSES`: that list carries `completed`,
- * which is the success nobody should be woken for, and it has five readers
- * deciding whether a dependency chain may start — a level is not one of them,
- * and joining the two is how the next person starts paging on success.
- *
- * `stopped` is deliberately absent. An operator's own cancel arrives as
- * `stopped`, and a run a guard took down already has its own `warn` line in
- * `run.guard_tripped` naming the code and the reason, so levelling this one up
- * would page a person for a press they had just made. Typed `RunStatus` at the
- * literal so a renamed member is a compile error here rather than a condition
- * that quietly stops being routed.
- */
-const WARN_STATUSES: ReadonlySet<string> = new Set<RunStatus>([
-  "needs-review",
-  "blocked",
-  "failed",
-]);
-
-/**
- * A second sink, after the publish and never before it.
- *
- * Persist-then-publish is what makes an SSE reconnect lossless, so this is an
- * addition at the end rather than a reordering. What it adds is a machine-
- * readable line for the handful of events that describe a run's *life* — it
- * started a cycle, a guard refused it, it finished, it broke — because at
- * twenty-five unattended runs the run page is not where anyone finds that out.
- *
- * It **projects** rather than serialising the payload, and that is the whole of
- * why it is a function and not `JSON.stringify(e)`: `iteration` carries the
- * entire prompt, the creation `status` carries the folder, and `assistant`
- * carries the model's own output. Container stdout is a different audience with
- * a different lifetime from `run_events`, and every one of those would be on it.
- *
- * The kinds left out are the noisy ones — `log`, `assistant`, `subagent`,
- * `tool` — which at this scale would be a stream nobody can read, defeating the
- * point. `run_events` still has all of them.
- *
- * Exported for `orchestrator.test.ts` and for nothing else, `tickSchedules`'
- * reason: what a line carries and what level it arrives at are two decisions
- * no pure function beside this one can be asked about, and both are silent.
- */
-export function logLifecycle(e: PersistedRunEvent): void {
-  const p = e.payload;
-  const num = (k: string): number | null =>
-    typeof p[k] === "number" ? (p[k] as number) : null;
-  const str = (k: string): string | null =>
-    typeof p[k] === "string" ? (p[k] as string).slice(0, 300) : null;
-  // Same shape as the two above, and `null` means there what it means there:
-  // the field is absent, which is not `false`. The `error` case below needs
-  // all three — a refusal being retried, one that is not, and an event that is
-  // not about a refusal at all and carries neither field.
-  const bool = (k: string): boolean | null =>
-    typeof p[k] === "boolean" ? (p[k] as boolean) : null;
-
-  switch (e.kind) {
-    case "status": {
-      // Level is a *routing* decision — the field a shipper filters on to
-      // decide whether a person is woken — and one `info` line for all nine
-      // statuses makes an ending that asks for somebody indistinguishable
-      // from an ordinary completion. Field set and event name unchanged.
-      const status = str("status");
-      const level = status !== null && WARN_STATUSES.has(status) ? "warn" : "info";
-      opsLog(level, "run.status", { run_id: e.runId, status });
-      return;
-    }
-    case "iteration":
-      opsLog("info", "run.cycle_started", { run_id: e.runId, cycle: num("n") });
-      return;
-    case "budget":
-      if (p.allowed === true) return; // an allowed guard is the ordinary case
-      // A refusal nothing ended the run on. `warn` and `run.guard_tripped` are
-      // what a shipper routes to a person and what an alert counts, and this
-      // one stopped nothing: the run's next cycle started. On a stock install
-      // whose provider percentage is unavailable it fires every cycle, so left
-      // as a tripped guard it is a stopped fleet reported for as long as the
-      // outage lasts, against a fleet that is working. Its own name rather than
-      // a level change, so the two are separable by an alert rule; and no
-      // `disposition`, because there was no disposition anything acted on.
-      // `!== false` rather than `=== true` for `notifiableEvent`'s reason: two
-      // of the three stop emits omit the field entirely.
-      if (p.enforceable === false) {
-        opsLog("info", "run.guard_unreadable", {
-          run_id: e.runId,
-          code: str("code"),
-          reason: str("reason"),
-        });
-        return;
-      }
-      opsLog("warn", "run.guard_tripped", {
-        run_id: e.runId,
-        code: str("code"),
-        disposition: str("disposition"),
-        reason: str("reason"),
-      });
-      return;
-    case "result":
-      opsLog("info", "run.cycle_finished", {
-        run_id: e.runId,
-        subtype: str("subtype"),
-        cost_usd: num("costUSD"),
-        duration_ms: num("durationMs"),
-      });
-      return;
-    case "error":
-      // The 429 ladder is the most expensive wait in the app — roughly 17-26
-      // minutes holding the folder, the worktree slot and one of
-      // `maxConcurrentRuns` — and it changes no status, so the run reads
-      // `running` everywhere state is read and every rung arrives here at the
-      // same level as a run that has actually died. These two are what tell
-      // the two apart. Two *named* booleans and not a spread of the payload,
-      // for the docblock's reason: `apiError`, `exitCode` and `waiting` sit
-      // beside them and a spread is how the next field added to an emit site
-      // reaches stdout without anybody deciding it should.
-      opsLog("error", "run.error", {
-        run_id: e.runId,
-        message: str("message"),
-        retrying: bool("retrying"),
-        usage_limit: bool("usageLimit"),
-      });
-      return;
-    case "sandbox":
-      // The one tool failure that reaches stdout, and it is here for the
-      // reason a tripped guard is: a policy that refuses the work fails inside
-      // tool calls, and at twenty-five unattended runs the run page is not
-      // where anyone finds that out. Ordinary `tool_error` rows stay off, which
-      // is what keeps this line worth reading.
-      opsLog("warn", "run.sandbox_refusal", {
-        run_id: e.runId,
-        sandbox: str("kind"),
-        tool: str("name"),
-        matched: str("matched"),
-        reason: str("reason"),
-      });
-      return;
-    default:
-      return;
-  }
-}
-
-function log(runId: string, message: string, extra: Record<string, unknown> = {}) {
-  // Bounded before it is stored, never after: this is where an agent's whole
-  // build output arrives, one stderr chunk per row. `truncatedFrom` rides
-  // alongside so the line can say it was cut — a shortened message that reads
-  // as a short one is the failure the read-side `dropped` count already avoids.
-  const cut = message.length > MAX_LOG_CHARS;
-  emit({
-    runId,
-    ts: Date.now(),
-    kind: "log",
-    payload: {
-      message: cut ? `${message.slice(0, MAX_LOG_CHARS)}…` : message,
-      ...(cut ? { truncatedFrom: message.length } : {}),
-      ...extra,
-    },
-  });
-}
-
-/**
- * Write to a run's log from outside the loop.
- *
- * Landing a branch and reviewing a diff are operator actions that happen after
- * a run is over, and both belong in that run's history rather than only in the
- * response to the request that triggered them. Persist-then-publish is what
- * makes the stream lossless for a page that reconnects, so it stays the one
- * write path.
- */
-export function emitRunEvent(e: RunEvent): void {
-  emit(e);
 }
 
 export function getRun(id: string): RunRow | null {
@@ -2031,10 +1752,6 @@ function segmentsOf(rel: string): string[] {
   return rel.split(path.sep).filter((s) => s !== "" && s !== ".");
 }
 
-function within(root: string, p: string): boolean {
-  const rel = path.relative(root, p);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
 
 let topology: Map<string, MountKey> | null = null;
 
@@ -2192,33 +1909,6 @@ export function isUsageLimit(text: string): boolean {
     /usage limit reached/i.test(text) ||
     /\b(?:hit|reached) your\s+(?:[\w-]+\s+){0,2}limit/i.test(text)
   );
-}
-
-/**
- * The Codex CLI's wall, which `isUsageLimit` cannot read for it.
- *
- * Every variant the pinned 0.153.4 prints opens "You've hit your usage limit"
- * (read out of the binary), and one of them goes on "Visit …/codex/settings/usage
- * to purchase more credits" — an upsell on an allowance that refills, which the
- * credit exclusion above would file as a spend cap and end the run over. So the
- * Codex test is the opening sentence alone. The Claude predicate is untouched:
- * its credit exclusion is about Claude's own spend-cap wording.
- */
-export function isCodexUsageLimit(text: string): boolean {
-  return /you(?:'|’)?ve hit your usage limit/i.test(text);
-}
-
-/**
- * OpenAI refusing a Codex request on content policy, which no retry or wait
- * clears.
- *
- * Measured on a real run, 2026-10-07: "This content was flagged for possible
- * cybersecurity risk…", `codex_error_info` `cyber_policy` in the session file,
- * on a bug-hunting brief. Named so the run ends with a sentence about what to
- * change rather than "refused the request".
- */
-export function isCodexPolicyRefusal(text: string): boolean {
-  return /flagged for possible cybersecurity risk|cyber_policy|misalignment_policy/i.test(text);
 }
 
 /**
@@ -7472,1401 +7162,6 @@ export {
 } from "./cycleInvocation";
 export type { CycleAdapter, CycleEnding } from "./cycleInvocation";
 
-/* ------------------------------------------------------------------ */
-/* What a compaction took, read off the argv that put it there          */
-/* ------------------------------------------------------------------ */
-
-/**
- * The CLI version Anthropic's compaction survival table pins itself to.
- *
- * The table says which parts of a window survive a compaction — system prompt
- * unchanged, project-root `CLAUDE.md` re-injected from disk, `paths:`-scoped
- * rules lost until a matching file is read again, invoked skill bodies
- * re-injected under a cap, the skill listing not re-injected at all. It is
- * **documentation carrying no measurement of any kind**, and it is pinned here
- * rather than compared against `Dockerfile`'s `CLAUDE_CLI_VERSION` on purpose:
- * what matters is not what this image installs but what version wrote the
- * boundary record being described, which the record itself carries.
- *
- * Sourced at
- * `git show a74a1bb:"proposals/implemented - ContextControl/01-constraints.md"`,
- * which audits the table row by row against this app's own argv.
- */
-export const SURVIVAL_TABLE_CLI_VERSION = "2.1.198";
-
-/**
- * One thing this app put into a run's window, and what the table says became of
- * it at a compaction.
- */
-export interface WindowInjection {
-  /** What it is, in the words an operator reading a run log would recognise. */
-  what: string;
-  /** The argv flag that carried it. */
-  via: string;
-  fate: "survives" | "reinjected" | "lost" | "unknown" | "unclassified";
-  /** The table's own row, or the reason there is not one. */
-  note: string;
-}
-
-/**
- * How many values each flag this app emits consumes.
- *
- * The arity is here rather than inferred from "does the next token start with a
- * dash", because `--append-system-prompt` carries *generated text* as its value
- * — every notice — and a value that happened to begin with a dash would
- * otherwise be read as a flag and reported as unclassified. `-p` is `--print`,
- * a switch: the prompt is not its value but the operand after the `--` that
- * ends the argv (`promptArgs`), and `injectionFates` reads it there. `many`
- * consumes up to the next token that starts with a dash, which is what the
- * CLI's own variadic options do — that separator included — and what
- * `--allowedTools` and `--add-dir` are.
- *
- * **Every flag `buildArgs` and `sandboxArgs` emit must appear here.** That is
- * the whole anti-drift property of `injectionFates`: a flag with no entry is
- * reported as unclassified rather than silently dropped from the record, so the
- * first change to `buildArgs` that adds an injection says so on the run's log
- * instead of quietly falling out of it.
- */
-const ARGV_ARITY: Record<string, "none" | "one" | "many"> = {
-  "-p": "none",
-  "--output-format": "one",
-  "--verbose": "none",
-  "--include-hook-events": "none",
-  "--model": "one",
-  "--effort": "one",
-  "--permission-mode": "one",
-  "--forward-subagent-text": "none",
-  "--agents": "one",
-  "--agent": "one",
-  "--allowedTools": "many",
-  "--disallowedTools": "many",
-  "--append-system-prompt": "one",
-  "--plugin-dir": "one",
-  "--mcp-config": "one",
-  "--add-dir": "many",
-  "--resume": "one",
-  "--autocompact": "one",
-  "--max-budget-usd": "one",
-  "--settings": "one",
-};
-
-/** Every flag above that carries no text into the model's context window. */
-const CARRIES_NO_CONTEXT = new Set([
-  // Stream shape and model selection. `--effort` is a reasoning budget, not
-  // text: it changes how the model thinks, never what is in its window.
-  "--output-format",
-  "--verbose",
-  "--include-hook-events",
-  "--model",
-  "--effort",
-  "--forward-subagent-text",
-  // Capabilities and grants, not text: `--allowedTools` names what skips a
-  // prompt, `--add-dir` names a directory the session may reach, and neither
-  // puts anything in the window that a compaction could take.
-  "--permission-mode",
-  "--allowedTools",
-  "--disallowedTools",
-  "--add-dir",
-  // The conversation itself, which is the thing being summarised rather than
-  // something injected into it, and the threshold that decides when.
-  //
-  // `--autocompact` is no longer emitted, but it stays in both this set and
-  // `ARGV_ARITY`, because these two describe how to *read* an argv and every
-  // cycle spawned before that change stored one carrying the flag. Dropping it here would make those historical rows report
-  // an unclassified flag and a stray `200000`.
-  "--resume",
-  "--autocompact",
-  "--max-budget-usd",
-  // Hooks, a sandbox write set and the pinned endpoint variables. The table's
-  // own row: "Hooks — not applicable; hooks run as code, not context."
-  "--settings",
-]);
-
-/**
- * Every flag below that this function turns into a row.
- *
- * Held apart from the `switch` that reads them so that the two sets can be
- * checked against `ARGV_ARITY`: a flag with an arity but in neither set is a
- * flag somebody taught this function to *parse* without deciding whether it
- * injects anything, and it reports itself rather than passing as non-context.
- */
-const CLASSIFIED_INJECTIONS = new Set([
-  "-p",
-  "--append-system-prompt",
-  "--agents",
-  "--agent",
-  "--plugin-dir",
-  // Here rather than in `CARRIES_NO_CONTEXT` beside `--allowedTools`, and the
-  // distinction is the one this table exists to hold: `--allowedTools` names
-  // tools that already exist, where an MCP config *adds* tools, and a tool's
-  // schema and description are text in the window. The row below says where it
-  // lands.
-  "--mcp-config",
-]);
-
-/**
- * What this run's own argv put in the window, classified against the table.
- *
- * **Derived from the argv rather than from a list of what this app injects**,
- * which is the difference between a record that stays true and one that is
- * wrong the first time `buildArgs` changes. A cycle spawned without plugins
- * reports no skills; a cycle spawned with three plugin directories reports
- * three; and a flag this function has never been taught reports itself as
- * unclassified.
- *
- * Unclassified rows sort first, because `log()` cuts a message at
- * `MAX_LOG_CHARS` and the one row that asks somebody to do something is the one
- * that must not be the row that got cut.
- *
- * Nothing here is measured. Every `note` is the vendor's documentation quoted
- * back, and `compactionNotice` is what says so — no caller should render these
- * rows without it.
- */
-export function injectionFates(argv: readonly string[]): WindowInjection[] {
-  const rows: WindowInjection[] = [];
-  const unclassified: WindowInjection[] = [];
-  const pluginDirs: string[] = [];
-  let appendedPrompt: string | null = null;
-  let agentDefinition = false;
-  let agentName: string | null = null;
-  let mcpConfig = false;
-  let prompt: string | null = null;
-  let unknownFlag: string | null = null;
-  let previousFlag: string | null = null;
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const flag = argv[i];
-
-    // The end of the options, as the CLI reads it: every token after it is an
-    // operand, and the one operand a cycle carries is its prompt. Anything
-    // further would be a flag pushed after `promptArgs`, which the CLI would
-    // take as a second operand and ignore, so it is reported rather than read.
-    if (flag === "--") {
-      prompt = argv[i + 1] ?? "";
-      for (const extra of argv.slice(i + 2)) {
-        unclassified.push({
-          what: `a value this function did not expect: ${extra}`,
-          via: "--",
-          fate: "unclassified",
-          note: "Only the prompt belongs after `--`; the CLI reads anything else there as an operand, not a flag.",
-        });
-      }
-      break;
-    }
-
-    const arity = ARGV_ARITY[flag];
-
-    if (arity === undefined) {
-      if (flag.startsWith("-")) {
-        unknownFlag = flag;
-        unclassified.push({
-          what: `whatever ${flag} carries`,
-          via: flag,
-          fate: "unclassified",
-          note:
-            "This app emits it and nothing here has a row for it. Give it one, or record in `ARGV_ARITY` and `CARRIES_NO_CONTEXT` that it carries no context.",
-        });
-      } else if (unknownFlag === null) {
-        // A bare token that did not follow an unknown flag followed a *known*
-        // one, which means the arity recorded for it is short — and that is the
-        // failure that silently turns a value into a flag and back again. One
-        // row per unknown flag, so an unknown flag's own values do not each add
-        // one.
-        unclassified.push({
-          what: `a value this function did not expect: ${flag}`,
-          via: previousFlag ?? flag,
-          fate: "unclassified",
-          note: "`ARGV_ARITY` records fewer values for this flag than the argv carries.",
-        });
-      }
-      continue;
-    }
-
-    unknownFlag = null;
-    previousFlag = flag;
-
-    const values: string[] = [];
-    if (arity === "one") {
-      values.push(argv[i + 1] ?? "");
-      i += 1;
-    } else if (arity === "many") {
-      // Stops at any token starting with a dash, as the CLI's own parser does:
-      // the next flag, or the `--` before the prompt, and a scan that ran past
-      // that separator would record the prompt as a tool. Every variadic value
-      // this app emits is a tool name or an absolute path, so none can be
-      // mistaken for a flag.
-      while (i + 1 < argv.length && !argv[i + 1].startsWith("-")) {
-        values.push(argv[i + 1]);
-        i += 1;
-      }
-    }
-
-    switch (flag) {
-      case "--append-system-prompt":
-        appendedPrompt = values[0] ?? "";
-        break;
-      case "--agents":
-        agentDefinition = true;
-        break;
-      // A name, carrying no text of its own — but the definition it selects
-      // becomes the session's system prompt, so the row belongs to `--agents`
-      // and this is only what makes the line readable.
-      case "--agent":
-        agentName = values[0] ?? null;
-        break;
-      case "--plugin-dir":
-        if (values[0]) pluginDirs.push(values[0]);
-        break;
-      case "--mcp-config":
-        mcpConfig = true;
-        break;
-    }
-
-    if (!CARRIES_NO_CONTEXT.has(flag) && !CLASSIFIED_INJECTIONS.has(flag)) {
-      unclassified.push({
-        what: `whatever ${flag} carries`,
-        via: flag,
-        fate: "unclassified",
-        note:
-          "This function parses it and has not decided whether it injects anything. Give it a row, or name it in `CARRIES_NO_CONTEXT`.",
-      });
-    }
-  }
-
-  if (appendedPrompt !== null) {
-    rows.push({
-      what: `the appended system prompt (${appendedPrompt.length} characters)`,
-      via: "--append-system-prompt",
-      fate: "survives",
-      note: "System prompt and output style — unchanged; not part of message history.",
-    });
-  }
-
-  if (agentDefinition) {
-    rows.push({
-      what: agentName
-        ? `the definition of the agent this run is, "${agentName}"`
-        : "the definition of the agent this run is",
-      via: "--agents",
-      fate: "survives",
-      note: "Same row: it becomes the session's system prompt, which is not part of message history.",
-    });
-  }
-
-  if (mcpConfig) {
-    // The path on the argv carries nothing; what it causes is a tool list, and
-    // a tool list is in the request rather than in message history — the same
-    // place the appended prompt sits and for the same reason it survives. The
-    // *results* of calling one are message history and are not this row: they
-    // are indistinguishable from any other tool's output once they are in the
-    // conversation, which is what the `-p` row already says about everything a
-    // summariser rewrites.
-    rows.push({
-      what: "the definitions of the taskboard tools this run was given",
-      via: "--mcp-config",
-      fate: "survives",
-      note: "Tool definitions — unchanged; sent with every request rather than being part of message history.",
-    });
-  }
-
-  for (const dir of pluginDirs) {
-    rows.push({
-      what: `skill bodies from ${dir}`,
-      via: "--plugin-dir",
-      fate: "reinjected",
-      note:
-        "Invoked skill bodies — re-injected, capped at 5,000 tokens per skill and 25,000 in total, oldest dropped first, and a truncated body keeps the start of the file.",
-    });
-    rows.push({
-      what: `the listing that told this cycle those skills exist (${dir})`,
-      via: "--plugin-dir",
-      fate: "lost",
-      note:
-        "The skill listing itself is not re-injected. A cycle that had not yet invoked a skill loses the entry saying it is there.",
-    });
-  }
-
-  if (prompt !== null) {
-    rows.push({
-      what: `this work cycle's prompt (${prompt.length} characters), and any ending contract inside it`,
-      via: "-p",
-      fate: "unknown",
-      note:
-        "No row in the table. Message history is the thing a compaction rewrites, so what is left of it is whatever the summariser kept.",
-    });
-  }
-
-  return [...unclassified, ...rows];
-}
-
-/**
- * One log line for a compaction, and the sentence that keeps it honest.
- *
- * The honesty is the point of the function rather than a caveat on it. The
- * classification above is a vendor table with no measurement behind it, pinned
- * to one CLI version, and the record being described says which version
- * actually compacted the conversation. Where those differ — which is every
- * install of this app today, since it pins a later CLI — the notice has to read
- * as a hypothesis, because an operator who takes it as a reading of their own
- * install will trust a row that was never tested here.
- *
- * It states no judgement about the conversation and quotes none of it: what was
- * summarised is between the run and its own agent, and this app does not read
- * it. `preTokens`/`postTokens` are the summariser's accounting of a window and
- * are never a cost — nothing in this notice reaches `runs.spent_usd`, a
- * snapshot or a guard.
- */
-export function compactionNotice(
-  boundary: CompactionBoundary,
-  injections: readonly WindowInjection[],
-): string {
-  const seconds = (boundary.durationMs / 1000).toFixed(0);
-  const trigger = boundary.trigger || "an unnamed trigger";
-  const head =
-    `Claude Code compacted this run's conversation (${trigger}): ` +
-    `${boundary.preTokens.toLocaleString("en-US")} tokens summarised down to ` +
-    `${boundary.postTokens.toLocaleString("en-US")}, taking ${seconds}s.`;
-
-  const version = boundary.cliVersion || "an unreported version";
-  const basis =
-    boundary.cliVersion === SURVIVAL_TABLE_CLI_VERSION
-      ? `Anthropic documents the following for CLI ${SURVIVAL_TABLE_CLI_VERSION}, which is the version that compacted this conversation. It is documentation and not a measurement of this install.`
-      : `What follows is what Anthropic documents for CLI ${SURVIVAL_TABLE_CLI_VERSION}; this conversation was compacted by ${version}. Nothing here was measured on this install, so read every line as a hypothesis about it.`;
-
-  const lines = injections.map((i) => `  ${i.fate}: ${i.what} (${i.via}) — ${i.note}`);
-
-  return [head, basis, ...lines].join("\n");
-}
-
-/* ------------------------------------------------------------------ */
-/* What one child may write                                            */
-/* ------------------------------------------------------------------ */
-
-/**
- * A write set, or the reason there is not one.
- *
- * Two states rather than a `string[]`, because an overlay that named nothing
- * must not be able to reach an argv looking like a boundary. `10-validation.md`
- * read `if(!n&&!M&&!N&&!D&&!U) return t;` out of the pinned binary: a policy
- * with no network entry, no read or write restriction and no credential entry
- * hands the command back **unwrapped**, and `sandbox.failIfUnavailable` does not
- * catch it — a sandbox nothing was asked of is not one that failed. So a set
- * that resolved to nothing says so as its own state, the same rule
- * `sandboxArrangement`'s `empty` reading takes one door over.
- */
-export type SandboxPolicy =
-  | { kind: "confined"; allowWrite: string[] }
-  | { kind: "unconfined"; reason: string };
-
-/**
- * Which child is being confined, which is the whole of what differs between the
- * three sets.
- *
- * One union and one function rather than three, so the difference between them
- * is an argument a reader can see beside the others rather than a second code
- * path that drifted. There are four kinds of child (`docs/agent/architecture.md`)
- * and three of them spawn a `claude`; `git.ts`'s two spawn git, which reads no
- * settings file and takes no overlay.
- */
-export type SandboxScope =
-  /** A work cycle, in its own checkout. */
-  | { kind: "run"; workDir: string; repoRoot: string | null }
-  /** `review.ts`'s one spawn, which serves the reviewer and the resolver. */
-  | { kind: "assist"; cwd: string; permissionMode: "plan" | "acceptEdits" }
-  /**
-   * `chat.ts`'s one spawn, which serves a chat turn and an orchestrator block.
-   *
-   * `denyRead` is the one thing the other two scopes cannot say: paths a
-   * sandboxed `Bash` call may not read. It is the caller's to name because the
-   * only path today is the chat's capability directory, and whether it applies
-   * depends on a chat group, which is `chat.ts`'s to read: this stays a pure
-   * function of its scope. Omitted means nothing is denied, which is also what
-   * `chatCapabilityDenyRead` answers where there is no chat group.
-   */
-  | { kind: "chat"; dirs: readonly string[]; denyRead?: readonly string[] };
-
-/**
- * Characters that make the CLI throw a `sandbox.filesystem` entry away.
- *
- * Glob patterns in that block are **silently dropped on Linux** — `"Skipping
- * glob pattern on Linux/WSL: ${n}"`, filtered out of `allowWrite` and
- * `denyWrite` both (`10-validation.md`). Nothing this app names is written as a
- * pattern, and `settings.isolationCopyGlobs` — `[".env", ".env.*",
- * "!.env.example"]` — never reaches here, because what it copies lands *inside*
- * the checkout that is already named as one literal path. What can still arrive
- * is a folder whose own name carries one of these characters: a literal path to
- * this app, a pattern to the CLI, and gone with a debug log.
- *
- * The entry that goes missing that way is the run's own checkout, so the whole
- * set is refused rather than emitted short — a boundary with a hole in exactly
- * the place the boundary exists for is the more expensive of the two ways this
- * is wrong, and the run still works without an overlay.
- */
-const SANDBOX_GLOB_CHARS = /[*?[\]{}!]/;
-
-/**
- * Where a toolchain writes that is neither the checkout nor this app's.
- *
- * A write config of any kind makes the CLI bind `/` read-only and rw-bind only
- * the allow set (`10-validation.md`), so every path a build touches has to be
- * named or the build fails inside a tool call the run loop does not read —
- * `docs/verification.md` names these two by name as the ones the set left out.
- * npm's cache is `$HOME/.npm` and Go's is under `GOPATH`, which the image points
- * at a named volume so it survives a container it is meant to outlive. The XDG
- * cache has no volume and lives in the writable layer, so a rebuild empties it:
- * that costs a re-download, and a directory the sandbox refuses costs the build.
- *
- * Read off the *environment* rather than written as literals, because the uid
- * that owns them is not the one asking: the server runs as root under compose
- * and the children run as `UF_AGENT_UID`, while `HOME` is `/home/node` for both
- * — which is what makes `os.homedir()` the right answer here and would make
- * `/root/.npm` the silent wrong one.
- *
- * Given to the two children that build. The reviewer installs nothing and the
- * chat is told to look rather than work, so neither is handed a cache it would
- * only fill.
- */
-const BUILD_CACHE_DIRS = [
-  path.join(os.homedir(), ".npm"),
-  process.env.GOPATH || path.join(os.homedir(), "go"),
-  // The XDG cache, which is where the toolchains that are neither npm nor Go
-  // default to — uv, pip, node-gyp, and the clang module cache every `swiftc`
-  // has to populate before it compiles anything. Left out, each of those fails
-  // on EROFS inside a tool call: measured over this install's `run_events` to
-  // 2026-09-27, 20 runs hit it, and a `swiftc` of a two-line file cannot build
-  // `SwiftShims`. One entry for the directory rather than one per tool, for
-  // the reason `state/` below is one tree: the next tool that caches here is
-  // otherwise the next silent failure.
-  process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"),
-  // Where every stack's tool keeps its own cache, plugins and config. One
-  // entry for the mechanism and not one per stack, which is the reason
-  // `state/` is one tree rather than a path each stack chooses. Reading and
-  // executing a stack's binaries needs nothing here — the write config binds
-  // `/` read-only and read-only is not unreadable — so this is the only path
-  // the sandbox has to learn about, and without it a tool pointed at its own
-  // cache by `stack.json` fails on a directory it cannot write, inside a tool
-  // call nothing here reads.
-  STACKS_STATE_DIR,
-];
-
-/**
- * The overlay this child gets, on top of a managed policy it cannot weaken.
- *
- * `/etc/claude-code/managed-settings.json` is what enables the sandbox at all —
- * written by `docker-entrypoint.sh` under `UF_SANDBOX=1`, root-owned, and the
- * one policy surface an agent's uid cannot rewrite. This is the per-child half:
- * `--settings` is an honored source for `filesystem.allowWrite` where a
- * repository's own `.claude/settings.json` is ignored for these keys, so the
- * install-wide policy says what nobody may do and this says what *this* child
- * may write.
- *
- * **It is decorative until `~/.claude` stops being agent-writable, and nobody
- * should read it as a boundary before that lands.** `~/.claude/settings.json`
- * is an honored source for `sandbox.filesystem` too and is writable by
- * `UF_AGENT_UID` today (`10-validation.md`, finding 1): a run appends
- * `{"sandbox":{"filesystem":{"allowWrite":["/"]}}}` and the next session — its
- * own and every sibling's — is confined to nothing. Closing it means root-owning
- * the directory itself and handing back the entries the CLI writes, which is a
- * separate piece of work, deliberately after this one because it runs against a
- * bind-mounted host directory the operator also uses and every entry missed
- * shows up as a dashboard of zeros rather than an error. `docs/verification.md`
- * carries it as the dependency it is.
- *
- * **And it confines `Bash` and nothing else**, measured
- * (`docs/agent/security/vault-write-boundary.md`): `Write` and `Edit` wrote
- * where bwrap refused. What holds the file tools to a run's checkout is the
- * CLI's `blockWritesOutsideWorkingDirectories` in the same overlay, which
- * `buildArgs` sets and which reads the working directories rather than this
- * set (`docs/agent/security/file-tool-write-boundary.md`).
- *
- * Pure, and unit-tested on `CLAUDE.md`'s rule: both ways of being wrong are
- * silent. Too narrow fails inside a tool call the run loop does not read, which
- * is a cycle that spends money and writes nothing; too wide is a boundary that
- * is not there, which is the thing this exists to be. Reading what the install
- * is configured with is `currentSandbox()`, and emitting the argv is
- * `sandboxArgs` — both kept out of here so the decision can be asked without a
- * filesystem.
- */
-export function sandboxSettings(scope: SandboxScope): SandboxPolicy {
-  switch (scope.kind) {
-    case "run":
-      return writeSet(
-        [
-          // This cycle's own checkout — the worktree when isolated, the folder
-          // the operator picked when not. The path the loop re-proved inside
-          // its mount immediately before the spawn, not the row it was read
-          // from hours earlier.
-          scope.workDir,
-          // **And the repository's real git directory, which widens the
-          // boundary past this checkout.** A worktree's `.git` is a file
-          // holding `gitdir: <repo>/.git/worktrees/<slug>`
-          // (`01-constraints.md`), so an isolated run cannot commit — the thing
-          // the isolation preamble orders it to do — unless the repository's
-          // own `.git` is writable. The set is therefore "this repository", not
-          // "this checkout": two runs on one repository can still rewrite each
-          // other's refs, and confining the checkout does not confine the
-          // branch. Only a per-run clone would, and that is a different
-          // proposal. Named as it is rather than pretended narrower.
-          scope.repoRoot === null ? null : path.join(scope.repoRoot, ".git"),
-          // And the toolchain caches, which are not this run's work and are
-          // where a first `npm install` or `go build` writes. Named for the
-          // two children that build; the reviewer never installs anything and
-          // the chat is told not to.
-          ...BUILD_CACHE_DIRS,
-        ],
-        "a run with no working directory",
-      );
-
-    case "assist":
-      // Two children through one spawn, and the difference is the mode. The
-      // reviewer runs `--permission-mode plan` and has nothing of its own to
-      // write, so its set is the transcript directory below and nothing else.
-      // Its `Bash` can still redirect a read into that set, an accepted reach
-      // (`docs/agent/security/assist-bash-writes.md`). The conflict resolver runs
-      // `acceptEdits` and edits conflict markers in a throwaway checkout
-      // (`land.ts`), so that checkout is named and the repository's `.git` is
-      // deliberately **not**: it is not asked to run git, and the merge commit
-      // is made by this server afterwards once the result has been checked —
-      // and, for the resolver only, the toolchain caches, since
-      // `settings.resolveAllowedTools` is the operator naming a build command
-      // for it to run against the merge it wrote.
-      return writeSet(
-        scope.permissionMode === "plan" ? [] : [scope.cwd, ...BUILD_CACHE_DIRS],
-        "an assist with no working directory",
-      );
-
-    case "chat":
-      // Deliberately much wider, and the reason is not this function's to
-      // narrow. The chat already passes `--add-dir` for every mount that exists
-      // and runs `--permission-mode bypassPermissions` (`chat.ts`), because an
-      // orchestrator has to be able to look at what an operator has before it
-      // proposes work against it. What bounds that child is its MCP tool
-      // surface, a capability token that dies with the turn and
-      // `chatTurnBudgetUSD` — not its filesystem. A write set narrower than its
-      // `--add-dir` list would be this app quietly disagreeing with itself, so
-      // the same array is handed to both.
-      return writeSet(scope.dirs, "a chat turn with no mounts");
-  }
-}
-
-/**
- * One set, spelled as absolute literal paths and never as anything else.
- *
- * `CLAUDE_CONFIG_DIR` is added here rather than at the three call sites, so that
- * no call site can leave it out. **It is the metering path.** Every window,
- * every meter and every budget guard but one is derived from the transcripts the
- * CLI writes under it (`scanUsage`, `transcripts.ts`), and a write set that
- * forgets it produces a dashboard of zeros rather than an error —
- * `01-constraints.md` names that as the sharpest way to get this wrong, because
- * nothing throws, nothing fails to typecheck and every page still renders.
- *
- * It is also the directory the hole in `sandboxSettings`' note lives in, which
- * is the constraint pointing both ways at once: metering needs it writable by
- * the agent's uid, policy integrity needs the settings file inside it not to be.
- * The resolution is per-entry ownership, and it is not this function's.
- *
- * The temporary directory is here for the same "no call site can leave it out"
- * reason, and it is not this app's path at all — it is the **sandbox's own**.
- * Measured inside a container running a live policy: a sandboxed session
- * creates `cc-socks/` and `srt-mux-<pid>-0.sock` there, plus `claude-<uid>/`
- * for its own state, all owned by the agent's uid. So a child that cannot write
- * it has a `Bash` tool that fails for a reason with nothing to do with what it
- * was asked to do — which is why `scripts/sandbox-probe/probe.sh` names it in
- * all six of its allowlists, and why it is given even to the reviewer, whose
- * set is otherwise empty and which still runs read-only shell under `plan`.
- * (Shell *snapshots* are not the reason: those go to
- * `$CLAUDE_CONFIG_DIR/shell-snapshots`, which is already named.)
- *
- * `os.tmpdir()` rather than the literal, because the child inherits this
- * process's `TMPDIR` and the CLI resolves its own paths the same way: an
- * install that sets one would otherwise have a write set naming a directory
- * nothing uses.
- */
-function writeSet(paths: readonly (string | null)[], empty: string): SandboxPolicy {
-  const allowWrite: string[] = [];
-
-  for (const candidate of [...paths, CLAUDE_CONFIG_DIR, os.tmpdir()]) {
-    if (candidate === null || candidate === "") continue;
-    // A relative entry is not a path the CLI can bind either, and this app's
-    // own paths are absolute — one arriving here means a caller passed
-    // something it had not resolved, which is a set that would confine the
-    // wrong tree rather than one that fails.
-    if (!path.isAbsolute(candidate)) {
-      return { kind: "unconfined", reason: `${candidate} is not an absolute path` };
-    }
-    if (SANDBOX_GLOB_CHARS.test(candidate)) {
-      return {
-        kind: "unconfined",
-        reason: `${candidate} reads as a glob pattern, which this CLI drops from a write set on Linux`,
-      };
-    }
-    if (!allowWrite.includes(candidate)) allowWrite.push(candidate);
-  }
-
-  return allowWrite.length > 0
-    ? { kind: "confined", allowWrite }
-    : { kind: "unconfined", reason: empty };
-}
-
-/**
- * The overlay as argv, or nothing at all.
- *
- * Withheld on two readings, and they are different failures. An `unconfined`
- * policy is a set this app could not spell, and an empty `sandbox.filesystem`
- * would be worse than no flag: it is the short-circuit above, a policy that
- * resolves to nothing and runs every command unwrapped while an operator reads
- * a boot line saying the sandbox is on. A `none` arrangement is an install with
- * no managed policy at all — the stock one, and every install today — where
- * naming paths configures a sandbox that is not enabled. Withholding it there
- * keeps a stock install's argv byte-identical to what it was, which is what
- * confines the risk of this change to the operators who asked for a sandbox.
- *
- * Emitted for every other reading, `unknown` included: a policy file that cannot
- * be read is not evidence that there is no policy, and naming paths against a
- * sandbox that turns out not to exist costs nothing where withholding them from
- * one that does is the boundary going missing.
- *
- * **It never carries `sandbox.enabled`.** Switching a sandbox on belongs to the
- * managed file the entrypoint writes from `UF_SANDBOX`, because the binary
- * rewrites an enabled policy that omits `failIfUnavailable` to `true`
- * (`10-validation.md`, finding 16) — so an `enabled` on this argv would make
- * every `claude` invocation on an install without bubblewrap exit non-zero,
- * fleet-wide, from a flag no operator can edit. This names paths and nothing
- * else.
- *
- * JSON on the argv rather than a file: `--settings` takes `<file-or-json>`, a
- * file would be a per-child lifecycle to write, chown and remove for something
- * that carries no secret, and nothing here goes through a shell.
- */
-export function sandboxArgs(policy: SandboxPolicy, arrangement: SandboxStateDTO): string[] {
-  const overlay = sandboxOverlay(policy, arrangement);
-  if (!overlay) return [];
-  return ["--settings", JSON.stringify(overlay)];
-}
-
-/** The settings overlay `sandboxArgs` writes onto the argv, or null for no flag. */
-export interface SandboxOverlay {
-  sandbox: {
-    filesystem: {
-      allowWrite: readonly string[];
-      /** Present only when something is denied, so an overlay that denies nothing is byte-identical to one from before this key existed. */
-      denyRead?: readonly string[];
-    };
-  };
-}
-
-/**
- * The same overlay as an object, for a caller with settings of its own to put
- * beside it. The pinned CLI keeps only the **last** `--settings` it is given
- * (measured 2026-10-06 on 2.1.280: a `disableAllHooks` followed by a sandbox
- * overlay ran every hook), so a second flag would silently drop the first.
- *
- * `denyRead` rides on the write set rather than standing alone: it is withheld
- * with it, wherever the write set is withheld. That is deliberate. An overlay
- * naming a read restriction and no write set is a different policy from the one
- * `sandboxArgs` documents, and it was not measured, so a chat whose mounts
- * could not be spelled gets no deny rather than a policy nobody has seen run.
- */
-export function sandboxOverlay(
-  policy: SandboxPolicy,
-  arrangement: SandboxStateDTO,
-  denyRead: readonly string[] = [],
-): SandboxOverlay | null {
-  const allowWrite = sandboxWritableRoots(policy, arrangement);
-  if (!allowWrite) return null;
-  return {
-    sandbox: {
-      filesystem: denyRead.length > 0 ? { allowWrite, denyRead } : { allowWrite },
-    },
-  };
-}
-
-/**
- * The same two readings as the paths themselves, for a caller that has to spell
- * them in some other CLI's vocabulary.
- *
- * Split out of `sandboxArgs` when a second provider arrived, and the split is
- * where the boundary belongs: *which* paths a cycle may write is this app's
- * decision and is identical for every provider, while the flag that carries them
- * is the provider's. A work cycle's write set now goes through `buildArgs` and
- * `buildCodexArgs` — one emits a `--settings` overlay, the other a repeated
- * `--add-dir` — rather than being appended to a finished argv by the run loop,
- * which is what used to put a Claude-only flag on every Codex spawn.
- *
- * `null` rather than an empty array for "nothing confines this", because the two
- * are opposite instructions: an empty write set is a confinement permitting no
- * writes at all, and every reading withheld above is the *absence* of a
- * confinement. The doc on `sandboxArgs` carries which readings those are and
- * why each is withheld.
- */
-export function sandboxWritableRoots(
-  policy: SandboxPolicy,
-  arrangement: SandboxStateDTO,
-): readonly string[] | null {
-  if (arrangement === "none") return null;
-  if (policy.kind !== "confined") return null;
-  return policy.allowWrite;
-}
-
-/**
- * What a work cycle's sandboxed `Bash` may not read: every workspace slot,
- * with this run's own checkout read back inside it.
- *
- * **Under a managed sandbox, the sandbox is the only thing between a cycle's
- * `Bash` and the rest of the mount.** The CLI's auto-allow, on by default,
- * approves a command because the sandbox would contain it, before the path
- * checks a stock install applies, and the sandbox binds `/` readable. Measured
- * on 2.1.319 through `createRun` (`docs/agent/security/cycle-bash-reads.md`):
- * an isolated `acceptEdits` cycle's `cat` printed another repository on the
- * mount, a sibling run's worktree and the main checkout's untracked file.
- * Turning the auto-allow off instead would refuse every command no allow rule
- * names and the CLI does not read as read-only, in a `-p` child with nobody to
- * approve it, and that is most of what a cycle runs.
- *
- * So the slots are denied, and `allowRead`, which the CLI ranks above
- * `denyRead`, gives back what the cycle works in: its checkout; an isolated
- * run's repository's `.git`, which git in a linked worktree reads, and never
- * the main checkout, which is where the operator's uncommitted work is; and the
- * vault, which a mount holds and the vault skill searches with `python3` and
- * `grep` through `Bash`. Every slot `WORKSPACE_ROOTS` names is denied,
- * including a switched-off one, which compose still mounts as a second path to
- * the first workspace (`workspaceSlotPaths`). A slot inside what is given back
- * denies nothing and is left out.
- *
- * **An entry given back that holds a path the cycle writes cannot be given
- * back, so its slot is denied sibling by sibling instead.** After the deny's
- * tmpfs the CLI re-binds the write set first and then read-only binds each
- * `allowRead` entry, so one that holds a writable path lands on top of it:
- * measured, a run on a repository's subdirectory given its repository back had
- * its own folder made read-only, and bwrap failed every command on the stub it
- * could not create there. Given its folder alone, its builds would lose the
- * rest of the repository and git would answer "not a git repository". So that
- * slot is not denied at all: every entry of every directory from the slot down
- * to what would have been given back is, except the one leading there, and the
- * entries given back in it are dropped, since nothing above them is denied.
- * That covers a run on a repository's subdirectory and a vault writer whose
- * checkout or `.git` is inside the vault. The listing is `listDirectory`'s, read
- * at spawn; without it, or when it is longer than `SIBLING_DENY_BUDGET`, the
- * boundary is withheld, which is the reach every cycle had before it.
- *
- * A symlink among those entries is not denied, because the CLI denies what a
- * link resolves to: a link to the repository would hide the cycle's own
- * checkout. What it reaches is a sibling denied in its own right, the path
- * kept, or somewhere outside the slots.
- *
- * A path the CLI would read as a glob withholds the boundary too, for
- * `SANDBOX_GLOB_CHARS`' reason: an `allowRead` entry expanded as a pattern
- * hides the cycle's own checkout from it.
- *
- * Pure, for `sandboxSettings`' reason: too wide is a boundary that is not
- * there, too narrow is a build failing inside a tool call the run loop does
- * not read, and both are silent.
- */
-export function cycleReadBoundary(o: {
-  workspaceRoots: readonly string[];
-  /** `sandboxWritableRoots`' answer. Null withholds the boundary with it. */
-  writableRoots: readonly string[] | null;
-  workDir: string;
-  /** The repository an isolated run's checkout was cut from; null for a run in its folder. */
-  repoRoot: string | null;
-  /** The repository a folder run's folder is in, when git could say. */
-  folderRepo: string | null;
-  /** The vault, when this cycle carries the vault skill. */
-  vaultPath: string | null;
-  /** A directory's entries, for a slot denied sibling by sibling. */
-  listDirectory?: (dir: string) => readonly MountEntry[];
-}): { denyRead: string[]; allowRead: string[] } | null {
-  const writable = o.writableRoots;
-  if (!writable || writable.length === 0) return null;
-  const allowRead = [
-    ...new Set([
-      o.workDir,
-      ...(o.repoRoot !== null ? [path.join(o.repoRoot, ".git")] : o.folderRepo !== null ? [o.folderRepo] : []),
-      ...(o.vaultPath !== null ? [o.vaultPath] : []),
-    ]),
-  ];
-  const within = (p: string, dir: string) => {
-    const rel = path.relative(dir, p);
-    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-  };
-  const denyRead = [...new Set(o.workspaceRoots)].filter(
-    (root) => !allowRead.some((dir) => within(root, dir)),
-  );
-  if (denyRead.length === 0) return null;
-  // What the CLI re-binds over a deny's tmpfs is the write set inside it, and
-  // it skips an entry read back inside one of those, so only an entry it binds
-  // read-only can land on a writable path.
-  const rebound = writable.filter((w) => denyRead.some((root) => within(w, root)));
-  const boundReadOnly = allowRead.filter((dir) => !rebound.some((w) => within(dir, w)));
-  const landsOnWrite = boundReadOnly.filter((dir) => rebound.some((w) => within(w, dir)));
-  const boundary =
-    landsOnWrite.length === 0
-      ? { denyRead, allowRead }
-      : o.listDirectory
-        ? splitSlots(denyRead, allowRead, landsOnWrite, o.listDirectory)
-        : null;
-  if (boundary === null) return null;
-  if ([...boundary.denyRead, ...boundary.allowRead].some((p) => SANDBOX_GLOB_CHARS.test(p))) return null;
-  return boundary;
-}
-
-/** What `cycleReadBoundary` reads off a directory entry: `fs.Dirent`'s shape. */
-export interface MountEntry {
-  name: string;
-  isSymbolicLink(): boolean;
-}
-
-/**
- * The most the sibling denies may add to the bwrap command line the CLI builds
- * for each `Bash` call, in bytes: each deny is its path and a `--tmpfs`.
- * Measured on 2.1.319, a cycle's profile was 16,190 bytes with none, 103,834
- * with 1,000 denies of 80-byte paths, and with 1,400 it passed 126,975 bytes,
- * where the CLI moves bwrap's arguments into a file read back through
- * `/proc/<pid>/fd`; that failed in the rig, whose `/proc` is not its pid
- * namespace's, and was not driven anywhere else. A quarter of that threshold leaves the rest of the profile
- * room to grow, and bounds the denies under the CLI's 9,000 bwrap arguments.
- */
-const SIBLING_DENY_BUDGET = 32 * 1024;
-const TMPFS_ARGUMENT_BYTES = "--tmpfs".length + 2;
-
-/**
- * `cycleReadBoundary`'s denies for a slot that holds an entry it cannot give
- * back: each slot holding one is replaced by every entry of each directory
- * on the way down to what it gives back there, less the entries on that way.
- * Null over `SIBLING_DENY_BUDGET`.
- */
-function splitSlots(
-  denyRead: readonly string[],
-  allowRead: readonly string[],
-  landsOnWrite: readonly string[],
-  listDirectory: (dir: string) => readonly MountEntry[],
-): { denyRead: string[]; allowRead: string[] } | null {
-  const split = denyRead.filter((root) => landsOnWrite.some((dir) => within(root, dir)));
-  const kept = allowRead.filter((dir) => split.some((root) => within(root, dir)));
-  const outermost = kept.filter((dir) => !kept.some((other) => other !== dir && within(other, dir)));
-  const onTheWay = new Set<string>();
-  for (const dir of outermost) {
-    const root = split.find((r) => within(r, dir));
-    for (let d = path.dirname(dir); root !== undefined && within(root, d); d = path.dirname(d)) {
-      onTheWay.add(d);
-      if (d === root) break;
-    }
-  }
-  const passed = [...outermost, ...onTheWay];
-  const siblings = [...onTheWay]
-    .flatMap((dir) =>
-      listDirectory(dir)
-        .filter((entry) => !entry.isSymbolicLink())
-        .map((entry) => path.join(dir, entry.name)),
-    )
-    .filter((p) => !passed.some((q) => path.relative(p, q) === ""))
-    .sort();
-  const added = siblings.reduce((bytes, p) => bytes + Buffer.byteLength(p) + TMPFS_ARGUMENT_BYTES, 0);
-  if (added > SIBLING_DENY_BUDGET) return null;
-  return {
-    denyRead: [...denyRead.filter((root) => !split.includes(root)), ...siblings],
-    allowRead: allowRead.filter((dir) => !kept.includes(dir)),
-  };
-}
-
-/**
- * The same run's write set as a Codex cycle's `--add-dir` list, which is not the
- * list Claude Code's overlay takes.
- *
- * **Codex's sandbox has to create three mount points in every root it is given,
- * and one root it cannot create them in fails every command of the cycle.**
- * Recorded in a real cycle's session file (`codex-cli 0.153.4`, 2026-10-07):
- * each writable root carries a read-only `<root>/.git`, `<root>/.agents` and
- * `<root>/.codex` entry with `missing_path_behavior: "skip"`, and bwrap still
- * `mkdir`s each one before the command runs. `STACKS_STATE_DIR` is root-owned
- * 0755 by design (`docker-compose.yml`'s stacks volume: the agents own the
- * per-stack directories inside it and never the directory itself), so every
- * sandboxed command of that cycle died with `bwrap: Can't mkdir
- * /var/lib/uf-stacks/state/.git: Permission denied` — `apply_patch` included,
- * so the cycle could not write a single file. On a root the agent uid can
- * write, the three directories exist only while a command runs and are removed
- * after it, and after a SIGTERM; a SIGKILL leaves them behind, empty.
- *
- * So three kinds of entry are not handed over as they are, and none of the
- * three widens anything:
- *
- * - **`STACKS_STATE_DIR` becomes the stack directories inside it** the agent
- *   uid can write (`agentWritableStackStateDirs`). The agent could never
- *   create anything in the directory itself, so naming its children instead
- *   is the same write set spelled in a way bwrap can build.
- * - **`CLAUDE_CONFIG_DIR` is dropped.** It is in every write set because it is
- *   where Claude Code writes the transcripts this app meters (`writeSet`), and
- *   a Codex cycle writes none. Handed over, it was a write grant to the
- *   operator's own bind-mounted `~/.claude` that nothing used, and every
- *   command flashed `.git`, `.agents` and `.codex` into it.
- * - **The temporary directory is dropped**, because Codex already grants it:
- *   the same session file lists `slash_tmp` and `tmpdir` as write entries of
- *   its own, so naming it again only added a fourth place for the mount points.
- *
- * **Read regardless of whether the install has a managed sandbox**, which is
- * the one place this departs from `sandboxWritableRoots`. That function answers
- * null on an install with no managed policy because Claude Code is then
- * unconfined and naming paths configures nothing; Codex is never unconfined
- * under `workspace-write`, so on that install a null left a Codex cycle able to
- * write its checkout and `/tmp` and nothing else — no npm or Go cache, and on
- * an isolated run not the repository's `.git` it is told to commit into. What
- * this names is the write set `sandboxSettings` defines for every run, so it
- * brings a Codex cycle up to that set and never past it. An `unconfined` policy
- * — a path the CLI would read as a glob — still names nothing extra, and the
- * cycle keeps Codex's own checkout-and-tmp confinement.
- *
- * Pure for `sandboxSettings`' reason: too narrow fails inside a tool call and
- * too wide is a boundary that is not there, and both are silent.
- */
-export function codexWritableRoots(
-  policy: SandboxPolicy,
-  stacksStateDirs: readonly string[],
-): string[] {
-  if (policy.kind !== "confined") return [];
-  const roots: string[] = [];
-  const add = (dir: string) => {
-    if (!roots.includes(dir)) roots.push(dir);
-  };
-  for (const root of policy.allowWrite) {
-    if (root === CLAUDE_CONFIG_DIR || root === os.tmpdir()) continue;
-    if (root === STACKS_STATE_DIR) {
-      stacksStateDirs.forEach(add);
-      continue;
-    }
-    add(root);
-  }
-  return roots;
-}
-
-/** The fields of an `fs.Stats` that decide whether a uid may create entries. */
-export interface CreatableStats {
-  isDirectory(): boolean;
-  uid: number;
-  gid: number;
-  mode: number;
-}
-
-/**
- * Whether the agent uid can make a directory inside this one.
- *
- * Asked by a server running as root, where `fs.access` answers for root and so
- * says yes to everything. Owner, then group, then other, as the kernel checks
- * them — the first class that matches is the only one consulted, so an owner
- * without the write bit is refused even where "other" has it. Without privilege
- * separation the children are this process's own uid and any directory will do.
- */
-export function agentCanCreateIn(
-  stats: CreatableStats,
-  agent: { uid?: number; gid?: number },
-): boolean {
-  if (!stats.isDirectory()) return false;
-  if (agent.uid === undefined) return true;
-  const bits =
-    stats.uid === agent.uid
-      ? (stats.mode >> 6) & 0o7
-      : stats.gid === agent.gid
-        ? (stats.mode >> 3) & 0o7
-        : stats.mode & 0o7;
-  return (bits & 0o3) === 0o3;
-}
-
-/**
- * The stack directories under `STACKS_STATE_DIR` a Codex cycle may be handed.
- *
- * `lstat`, so a link is never followed out of the volume, and dot-entries are
- * skipped: no stack is named with one, and they are where a SIGKILLed sandbox
- * leaves its empty mount points. A stack whose directory the applier failed to
- * hand over is left out rather than allowed to fail every command of the cycle;
- * its tool then fails on its own cache, which is the narrower failure. Stat on
- * this path is trustworthy as root because it is a named volume, not a bind
- * mount a VM layer re-owns per caller.
- */
-function agentWritableStackStateDirs(): string[] {
-  let names: string[];
-  try {
-    names = fs.readdirSync(STACKS_STATE_DIR);
-  } catch {
-    return [];
-  }
-  const agent = childCredentials();
-  const dirs: string[] = [];
-  for (const name of names) {
-    if (name.startsWith(".")) continue;
-    const dir = path.join(STACKS_STATE_DIR, name);
-    try {
-      if (agentCanCreateIn(fs.lstatSync(dir), agent)) dirs.push(dir);
-    } catch {
-      // Gone between the listing and the stat: nothing to hand over.
-    }
-  }
-  return dirs.sort();
-}
-
-/** The overlay as an object, for a child spawned right now. */
-export function sandboxOverlayFor(scope: SandboxScope): SandboxOverlay | null {
-  return sandboxOverlay(
-    sandboxSettings(scope),
-    currentSandbox().state,
-    scope.kind === "chat" ? scope.denyRead : undefined,
-  );
-}
-
-/**
- * Environment for the spawned agent.
- *
- * The child is a full Claude Code session with tool access, so it can read its
- * own environment and so can anything it runs. Two classes are withheld:
- *
- *   `UF_*`, `ANTHROPIC_ADMIN_KEY` — UsageFoundry's own configuration. The
- *   Admin API key is an organisation-wide credential with no bearing on the
- *   task the agent was given, and `UF_AUTH_TOKEN` is the shared secret
- *   guarding this app. Excluding the whole `UF_` namespace means a future
- *   setting is withheld by default rather than by remembering to add it here.
- *
- *   `OTEL_*`, `CLAUDE_CODE_ENABLE_TELEMETRY` — telemetry routing is this
- *   app's decision, not an inheritance from whoever started the server.
- *   Otherwise an operator's ambient collector silently receives every run.
- *
- *   `DATA_DIR` — where this app's SQLite database lives, and the one exclusion
- *   here that the `UF_` namespace rule above does not cover, because the
- *   variable predates it and the CLI's own tooling reads the same name. An
- *   agent working on UsageFoundry itself routinely starts a dev server to check
- *   its work, and `next dev` runs `instrumentation.ts`, whose four reconcilers
- *   close out every row that says `running` on the grounds that its process
- *   died with the last server. Measured, not reasoned: one `setsid npm run dev`
- *   in a worktree marked three runs failed while their agents carried on
- *   working and billing for another minute, and the rows blamed a restart that
- *   never happened. Withheld, that second server falls back to `./.data`,
- *   writes an empty database of its own, and closes out nothing. `serverLock.ts`
- *   is the same failure guarded from the other side, for the routes this does
- *   not cover — a `.env` in the worktree, an agent that sets it by hand.
- *
- *   `NODE_OPTIONS` — compose sets it to give *this* process a stated heap
- *   ceiling, so that the container's `mem_limit` can be derived from a number
- *   rather than from whatever V8 chose off the host's RAM. The CLI is a Node
- *   program too, so inherited it would silently become every agent's heap
- *   ceiling as well — a figure with no measurement behind it for a process
- *   that holds a whole context window, and one whose failure is a fatal
- *   `heap out of memory` part-way through a billed cycle that the loop then
- *   files as the agent crashing. Withheld, a child keeps the default it has
- *   always had.
- *
- *   `__NEXT_*` — this process is a Next standalone server, and Next hands its
- *   own resolved configuration to the children it spawns through
- *   `__NEXT_PRIVATE_STANDALONE_CONFIG`. Inherited by an agent, `loadConfig()`
- *   returns that JSON verbatim and never reads the repository's own
- *   `next.config.ts`; a JSON round trip cannot carry a function, so
- *   `generateBuildId` is absent and `next build` dies in
- *   `generate-build-id.js` with `TypeError: generate is not a function` — an
- *   error that names nothing an agent could act on, which is why this cost two
- *   runs before it was found. Measured against a scratch Next app with no
- *   `next.config.*` at all, so it is every Next repository an agent is pointed
- *   at rather than one of them. The whole prefix rather than the one name, on
- *   the `UF_` rule above: these are Next's private channel to its own
- *   children, and nothing this app spawns is one of them.
- *
- *   `OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`: the Codex CLI's
- *   three credential variables (`proposals/ProviderFallback/14-validation.md`
- *   §1f), which no child this app spawns may take from the environment. A
- *   `CLAUDE_BIN` child has no use for them, and a Codex cycle, the one child
- *   spawned as `CODEX_BIN` through this same function, authenticates from
- *   `$CODEX_HOME/auth.json`, the credential the Codex sign-in panel reports on.
- *   Withheld because a denylist fails open, and this one fails open on a key an
- *   operator may well have set for a sibling tool on the same server — reaching
- *   a session that has `Bash`, where `env` is read-only shell that `acceptEdits`
- *   auto-approves. Found by `proposals/ProviderFallback/13-recommendation.md`,
- *   which recommends *against* the provider switch that would have made these
- *   variables this app's business; the strip stands either way, and closing a
- *   credential shape before one exists is the cheapest this will ever be.
- *   `ANTHROPIC_API_KEY` is deliberately **not** here — it is what a work cycle
- *   bills against, and `claudeAuth.ts`'s copy writes out why.
- *
- *   `GH_TOKEN`, `GITHUB_TOKEN`: the names `agentGitEnv` hands a GitHub
- *   credential out under, withheld here so that it is the only thing that
- *   does. It runs after the strip, as an extra, so the token it chose survives
- *   and one the server merely had does not. Inherited, the operator's two
- *   levers stopped holding — a `UF_GITHUB_TOKENS` entry with an empty token,
- *   and a blank `UF_GITHUB_TOKEN` for the chat — while the run log said
- *   "configured to get none" over a cycle that had both, and the reviewer,
- *   the verify command and this app's own git, which runs repository-controlled
- *   filter drivers, had them too. `gh` documents `GH_TOKEN`, so it is the name
- *   an operator reaches for first; `config.ts` reads `UF_GITHUB_TOKEN` instead
- *   for exactly this reason, and this is what makes that choice hold.
- *
- * One variable is set rather than withheld. `CLAUDE_CODE_HARBOR_KITE=0` turns
- * off the CLI's cross-session messaging, which is on by default and spans the
- * whole container. Without it every session gets `ListAgents` and an inbox at
- * `cc-socks/<pid>.sock`, so any run, chat turn or reviewer can list and
- * message every other one on this uid. That includes a `plan` run asking an
- * `acceptEdits` run to write, a message that keeps a cycle going after it
- * should have ended, and nothing on the receiver's log. With the variable at
- * `0`, `ListAgents` is gone, `SendMessage` refuses peer addresses and keeps
- * working for the run's own sub-agents, and the inbox never opens.
- * `--disallowedTools SendMessage ListAgents` is the wrong lever: it takes
- * sub-agent messaging away and leaves the inbox open. It is set after the
- * extras so no caller can turn it back on, and every copy of this list that
- * spawns `claude` sets it too. `proposals/CrossSessionCommunication/` has the
- * finding, and `docs/verification/` has the measurement against the pin. It
- * is the CLI's internal name, so a pin bump re-checks it there.
- *
- * A second variable is set, by one caller and for one kind of child: a Claude
- * Code work cycle's `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`, handed to `childEnv`
- * as an extra by `runIteration`. In `-p` mode the CLI keeps its process alive
- * after the agent ends its turn while a background sub-agent runs, and kills it
- * at ten minutes — which took four sub-agents, 210k–250k tokens each, and a
- * whole cycle of findings with it in run `350ef202`. The value is what is left
- * of the run's `maxDurationMinutes` and `0` (wait without limit) when none is
- * set, so the one guard that does not bind while the CLI sits idle is the one the
- * ceiling carries. It is an extra and not a constant here because it differs per
- * cycle, and it is not on the chat, reviewer or land-gate copies of this list:
- * none of them starts a background sub-agent, and a chat turn's pipe lifetime is
- * a separate problem. `backgroundWork.ts` has the reasoning and which guards
- * bind during the wait; the server's own value for it, if any, is left alone and
- * reported on the run's log.
- *
- * Everything else passes through. The CLI needs PATH, HOME, CLAUDE_CONFIG_DIR,
- * proxy and CA settings, and locale to function at all, so an allowlist would
- * fail in ways that are tedious to diagnose from inside a container.
- *
- * What passes through is `agentEnvironment`'s, not `process.env` itself: the
- * server's environment with the stacks' exports under it and the agents'
- * `PATH` over it. The server's own `PATH` is root's and carries neither the
- * stacks' `bin/` nor the pytools launchers, and the stacks' env is kept out of
- * this process because everything it spawns without dropping the uid is root.
- */
-/**
- * Environment variables that change what a run's conversation carries.
- *
- * All seven pass through `childEnv` untouched, and that is deliberate rather
- * than an oversight to fix: the strip list below exists for credentials and for
- * telemetry routing, and an operator who set one of these in their compose file
- * meant it. Stripping them would be this app overruling a configuration
- * decision it does not own.
- *
- * What was wrong was that nothing recorded it. Two installs whose compose files
- * differ by `CLAUDE_CODE_MAX_CONTEXT_TOKENS` run different context regimes, and
- * every page in this app rendered them identically — so a run whose agent
- * compacted at a third of the usual window, or whose `Read` output was capped
- * at a tenth, looked exactly like one that was not. Named on the run's own log
- * for `githubTokenFor`'s reason: nothing else in this app would ever mention
- * it.
- *
- * Not settings keys, and not compose keys. `docs/agent/environment.md` is
- * explicit that compose renders every optional variable as `${VAR:-}`, so
- * seven new keys would render blank on every stock install — and there is
- * nothing for this app to *decide* here, only something to report. A stock
- * install's argv, environment and boot warnings are byte-identical after this.
- *
- * Verified present in the pinned binary by the survey that found them
- * (`git show a74a1bb:"proposals/implemented - ContextControl/18-implementation-sketch.md"`,
- * phase 0a); this app neither sets nor validates them, so a value the CLI
- * rejects is still the CLI's to reject.
- */
-export const CONTEXT_SHAPING_ENV = [
-  "DISABLE_AUTO_COMPACT",
-  "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-  "CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS",
-  "MAX_THINKING_TOKENS",
-  "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
-  "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
-  "BASH_MAX_OUTPUT_LENGTH",
-] as const;
-
-/**
- * Which of those are set, and to what.
- *
- * Blank counts as unset, which is the same rule `env()`'s blank-is-the-answer
- * sibling in `config.ts` applies and the reason this cannot become a permanent
- * line on a stock install: compose renders an unset optional variable as the
- * empty string, and an empty string is not an operator naming a ceiling.
- */
-export function contextShapingEnv(
-  env: Record<string, string | undefined> = process.env,
-): { key: string; value: string }[] {
-  const set: { key: string; value: string }[] = [];
-  for (const key of CONTEXT_SHAPING_ENV) {
-    const value = env[key];
-    if (value === undefined || value === "") continue;
-    set.push({ key, value });
-  }
-  return set;
-}
-
-/**
- * The strip, applied. Every exclusion's reasoning is the block above
- * `CONTEXT_SHAPING_ENV`, which the three copies of this list cite in turn.
- *
- * Exported for the tests that pin the three provider credentials' absence and
- * an inherited GitHub token's, on `telemetryEnv`'s grounds: there is nothing
- * else in this app that would notice if any of them came back.
- */
-export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...agentEnvironment(), FORCE_COLOR: "0" };
-  for (const key of Object.keys(env)) {
-    if (
-      key.startsWith("UF_") ||
-      key.startsWith("OTEL_") ||
-      key.startsWith("__NEXT_") ||
-      key === "ANTHROPIC_ADMIN_KEY" ||
-      key === "OPENAI_API_KEY" ||
-      key === "CODEX_API_KEY" ||
-      key === "CODEX_ACCESS_TOKEN" ||
-      key === "GH_TOKEN" ||
-      key === "GITHUB_TOKEN" ||
-      key === "CLAUDE_CODE_ENABLE_TELEMETRY" ||
-      key === "DATA_DIR" ||
-      key === "NODE_OPTIONS"
-    ) {
-      delete env[key];
-    }
-  }
-  return { ...env, ...extra, CLAUDE_CODE_HARBOR_KITE: "0" };
-}
-
-/**
- * What a cycle's environment adds to keep Claude Code's auto-memory out: for a
- * run started with knowledge off, and for every run while `runAutoMemory` is
- * off, which is the default (`settings.runAutoMemory` says why).
- *
- * Claude Code's auto-memory is the CLI's own and is read from the main
- * checkout's project directory whatever the cwd, so the switch is the CLI's
- * variable rather than anything this app could leave out of a prompt. Exported
- * for its test: a run meant to be the no-knowledge half of a comparison that
- * silently kept its memory would make the comparison measure nothing.
- */
-export function knowledgeEnv(knowledge: string | null, runAutoMemory: boolean): Record<string, string> {
-  return knowledge === "none" || !runAutoMemory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {};
-}
-
-/**
- * Where a work cycle's Python writes its bytecode: a directory in the checkout's own git directory, the
- * worktree's private `.git/worktrees/<slug>` or a plain checkout's `.git`, as `PYTHONPYCACHEPREFIX`.
- *
- * The `python` stack's standard library ships without `.pyc` files and is root's, so a cycle could cache
- * nothing it compiled and every Python process compiled the standard library again: winnow's suite took 69 s
- * through a cycle's sandboxed `Bash` against 51 s with a writable prefix, at a quarter of the CPU
- * (2026-11-28, `docs/verification/other-providers-local-performance.md`). **Here and nowhere shared**, because
- * a cache another run can write is a place to plant code that this run imports: a git directory is writable by
- * the runs on its own repository and no others (`sandboxSettings`), and those runs can already write its
- * `hooks/`, which git executes. It goes with the slot when `git worktree remove` takes the worktree's git
- * directory, and stays out of `git status` and so out of `git add -A`. None for a folder that is not a git
- * checkout. Exported for its test.
- */
-export function pythonCacheEnv(cwd: string): Record<string, string> {
-  const dotGit = path.join(cwd, ".git");
-  let gitDir: string | null = null;
-  try {
-    const stat = fs.statSync(dotGit);
-    if (stat.isDirectory()) {
-      gitDir = dotGit;
-    } else {
-      const pointer = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, "utf8"));
-      if (pointer) gitDir = path.resolve(cwd, pointer[1].trim());
-    }
-  } catch {
-    // No .git at all: a folder that is not a checkout, which has no private place for a cache.
-    return {};
-  }
-  return gitDir ? { PYTHONPYCACHEPREFIX: path.join(gitDir, "uf-pycache") } : {};
-}
-
-/**
- * The environment a work cycle is spawned with: `childEnv`'s, turned into a Pi
- * cycle's for a local run (`piCycleEnv`).
- *
- * One function for `runIteration`'s spawn and for the `cycleEnvPins` the run
- * loop puts on a Claude cycle's argv, so the pins name the endpoint the cycle
- * was actually given. `piDeniedEnv` is null for every cycle that is not Pi's,
- * and for a Pi cycle the managed policy's `credentials.envVars` — which nothing
- * but this strip keeps from it.
- */
-export function cycleEnv(
-  extra: Record<string, string>,
-  piDeniedEnv: readonly string[] | null,
-): NodeJS.ProcessEnv {
-  const env = childEnv(extra);
-  return piDeniedEnv !== null ? piCycleEnv(env, piDeniedEnv) : env;
-}
-
-/**
- * Does this policy need telemetry to mean what it says?
- *
- * `run_cost` and `run_tokens` are on `LIVE_ENFORCEABLE_CODES`, but the figures
- * they compare against only move when a cycle's `result` event is folded in
- * after it ends. Under live enforcement that made them between-cycles guards
- * wearing a live label: an operator who asked to be stopped mid-cycle at $5 was
- * stopped at $5 plus a whole cycle, which is the bound they chose live
- * enforcement to escape. `telemetrySpendSince` is the only source that reports a
- * single run's spend while it is still spending, so for these policies it is not
- * an optional enrichment — it is the guard's input.
- *
- * The window fractions are not here: those move on every tick already, off a
- * fresh transcript scan, and a run's own turns land in that scan too.
- */
-export function needsLiveSpendTelemetry(policy: BudgetPolicy): boolean {
-  return (
-    policy.enforcement !== "between-cycles" &&
-    (policy.maxRunCostUSD !== null || policy.maxRunTokens !== null)
-  );
-}
-
-/**
- * Telemetry variables for a run, or nothing when the setting is off.
- *
- * `childEnv` strips inherited `OTEL_*`, so these are the only ones that reach
- * the agent — telemetry routing is decided here or not at all. The base URL
- * carries no signal suffix because the CLI appends `/v1/logs` itself.
- *
- * `required` is set for a policy whose spend guards cannot be enforced without
- * it, and overrides the setting. `settings.telemetryForRuns` opts into
- * *reporting* — the dashboard card and the run card — and a run configured to
- * be stopped mid-cycle at a spending limit has separately asked for the one
- * thing that can do the stopping. Refusing such a run instead would be the
- * consistent alternative, but it would refuse a policy that works today; going
- * silently unenforced is the one option ruled out, because a guard that stops
- * guarding when an unrelated toggle is off is the failure `guardCostOf()`
- * exists to prevent for unpriced models. Nothing else changes: the records go
- * to this app's own endpoint, and `/api/usage` still gates its card on the
- * setting.
- *
- * The exporter authenticates with a capability scoped to this one run, never
- * with `UF_AUTH_TOKEN`. It used to carry that one: `childEnv` deletes `UF_*`
- * from the child's environment and this merge put the app's master credential
- * straight back, inside a variable `env` prints, for a Claude Code session with
- * `Bash` — and it opens `POST /api/runs`, `PUT /api/settings`, every other run's
- * diff and the approval route. `ingestTokenFor` mints something that opens one
- * thing instead: writing telemetry for this run. `middleware.ts` therefore
- * exempts the ingest path, and the route authenticates itself — the two go
- * together, exactly as they do for `/api/mcp`.
- *
- * Exported for the test that pins the absence: no value returned here may
- * contain `UF_AUTH_TOKEN`, and there is nothing else in the app that would
- * notice if one did.
- */
-export function telemetryEnv(
-  runId: string,
-  required = false,
-): Record<string, string> {
-  if (!required && !getSettings().telemetryForRuns) return {};
-
-  return {
-    CLAUDE_CODE_ENABLE_TELEMETRY: "1",
-    OTEL_LOGS_EXPORTER: "otlp",
-    OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
-    OTEL_EXPORTER_OTLP_ENDPOINT: OTLP_SELF_URL,
-    // Well under the default 5s, so a killed iteration loses less of its
-    // final batch. It cannot be eliminated: a SIGKILL flushes nothing.
-    OTEL_LOGS_EXPORT_INTERVAL: "1000",
-    // Stamped onto every record so a captured payload still says which run it
-    // claims to be. It is no longer what *decides* that: the ingest route takes
-    // the run id off the capability below, so a record naming another run
-    // cannot move spend onto it.
-    OTEL_RESOURCE_ATTRIBUTES: `uf.run_id=${runId}`,
-    // base64url, so no comma or `=` to break this header's own key=value list.
-    OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${ingestTokenFor(runId)}`,
-  };
-}
-
 /**
  * `telemetryEnv` for one cycle, and nothing for a Codex one.
  *
@@ -8884,194 +7179,6 @@ export function cycleTelemetryEnv(
   // A Pi cycle exports nothing either, and the capability would reach an agent
   // that can print its environment; `piCycleEnv` strips `OTEL_*` as well.
   return adapter === CODEX_ADAPTER || adapter === PI_ADAPTER ? {} : telemetryEnv(runId, required);
-}
-
-/**
- * Answers git's credential request for github.com from `$GH_TOKEN`.
- *
- * A `!`-prefixed helper is a command git runs through a shell, with the
- * operation appended as an argument — hence the `test "$1" = get`, so `store`
- * and `erase` are no-ops rather than errors. The token is read from the
- * environment at call time instead of being baked into the value, so it never
- * appears in `git config --list` output the agent may paste into its own log.
- */
-const GITHUB_CREDENTIAL_HELPER =
-  `!f() { test "$1" = get && printf 'username=x-access-token\\npassword=%s\\n' "$GH_TOKEN"; }; f`;
-
-/**
- * GitHub credentials for a work cycle, or nothing when no token is configured.
- *
- * Everything an agent does with GitHub — `gh issue view`, `git push`, opening a
- * pull request — needs a credential the container has no other way to get. The
- * `~/.claude` mount carries Claude's login and nothing else: no `~/.gitconfig`,
- * no `~/.ssh`, no `~/.config/gh`. So without this every one of those commands
- * fails, and it fails *inside* a tool call the run loop never inspects — the
- * cycle ends looking like the agent chose not to push.
- *
- * Three things are set, and each covers a different way that failure arrives:
- *
- *   `GH_TOKEN`/`GITHUB_TOKEN` — what the `gh` CLI reads. Both, because scripts
- *   and actions-derived snippets reach for either.
- *
- *   a credential helper for `https://github.com` — what plain `git` reads.
- *   Registered by *resetting the list first* (an empty value, then ours): a
- *   repository cloned on the host can carry `credential.helper` in its own
- *   config naming a program this image does not have — `osxkeychain` is the
- *   common one — and git consults helpers in configured order.
- *
- *   `url.…insteadOf` — an SSH remote rewritten to HTTPS. This container holds
- *   no key and reaches no agent, so `git@github.com:` can never authenticate
- *   here however the token is set; it is the difference between a repository
- *   cloned over SSH and one cloned over HTTPS, which is exactly the kind of
- *   difference that makes this fail on *some* runs and not others.
- *
- * All of it travels as `GIT_CONFIG_*` rather than being written to a config
- * file: the settings then apply to every git the agent runs, in whatever
- * repository, and disappear with the process instead of outliving the run in a
- * mounted working tree.
- *
- * The token is deliberately absent from `reviewEnv()` in `review.ts` — it
- * strips the whole `UF_` namespace, and a reviewer that cannot write files has
- * nothing to authenticate. Same for `gitEnv()` in `git.ts`: hooks are off there
- * and `core.fsmonitor` is cleared, but a `.gitattributes` driver is still
- * repository-controlled code in a child this app never reads the output of,
- * and almost none of what this app runs git for touches the network — the
- * calls that do (Deliver's push, and `projects.ts`' `ls-remote`, push and
- * fetch, all on a person's press) are each handed the token back for that
- * call alone. That withholding
- * is by namespace rather than by remembering, so a *second* credential shape is
- * covered by it with no change: `UF_GITHUB_TOKENS` leaves those children the
- * same way `UF_GITHUB_TOKEN` does. The two names the token is handed out
- * under, `GH_TOKEN` and `GITHUB_TOKEN`, are the exception and are stripped by
- * name from every builder, so one the server inherited reaches nothing and a
- * child holds a GitHub credential only when this block put it there.
- *
- * *Which* token is decided by `selectGithubToken` in `config.ts`, off the
- * folder the child is working in, and it is decided by the caller rather than
- * here: this function's `credential.https://github.com.helper` answers for
- * github.com as a whole, so how narrow the credential is comes entirely from
- * how narrow the token handed in is. Callers that have a repository pass it;
- * the chat, which roams every mount by design, has none to pass.
- *
- * The block itself is assembled by `agentGitEnv` below, which is where the rule
- * that there may only be one of them per environment is written down. This door
- * is that function with nothing else in the block, which is what every caller of
- * it wants.
- */
-export function githubEnv(token: string = GITHUB_TOKEN): Record<string, string> {
-  return agentGitEnv(token, null);
-}
-
-/**
- * The GitHub half of that block, as pairs.
- *
- * Constant rather than built from the token because none of it carries one: the
- * helper reads `$GH_TOKEN` at call time for the reason above it.
- */
-const GITHUB_GIT_CONFIG: ReadonlyArray<readonly [string, string]> = [
-  ["credential.https://github.com.helper", ""],
-  ["credential.https://github.com.helper", GITHUB_CREDENTIAL_HELPER],
-  ["url.https://github.com/.insteadOf", "git@github.com:"],
-  ["url.https://github.com/.insteadOf", "ssh://git@github.com/"],
-];
-
-/**
- * Pairs, numbered the one way git will read them.
- *
- * Every index below the count must carry both halves, and the count must be
- * exactly the number of pairs — git discards the entire block otherwise, with no
- * warning and no non-zero exit. So the numbering happens once, here, rather than
- * at each contributor.
- */
-function gitConfigEnv(
-  pairs: ReadonlyArray<readonly [string, string]>,
-): Record<string, string> {
-  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(pairs.length) };
-  pairs.forEach(([key, value], i) => {
-    env[`GIT_CONFIG_KEY_${i}`] = key;
-    env[`GIT_CONFIG_VALUE_${i}`] = value;
-  });
-  return env;
-}
-
-/**
- * Everything git-shaped a spawned agent is handed, in a single block.
- *
- * **One block, because git only reads one.** `GIT_CONFIG_COUNT` says how many
- * `GIT_CONFIG_KEY_n`/`VALUE_n` pairs follow, numbered from zero, so two
- * contributors spread into the same environment do not merge: the second
- * overwrites the count and the low indices, and the first's remaining pairs sit
- * past the count where git never looks. The credentials would go silently
- * missing, which is precisely the unauthenticated container `githubEnv` exists
- * to fix. Both contributors therefore hand over *pairs* and this is the only
- * place that numbers them.
- *
- * **`core.excludesFile` is the second contributor**, and what it is for is in
- * `sandboxMountPoints.ts` beside the list it names: while a sandboxed tool call
- * is live the eleven bind targets at the root of the checkout are character
- * devices, and `git add -A` — which every run is told to reach for — dies on the
- * first of them. Handed to the child rather than written down, because the two
- * places a rule like this would ordinarily go are a tracked file this app must
- * not edit and a file the operator's own checkout shares.
- *
- * **What this costs the child is stated rather than absorbed.** A `GIT_CONFIG_*`
- * block is the highest-precedence configuration git has: it beats the
- * repository's `.git/config`, the operator's `~/.gitconfig` and the image's own
- * `--system` settings. A child that runs `git config --global core.excludesFile
- * …` will write the file and then not be read from it, and a child that exports
- * its own `GIT_CONFIG_COUNT` for one command replaces this whole block and wins,
- * which is the escape hatch. Neither is new — a work cycle with a GitHub token
- * has carried a block since `githubEnv`, and this only adds a key to it.
- *
- * **It overrides `core.excludesFile` and deliberately does not carry the
- * operator's own forward.** In the container this app ships there is none to
- * carry: `githubEnv`'s own reason for existing is that the `~/.claude` mount
- * brings no `~/.gitconfig`, there is no `~/.config/git/ignore` either, and the
- * image's git configuration is `--system` and names `user.*` and `safe.directory`
- * and nothing else. The case where an operator may have one is `npm run dev` on
- * a host, and inlining a copy of it would mean re-deriving git's own precedence —
- * system, global, `$XDG_CONFIG_HOME/git/ignore`, and a repository's local config
- * — at every spawn and then holding a snapshot that goes stale while the run
- * lasts. Getting *that* wrong is silent: a name quietly stops being ignored.
- * Getting it wrong the way this does is loud: a file the operator ignores
- * globally turns up as untracked in the checkout they review and in the run's own
- * diff.
- *
- * `excludesFile` is null where there is nothing to hand over — `githubEnv`'s
- * callers, and the excludes file's own failure to be written. No token and no
- * file is an empty environment, exactly as before.
- *
- * `extra` is a third contributor's pairs, put first: the chat's, which pins
- * the git settings a repository's `.git/config` can point at a command
- * (`CHAT_GIT_CONFIG` in `chat.ts`). First because git applies the pairs in
- * order and one of them, an empty `credential.helper`, empties the helper
- * list: after the GitHub pairs it took the GitHub helper away too (measured,
- * git 2.39).
- */
-export function agentGitEnv(
-  token: string,
-  excludesFile: string | null,
-  extra: ReadonlyArray<readonly [string, string]> = [],
-): Record<string, string> {
-  const pairs: Array<readonly [string, string]> = [...extra];
-  if (token) pairs.push(...GITHUB_GIT_CONFIG);
-  if (excludesFile) pairs.push(["core.excludesFile", excludesFile]);
-  if (pairs.length === 0) return {};
-
-  return {
-    ...(token
-      ? {
-          GH_TOKEN: token,
-          GITHUB_TOKEN: token,
-          // A wrong or expired token should end the command, not the cycle: with
-          // a helper installed nothing should prompt, and a git that decides to
-          // ask anyway has no stdin to ask on and would sit there until the run's
-          // own duration limit stopped it.
-          GIT_TERMINAL_PROMPT: "0",
-        }
-      : {}),
-    ...gitConfigEnv(pairs),
-  };
 }
 
 /**
@@ -9816,2036 +7923,6 @@ export function runIteration(
   });
 }
 
-/**
- * What a hook printed on stdout, trimmed, and that parsed when it is a JSON
- * object — the part of a `hook_response` the CLI itself reads.
- *
- * `output` only where a reply carries no `stdout` at all, which the pinned
- * CLI's schema never sends; it is what this read before `stdout` was found to
- * be the part the CLI parses.
- */
-function hookStdout(ev: { stdout?: unknown; output?: unknown }): {
-  output: string;
-  reply: unknown;
-} {
-  const printed = typeof ev.stdout === "string" ? ev.stdout : ev.output;
-  const output = typeof printed === "string" ? printed.trim() : "";
-  let reply: unknown = null;
-  if (output.startsWith("{")) {
-    try {
-      reply = JSON.parse(output);
-    } catch {
-      // Not JSON after all, so it is plain text and the event decides.
-    }
-  }
-  return { output, reply };
-}
-
-/**
- * What a hook put into the agent's context, off the `hook_response` the CLI
- * reports it with — or null when it put nothing there.
- *
- * Measured against the pinned CLI rather than read off its docs
- * (`docs/verification/run-lifecycle-hooks-and-endings.md`). Only `stdout`, and
- * only from a hook whose `outcome` is `success`: `output` is stderr and stdout
- * together, in arrival order, and a hook's stderr reached the model only
- * through a refusal (`hookRefusal` reads that), never as context. Which part of
- * that stdout reaches it depends
- * on the event: a JSON object's `hookSpecificOutput.additionalContext` reached
- * it from `PreToolUse` and `PostToolUse` alike, and plain text reached it from
- * `SessionStart` and `UserPromptSubmit` and did **not** from `PostToolUse`. So a
- * JSON reply is read for that one field whatever the event, and plain text
- * counts only for the two events that inject it.
- *
- * Pure and tested because every way of being wrong is silent: a reader of
- * `output` logs a hook's warnings as context, and breaks a JSON reply that has
- * any stderr beside it into text that injects nothing; a reader of plain text
- * alone prints a JSON envelope and misses that it injected anything.
- */
-export function hookInjection(ev: {
-  hook_event?: unknown;
-  stdout?: unknown;
-  output?: unknown;
-  outcome?: unknown;
-}): string | null {
-  if (ev.outcome !== undefined && ev.outcome !== "success") return null;
-  const { output, reply } = hookStdout(ev);
-  if (!output) return null;
-  if (isJsonObject(reply)) {
-    const specific = reply.hookSpecificOutput;
-    const context =
-      isJsonObject(specific) && typeof specific.additionalContext === "string"
-        ? specific.additionalContext.trim()
-        : "";
-    return context || null;
-  }
-  return ev.hook_event === "SessionStart" || ev.hook_event === "UserPromptSubmit"
-    ? output
-    : null;
-}
-
-/** How each event that feeds a refusal back to the model is told in the log. */
-const HOOK_REFUSALS = {
-  PreToolUse: "refused the tool call",
-  PostToolUse: "objected to the tool call after it ran",
-  Stop: "refused to let the agent stop",
-} as const;
-
-/**
- * A hook that refused something, said in words — or null when it did not, or
- * when the refusal did not reach the model.
- *
- * `hookInjection` reads what a hook added; this reads what it took away, and
- * the two never overlap: a deny is a JSON reply with no `additionalContext`,
- * and an exit-2 hook has `outcome: "error"`. It exists for `readGuard`, whose
- * `PreToolUse` deny was otherwise on the run only as a `system:` row that
- * `describeEvent` drops, so the guard firing was invisible.
- *
- * Measured against the pinned CLI, not read off its docs
- * (`docs/verification/run-lifecycle-hooks-and-endings.md`). Three events carry
- * a refusal to the model, each in two spellings: `PreToolUse`, `PostToolUse`
- * and `Stop`, by `{"decision":"block","reason":…}` on stdout with exit 0 — and
- * on `PreToolUse` by `hookSpecificOutput.permissionDecision: "deny"` with its
- * `permissionDecisionReason` — or by exiting 2, whose whole stderr is the
- * reason. Exit 2 is `outcome: "error"` and exit 1 is too, but an exit 1 never
- * reached the model, so `exit_code` is read rather than the outcome alone.
- * `UserPromptSubmit` and `SessionStart` are left out on purpose: a blocked
- * prompt makes no request at all and ends the cycle with the reason as its
- * `result`, and a `SessionStart` exit 2 never reached the model.
- *
- * Stdout is read only from a hook that succeeded, as `hookInjection` does.
- *
- * Pure and tested because every wrong answer is silent: a reader of `outcome`
- * logs an exit 1 as the agent having been told something, and a reader of
- * `permissionDecisionReason` alone misses the `PostToolUse` and `Stop` block.
- */
-export function hookRefusal(ev: {
-  hook_event?: unknown;
-  hook_name?: unknown;
-  stdout?: unknown;
-  stderr?: unknown;
-  output?: unknown;
-  outcome?: unknown;
-  exit_code?: unknown;
-}): string | null {
-  const event = ev.hook_event;
-  if (event !== "PreToolUse" && event !== "PostToolUse" && event !== "Stop") {
-    return null;
-  }
-  const refused = HOOK_REFUSALS[event];
-  const name = String(ev.hook_name ?? event);
-
-  if (ev.outcome === "error") {
-    if (ev.exit_code !== 2) return null;
-    const printed = typeof ev.stderr === "string" ? ev.stderr : ev.output;
-    const reason = typeof printed === "string" ? printed.trim() : "";
-    return reason
-      ? `${name} hook exited 2 and ${refused}. The agent was told:\n${cutTo(reason, MAX_HOOK_FIELD_CHARS)}`
-      : `${name} hook exited 2 and ${refused}, printing nothing.`;
-  }
-  if (ev.outcome !== undefined && ev.outcome !== "success") return null;
-
-  const { reply } = hookStdout(ev);
-  if (!isJsonObject(reply)) return null;
-  const specific = reply.hookSpecificOutput;
-  let reason: unknown;
-  if (
-    event === "PreToolUse" &&
-    isJsonObject(specific) &&
-    specific.permissionDecision === "deny"
-  ) {
-    reason = specific.permissionDecisionReason;
-  } else if (reply.decision === "block") {
-    reason = reply.reason;
-  } else {
-    return null;
-  }
-  const said = typeof reason === "string" ? reason.trim() : "";
-  return said
-    ? `${name} hook ${refused}. The agent was told:\n${cutTo(said, MAX_HOOK_FIELD_CHARS)}`
-    : `${name} hook ${refused}, giving no reason.`;
-}
-
-/** How much of a refused command is kept. Long enough to name it, not to log it. */
-const DENIAL_COMMAND_CHARS = 60;
-
-/**
- * Refused tool calls off a `result` event, as `Tool (what) ×N`, commonest
- * first.
- *
- * The command is part of the label because `tool_name` alone is `Bash` —
- * confirmed on the wire — and "Bash ×7" is the difference between a line an
- * operator acts on and one they scroll past. Grouped, because a refusal
- * repeats: the agent retries and rephrases, and seven near-identical entries
- * are one fact.
- *
- * Pure and tested, because it reads a shape captured from one CLI build and
- * every field of it is optional here: a build that stops sending it, or renames
- * it, must yield an empty list rather than break the cycle that carried it.
- */
-export function permissionDenials(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-
-  const counts = new Map<string, number>();
-  for (const entry of raw) {
-    const e = entry as { tool_name?: unknown; tool_input?: unknown } | null;
-    const name = String(e?.tool_name ?? "").trim();
-    if (!name) continue;
-
-    const command = String(
-      (e?.tool_input as { command?: unknown } | null)?.command ?? "",
-    )
-      .replace(/\s+/g, " ")
-      .trim();
-    const label = command
-      ? `${name} (${command.slice(0, DENIAL_COMMAND_CHARS)}${command.length > DENIAL_COMMAND_CHARS ? "…" : ""})`
-      : name;
-    counts.set(label, (counts.get(label) ?? 0) + 1);
-  }
-
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([label, n]) => (n > 1 ? `${label} ×${n}` : label));
-}
-
-/**
- * Which `Task` call a forwarded message belongs to, or null for the main thread.
- *
- * `--forward-subagent-text` marks every delegated message with the id of the
- * `tool_use` block that started it. The SDK's own types put that key on the
- * envelope; the message object is read as a fallback because the whole point of
- * this function is that a shape captured from one build must fail *towards*
- * treating a sub-agent's words as a sub-agent's, and a key that moved would
- * otherwise silently promote them to the main thread's.
- */
-function parentToolUseId(
-  ev: Record<string, unknown>,
-  message: Record<string, unknown> | undefined,
-): string | null {
-  for (const source of [ev, message]) {
-    const raw = source?.parent_tool_use_id;
-    if (typeof raw === "string" && raw) return raw;
-  }
-  return null;
-}
-
-/** What a `tool_use` block was, kept so the result answering it can name it. */
-export interface ToolCall {
-  name: string;
-  /** `toolArgs`' one bounded line — the command, the path, the query. */
-  command: string;
-}
-
-/** A tool call that came back an error, as the run's log records it. */
-export interface ToolFailure {
-  /** The call's own tool, or `tool` when the call was not seen this cycle. */
-  name: string;
-  command: string;
-  /** What the tool said, flattened and clipped. */
-  text: string;
-  toolUseId: string;
-  /** Present only for a delegated call — see `parentToolUseId`. */
-  parentToolUseId?: string;
-  subagent?: string;
-}
-
-/**
- * How much of a failed tool's output is kept.
- *
- * Enough to name the failure — a `403 … not accessible by personal access
- * token`, a compiler's first error — and not enough to be a log of the output.
- * `run_events` already grows without bound, so a tool result is recorded when
- * it failed and never otherwise.
- */
-const TOOL_ERROR_TEXT_CHARS = 600;
-
-/**
- * A `tool_result`'s own text. A string on the wire for most tools and an array
- * of content blocks for the ones that answer with several (a `Task`'s report,
- * anything returning an image beside its text) — both shapes measured against
- * the pin, which is why neither is inferred from the other.
- */
-function toolResultText(content: unknown): string {
-  const parts = Array.isArray(content) ? content : [content];
-  const text = parts
-    .map((part) => {
-      if (typeof part === "string") return part;
-      const block = part as { text?: unknown } | null;
-      return typeof block?.text === "string" ? block.text : "";
-    })
-    .filter(Boolean)
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  return text.length > TOOL_ERROR_TEXT_CHARS
-    ? `${text.slice(0, TOOL_ERROR_TEXT_CHARS - 1)}…`
-    : text;
-}
-
-/**
- * The failed tool calls carried by one `user` event, matched to the calls that
- * produced them.
- *
- * A tool's *outcome* arrives on a later event than its call, and until this
- * existed the whole of it was dropped: a `git push` that a token does not reach
- * left a `tool` row saying the command was attempted, no record of the 403, and
- * a run that finished `completed`. The operator's evidence was identical to a
- * push that worked.
- *
- * Errors only, deliberately. `run_events` grows without bound and a full tool
- * log would multiply it, where a failure is the line somebody is looking for.
- *
- * Pure, and separated from `handleStreamLine` for `permissionDenials`' reason:
- * it reads a shape captured from one CLI build, every field of it is optional
- * here, and both ways of being wrong are silent — a build that renames
- * `is_error` must go back to recording nothing rather than filing every
- * successful result as a failure.
- */
-export function toolResultFailures(
-  ev: Record<string, unknown>,
-  acc: {
-    toolCalls: ReadonlyMap<string, ToolCall>;
-    subagentNames: ReadonlyMap<string, string>;
-  },
-): ToolFailure[] {
-  const message = ev.message as
-    | (Record<string, unknown> & { content?: unknown })
-    | undefined;
-  const blocks = Array.isArray(message?.content) ? message.content : [];
-
-  // Off the envelope with the message as a fallback, exactly as a forwarded
-  // turn's text is: a sub-agent's failed command must not read as the main
-  // thread's, and a key that moved has to fail towards attributing it.
-  const parent = parentToolUseId(ev, message);
-  const subagent = parent !== null ? acc.subagentNames.get(parent) : undefined;
-
-  const failures: ToolFailure[] = [];
-  for (const block of blocks) {
-    const b = block as Record<string, unknown> | null;
-    // `=== true` rather than truthiness, which is what keeps a renamed or
-    // re-typed field quiet: an undefined here is every successful tool result
-    // in the cycle, and the log would be nothing else.
-    if (b?.type !== "tool_result" || b.is_error !== true) continue;
-
-    const id = typeof b.tool_use_id === "string" ? b.tool_use_id : "";
-    // The call, when it was seen this cycle. A stream this app joined
-    // mid-conversation names the tool `tool` rather than dropping the failure:
-    // the result text is the half an operator acts on.
-    const call = id ? acc.toolCalls.get(id) : undefined;
-
-    failures.push({
-      name: call?.name ?? "tool",
-      command: call?.command ?? "",
-      text: toolResultText(b.content),
-      toolUseId: id,
-      ...(parent !== null
-        ? { parentToolUseId: parent, ...(subagent ? { subagent } : {}) }
-        : {}),
-    });
-  }
-
-  return failures;
-}
-
-/**
- * What the cycle has cost after one `result` event, given what it stood at.
- *
- * **The two figures on that one event disagree about what they measure, and
- * this is the half that is cumulative.** `total_cost_usd` is the *session's*
- * running total, so a second `result` from the same child already contains
- * everything the first reported; `usage` beside it is only that stretch's own
- * and is still summed at the call site. Adding both costs charges the first
- * stretch twice, and nothing says so — the run page, the log and the exit code
- * are those of a cycle that went well.
- *
- * One child emits two terminal results whenever a turn ends while a background
- * sub-agent is still running and the same session is woken again when it
- * answers. Measured on run `075f7959`: `$7.025419` and `$9.330155` arrived in
- * the same millisecond, the first equal to the session's cumulative telemetry
- * at the instant that turn ended and the second to its total over all 110
- * requests, and `spent_usd` was stored as their sum — 75% above what the
- * session actually cost, on the figure `maxRunCostUSD` is compared against.
- *
- * Scoped to one child and never to the run, because across children the figure
- * needs a different rule: a `--resume`d child restores the ledger the previous
- * one saved and reports the running total from there, while a child that
- * opened a new session starts again from zero — which a fold across the run
- * would swallow. `cycleSpendOf` is that rule.
- *
- * The larger rather than the last, and a non-positive reading ignored: a
- * running total does not go backwards, so the two agree on every well-formed
- * stream, and where they differ it is because the field was absent, unparseable
- * or zero — which must leave a figure already reported standing rather than
- * erase it.
- */
-export function cycleCostAfterResult(prevUSD: number, reported: unknown): number {
-  const cost = Number(reported ?? 0);
-  if (!Number.isFinite(cost) || cost <= 0) return prevUSD;
-  return Math.max(prevUSD, cost);
-}
-
-/**
- * What one work cycle adds to `runs.spent_usd`, and the figure the next cycle
- * is measured from.
- *
- * **A resumed cycle reports its session's running total, not its own cost.**
- * `--resume` restores the ledger the previous child saved in the transcript's
- * `cost-state` record, and `total_cost_usd` is read off that ledger — read off
- * the pinned binary and 138 transcripts, not run; see
- * `docs/verification/metering-and-cost-run-spend.md`. Added whole, three $4 cycles stored
- * $24, and every guard built on `spent_usd` — `maxRunCostUSD` before a cycle
- * and on the live tick, `--max-budget-usd`'s remainder, the install limit —
- * stopped the run at half the money it was given.
- *
- * So the increase is banked, on `turnCostOf`'s rules, which the chat already
- * uses for the same figure. The whole figure is banked when:
- * - this cycle resumed nothing: the first cycle, a fresh start, or a pick-up
- *   whose session is gone;
- * - the CLI answered under a session other than the one it was asked for;
- * - there is no earlier figure;
- * - or the total went down, which a restored ledger cannot do.
- *
- * A cycle that reported nothing banks nothing — `reconcileKilledCycle`
- * estimates it into its own column. If it resumed the ledger it was asked for,
- * the old figure stays as the baseline, because that ledger is still the one
- * the next cycle restores. If it opened another ledger, the baseline is
- * cleared, because nobody saw that ledger's total. The CLI saves its ledger at
- * exit, and a child stopped by `SIGINT` still exits that way. The next cycle's
- * increase then includes the stopped cycle, which `spent_usd_est` already
- * holds: the guard's figure over-counts, and a ceiling can afford that
- * direction. Only `SIGKILL` leaves the old ledger standing.
- *
- * Pure and unit-tested because both ways of getting it wrong are silent: too
- * much stops a run short of its limit, too little lets it run past one.
- */
-export function cycleSpendOf(o: {
-  /** The previous reporting cycle's figure: `runs.session_cost_usd`. */
-  sessionCostUSD: number | null;
-  /** The session this cycle was spawned to `--resume`, or null for a new one. */
-  resumedSessionId: string | null;
-  /** The session the stream named, or null if it named none. */
-  reportedSessionId: string | null;
-  /** `IterationResult.costUSD`: the child's own fold, 0 when it reported none. */
-  reportedUSD: number;
-}): { costUSD: number; sessionCostUSD: number | null } {
-  const continued =
-    o.resumedSessionId !== null && o.reportedSessionId === o.resumedSessionId;
-  if (o.reportedUSD <= 0) {
-    const sameLedger =
-      o.resumedSessionId !== null && (o.reportedSessionId === null || continued);
-    return { costUSD: 0, sessionCostUSD: sameLedger ? o.sessionCostUSD : null };
-  }
-  return {
-    costUSD: turnCostOf(o.sessionCostUSD, o.reportedUSD, continued),
-    // Nothing to measure the next cycle from when the figure came with no id to
-    // pin it to — the chat's rule, and the over-count direction: that one cycle
-    // is banked whole rather than every later one short.
-    sessionCostUSD: o.reportedSessionId === null ? null : o.reportedUSD,
-  };
-}
-
-/**
- * Distinct `${cli}:${type}` pairs this *process* has already filed an ops event
- * for.
- *
- * A second guard beside `acc.unknownEventTypes`, because the two answer
- * different questions and need different lifetimes. The per-cycle set keeps the
- * run's own log to one line per type, which is what the operator reading *that
- * run* needs. This one keeps `ops_events` to one row per type per boot, which is
- * what the operator who has only noticed that runs look thinner than they used
- * to needs: a dated first sighting they can find without opening every run.
- *
- * Per boot rather than forever, so a restart re-files it — the table is capped
- * at 500 rows and a sighting evicted months later must not read as "this stopped
- * happening". Per cycle would be catastrophic here: `ops_events` is written a
- * handful of times per boot by design, so a renamed high-frequency type would
- * evict every restart and reconciliation record on the box within minutes.
- *
- * `globalThis`-pinned for the reason every long-lived singleton here is, under
- * its own key: module state resets on every request under `next dev`, and a
- * dedupe that forgets is the flood it exists to prevent.
- */
-const unknownEventTypesReported = ((globalThis as unknown as {
-  __ufUnknownStreamEvents?: Set<string>;
-}).__ufUnknownStreamEvents ??= new Set<string>());
-
-/**
- * Say, once, that a CLI sent an event type this build has no branch for.
- *
- * Shared by both parsers rather than written twice, because the whole of what
- * this fixes is that it *was* written once: the Codex parser announced its
- * unknowns and the Claude parser — the one on every run whose `provider` is
- * null, which is every run not created through `POST /api/runs` — dropped them
- * silently. Two copies is how that asymmetry came back a second time.
- *
- * **Never fatal.** An unrecognised type is a provider moving under a pin, and a
- * parser that threw on one would turn a cosmetic rename into every run on the
- * box failing. It is reported and then ignored, exactly as before.
- *
- * Two sinks with two lifetimes, per `unknownEventTypesReported`: the run's log,
- * where the reader of the odd run finds it, and one `ops_events` row per boot,
- * which outlives the run and its 30-day event retention.
- */
-function noteUnknownStreamEvent(
-  runId: string,
-  cli: string,
-  type: string,
-  ev: Record<string, unknown>,
-  acc: IterationResult,
-): void {
-  if (acc.unknownEventTypes.has(type)) return;
-  acc.unknownEventTypes.add(type);
-
-  log(
-    runId,
-    `This work cycle's CLI sent an event this app does not recognise: ` +
-      `"${type}". ${cli}'s event vocabulary has moved, and whatever that ` +
-      `event carried — a session id, a cost, a stop reason — is not being ` +
-      `read. Reported once per event type per cycle.`,
-    { stream: "stdout", raw: ev },
-  );
-
-  // The type and the CLI and nothing else. `ops.ts` forbids handing this a
-  // payload object, and an unrecognised event's body is the one place a prompt
-  // or a folder path could be hiding — it is unparsed by definition.
-  const seen = `${cli}:${type}`;
-  if (unknownEventTypesReported.has(seen)) return;
-  unknownEventTypesReported.add(seen);
-  recordOpsEvent("warn", "stream.unknown_event", { cli, type, runId });
-}
-
-/* ------------------------------------------------------------------ */
-/* What a cycle is still inside                                        */
-/* ------------------------------------------------------------------ */
-
-/**
- * Tool calls the running cycle has not come back from, per run.
- *
- * **Held here and never persisted, which is the whole design.** Claude Code
- * restates a running tool every 30 seconds for as long as it runs — measured
- * against 2.1.266, a 95-second `Bash` produced heartbeats at 30, 60 and 90 and
- * then its result — so a twenty-minute build is forty statements of one fact
- * with a 30-day retention on them. `run_events` already carries one
- * high-frequency type this app had to start dropping by name, and the
- * `thinking_tokens` note in `handleStreamLine` has the measurement: 64% of the
- * rows on this install. A row per heartbeat would be that defect with a second
- * cause, in exchange for a fact worth nothing once the tool has answered.
- *
- * It leaves by the bus on a topic of its own rather than through `emit()`,
- * because `emit()` is persist-then-publish and its one subscriber may assume
- * every frame it is handed is a row with an id it can reconnect from.
- * `subscribeToolActivity` is the second door and `toolActivity` is the way a
- * page that joined mid-call learns what is open without waiting up to 30
- * seconds for the next heartbeat.
- *
- * `globalThis`-pinned under its own key, for the reason every long-lived
- * singleton here is: module state resets on every request under `next dev`.
- */
-const liveTools = ((globalThis as unknown as {
-  __ufLiveToolsV1?: Map<string, Map<string, RunToolActivityDTO>>;
-}).__ufLiveToolsV1 ??= new Map<string, Map<string, RunToolActivityDTO>>());
-
-/**
- * One `tool_progress` frame read as "this call is still open".
- *
- * Pure and exported for its test, because every way of getting the arithmetic
- * wrong is silent: a strip that says a build has been running for eleven
- * seconds when it has been running for eleven minutes reads as a healthy cycle,
- * which is the one reading this exists to correct.
- *
- * **The first heartbeat decides `startedAt` and no later one moves it.**
- * `elapsed_time_seconds` is whole seconds measured on the CLI's clock and each
- * frame crosses a pipe, so recomputing the start every 30 seconds would walk
- * the operator's duration backwards and forwards by a second or two forever.
- * What the later frames carry is `seenAt`.
- *
- * Null for a frame with no call to key on, rather than an entry under an empty
- * id — a strip that draws one anonymous row per heartbeat is worse than one
- * that draws nothing.
- */
-export function toolProgressReading(
-  ev: Record<string, unknown>,
-  calls: ReadonlyMap<string, ToolCall>,
-  live: ReadonlyMap<string, RunToolActivityDTO>,
-  now: number,
-): RunToolActivityDTO | null {
-  // `parent_tool_use_id` is the running call's own id and `tool_use_id` is the
-  // heartbeat's, `<id>-heartbeat-<n>`, minted afresh every 30 seconds. Keying
-  // on the second would put one row per half minute on the strip, each of them
-  // the same tool. The suffix strip is the fallback for the same reason the
-  // parser prefers a flag to a heuristic everywhere else: it is what to do when
-  // the field this reads moves, not the first thing to try.
-  const parent =
-    typeof ev.parent_tool_use_id === "string" ? ev.parent_tool_use_id : "";
-  const own = typeof ev.tool_use_id === "string" ? ev.tool_use_id : "";
-  const toolUseId = parent || own.replace(/-heartbeat-\d+$/, "");
-  if (!toolUseId) return null;
-
-  // The call this cycle already logged, which is where the command comes from:
-  // a heartbeat carries a tool's name and never its arguments, and "Bash" alone
-  // says less than the log line four screens up already said.
-  const call = calls.get(toolUseId);
-
-  // `Number` rather than a `typeof` test, which is the leniency the rest of
-  // this parser deliberately refuses elsewhere: there, a coerced value would
-  // change what a run is *recorded* as having cost or said. Here the only thing
-  // downstream is a duration on a strip, and the two ways of being wrong are
-  // not equal — a figure that arrives as a string still dates the call
-  // correctly, where refusing it silently loses however long the tool had
-  // already been running before this page was told about it.
-  const elapsed = Number(ev.elapsed_time_seconds);
-  const startedAt =
-    live.get(toolUseId)?.startedAt ??
-    now - (Number.isFinite(elapsed) && elapsed > 0 ? elapsed * 1_000 : 0);
-
-  // A retry is the CLI waiting on a wall rather than a tool doing work, and it
-  // is the one variant of this event that is not simply "still going". Read
-  // defensively and dropped whole when either half is missing: half a retry
-  // drawn as a retry is a claim about how many attempts are left.
-  const r = ev.subagent_retry as Record<string, unknown> | undefined;
-  const attempt = Number(r?.attempt);
-  const maxRetries = Number(r?.max_retries);
-  const retry =
-    Number.isFinite(attempt) && Number.isFinite(maxRetries)
-      ? { attempt, maxRetries }
-      : null;
-
-  return {
-    toolUseId,
-    // The log's name first. A `Task` call arrives here as `Agent` — the CLI's
-    // internal name for that tool — and one page must not have two names for
-    // one call. The CLI's word is the fallback for a stream this app joined
-    // after the call was made.
-    name: call?.name ?? (typeof ev.tool_name === "string" ? ev.tool_name : "tool"),
-    command: call?.command || null,
-    startedAt,
-    seenAt: now,
-    retry,
-  };
-}
-
-/** Record one heartbeat and tell whoever is watching. */
-function noteToolProgress(
-  runId: string,
-  ev: Record<string, unknown>,
-  acc: IterationResult,
-): void {
-  const open = liveTools.get(runId) ?? new Map<string, RunToolActivityDTO>();
-  const entry = toolProgressReading(ev, acc.toolCalls, open, Date.now());
-  if (entry === null) return;
-  open.set(entry.toolUseId, entry);
-  liveTools.set(runId, open);
-  publishToolActivity(runId);
-}
-
-/**
- * Forget the calls that have answered, or all of them when a cycle ends.
- *
- * The cycle-end sweep is not belt and braces: a cycle killed mid-call never
- * sends the result that would clear it, and an entry nothing removes is a strip
- * that says a run which stopped an hour ago is still inside `npm test`.
- */
-function clearToolProgress(runId: string, answered?: readonly string[]): void {
-  const open = liveTools.get(runId);
-  if (open === undefined) return;
-  if (answered === undefined) {
-    liveTools.delete(runId);
-  } else {
-    let removed = false;
-    for (const id of answered) removed = open.delete(id) || removed;
-    if (!removed) return;
-    if (open.size === 0) liveTools.delete(runId);
-  }
-  publishToolActivity(runId);
-}
-
-/**
- * Every call a `user` event answers, whether it worked or not.
- *
- * Deliberately not `toolResultFailures`, which is about the half of these that
- * the log records: a successful result is still the end of a call, and reading
- * only the failures would leave every call that worked on the strip until the
- * cycle ended.
- */
-function answeredToolUseIds(ev: Record<string, unknown>): string[] {
-  const message = ev.message as
-    | (Record<string, unknown> & { content?: unknown })
-    | undefined;
-  const blocks = Array.isArray(message?.content) ? message.content : [];
-  const ids: string[] = [];
-  for (const block of blocks) {
-    const b = block as Record<string, unknown> | null;
-    if (b?.type === "tool_result" && typeof b.tool_use_id === "string") {
-      ids.push(b.tool_use_id);
-    }
-  }
-  return ids;
-}
-
-/**
- * What this run is inside right now, longest-running first.
- *
- * The order is the point: one strip may carry several calls — the CLI runs up
- * to ten tools at once — and the one an operator is deciding about is the one
- * that has been going longest.
- */
-export function toolActivity(runId: string): RunToolActivityDTO[] {
-  return [...(liveTools.get(runId)?.values() ?? [])].sort(
-    (a, b) => a.startedAt - b.startedAt,
-  );
-}
-
-/**
- * The live-only half of the run stream, on its own bus topic.
- *
- * The suffix cannot collide with a run's own topic: run ids are UUIDs and carry
- * no colon.
- */
-export function subscribeToolActivity(
-  runId: string,
-  fn: (tools: RunToolActivityDTO[]) => void,
-): () => void {
-  const topic = `${runId}:tools`;
-  bus.on(topic, fn);
-  return () => void bus.off(topic, fn);
-}
-
-function publishToolActivity(runId: string): void {
-  bus.emit(`${runId}:tools`, toolActivity(runId));
-}
-
-/**
- * The sub-agents each running cycle has started and not seen end, per run.
- *
- * `liveTools`' design for `liveTools`' reasons — in memory, never a row, on a
- * bus topic of its own, cleared whole by `finish()` — and a separate map rather
- * than more entries in that one, because the two sets answer different
- * questions about different spans: an open call leaves the strip at its
- * `tool_result`, and a background sub-agent's `tool_result` is its launch. The
- * fold and the reasons it is not read off `run_events` are `liveSubagents.ts`'s.
- *
- * Nothing here outlives the cycle that produced it, and nothing has to: in
- * `-p` mode the CLI holds its process open while a background agent runs and
- * kills the lot when it exits, so a sub-agent cannot be running in a cycle
- * whose child is gone.
- *
- * A new `globalThis` key rather than a second shape under `__ufLiveToolsV1`,
- * which a dev hot reload would hand back with the old shape.
- */
-const liveSubagents = ((globalThis as unknown as {
-  __ufLiveSubagentsV1?: Map<string, SubagentFold>;
-}).__ufLiveSubagentsV1 ??= new Map<string, SubagentFold>());
-
-/** Fold one stream line in, and tell whoever is watching if it moved anything. */
-function noteSubagentEvent(runId: string, ev: Record<string, unknown>): void {
-  const before = liveSubagents.get(runId) ?? NO_SUBAGENTS;
-  const after = foldSubagentEvent(before, ev, Date.now());
-  if (after === before) return;
-  liveSubagents.set(runId, after);
-  publishSubagentActivity(runId);
-}
-
-/** The cycle is over, and so is everything it had running. */
-function clearSubagents(runId: string): void {
-  if (!liveSubagents.delete(runId)) return;
-  publishSubagentActivity(runId);
-}
-
-/** Background sub-agents the CLI has running for this run's cycle, for the silence deadline. */
-function backgroundSubagentCount(runId: string): number {
-  return backgroundSubagents(liveSubagents.get(runId) ?? NO_SUBAGENTS);
-}
-
-/** What `/runs/live` draws for this run's sub-agents right now. */
-export function subagentActivity(runId: string): LiveSubagentsDTO {
-  return subagentSummary(liveSubagents.get(runId) ?? NO_SUBAGENTS);
-}
-
-/** `subscribeToolActivity`'s door for the sub-agent roster. */
-export function subscribeSubagentActivity(
-  runId: string,
-  fn: (subagents: LiveSubagentsDTO) => void,
-): () => void {
-  const topic = `${runId}:subagents`;
-  bus.on(topic, fn);
-  return () => void bus.off(topic, fn);
-}
-
-function publishSubagentActivity(runId: string): void {
-  bus.emit(`${runId}:subagents`, subagentActivity(runId));
-}
-
-/** The `type` of a top-level `attachment` event's payload, or undefined when it has none. */
-function attachmentSubtype(ev: Record<string, unknown>): unknown {
-  const attachment = ev.attachment;
-  return typeof attachment === "object" && attachment !== null && "type" in attachment
-    ? attachment.type
-    : undefined;
-}
-
-/**
- * The CLI's sentence off a result's `errors` array, or null when there is none.
- *
- * `errors` is `z.array(z.string())` on the error variants of the result schema
- * (`error_during_execution`, `error_max_turns`, `error_max_budget_usd`,
- * `error_max_structured_output_retries`) and absent on `success`, which carries
- * `result` instead, read out of the 2.1.319 binary. Its description calls it
- * the failure message of a known startup failure, which is the measured
- * refusal of a `--resume` of an unknown id: no `result` string, one entry.
- * More than one entry is unmeasured, so they are joined into one line rather
- * than the first taken and the rest lost, and anything that is not a string is
- * skipped rather than trusted, as a build that moves the field must not break
- * the cycle that carried it.
- */
-function resultErrorsSentence(raw: unknown): string | null {
-  if (!Array.isArray(raw)) return null;
-  const messages = raw.filter(
-    (entry): entry is string => typeof entry === "string" && entry.trim() !== "",
-  );
-  return messages.length === 0 ? null : messages.join(" ");
-}
-
-/** Interpret one line of Claude Code's `stream-json` output. */
-function handleStreamLine(
-  runId: string,
-  line: string,
-  acc: IterationResult,
-  onSession: (sessionId: string) => void,
-) {
-  let ev: Record<string, unknown>;
-  try {
-    ev = JSON.parse(line);
-  } catch {
-    log(runId, line, { stream: "stdout" });
-    return;
-  }
-
-  const type = String(ev.type ?? "");
-
-  // The CLI's own word that it refused to start, on a `result`. Read ahead of
-  // the session id below because it decides whether that id is one.
-  const startupFailureReason =
-    type === "result" &&
-    typeof ev.startup_failure_reason === "string" &&
-    ev.startup_failure_reason !== ""
-      ? ev.startup_failure_reason
-      : null;
-
-  // Announced on change rather than only latched, so the run's row learns its
-  // session id while the cycle is still running. Every event carries the id, so
-  // the change guard is what keeps this from being one callback per line; the
-  // emptiness guard is load-bearing too, because `nextPrompt` and `--resume`
-  // key on *having* a session and an empty string would claim one that is not
-  // there.
-  //
-  // Not on a result that names a startup failure. Measured (2.1.319, a corrupt
-  // `.claude.json`): its `session_id` is minted for that result alone — not the
-  // id `--resume` was given, and no transcript is written under it. Adopted, it
-  // replaces the run's real session on the row, so the pick-up after the
-  // operator repairs the file finds no transcript, starts the task over, and
-  // the conversation is gone.
-  if (
-    startupFailureReason === null &&
-    typeof ev.session_id === "string" &&
-    ev.session_id &&
-    ev.session_id !== acc.sessionId
-  ) {
-    acc.sessionId = ev.session_id;
-    onSession(ev.session_id);
-  }
-
-  // Ahead of every branch, because four of them return and each carries part
-  // of a sub-agent's life: the `tool_use` that opens it, the `tool_result`
-  // that ends a foreground one, the heartbeat, and the `system:task_*` events
-  // that are the only word that a background one has ended.
-  noteSubagentEvent(runId, ev);
-
-  if (type === "assistant") {
-    const message = ev.message as
-      | (Record<string, unknown> & { content?: unknown[]; model?: unknown })
-      | undefined;
-    const blocks = Array.isArray(message?.content) ? message.content : [];
-    // Claude Code writes provider refusals — not logged in, credit exhausted,
-    // usage limit reached — as an assistant turn attributed to `<synthetic>`
-    // rather than to a model. Recorded on first sight only: `finalText` is
-    // last-write-wins by design, so any later text would otherwise erase the
-    // one message that says why the cycle ended.
-    const synthetic = message?.model === "<synthetic>";
-
-    // A delegated turn, forwarded by `--forward-subagent-text`. It is a
-    // different voice and it is kept apart from the main thread's in all three
-    // places that would otherwise absorb it:
-    //
-    //   `finalText`  — what the `DONE` test is run against, matched per line,
-    //                  so a sub-agent reporting "DONE" would end a run whose
-    //                  main thread had not finished. It is also the cycle's
-    //                  stop reason and its report.
-    //   `apiError`   — latched on first sight and never cleared except by the
-    //                  CLI's own verdict, so a sub-agent that met a wall would
-    //                  park a run whose cycle then completed normally.
-    //   `kind`       — its own, so `cycleOutputs` cannot file it as the cycle's
-    //                  report and the log can set it as somebody else speaking.
-    //                  A report that silently interleaves two voices is worse
-    //                  than one that omits the second.
-    const parent = parentToolUseId(ev, message);
-
-    // The window this turn was billed against, kept for `startsFresh`. The sum
-    // is the whole of what a request carries — fresh input, what was written to
-    // cache and what was read back from it — so it is the size of the
-    // conversation at that moment rather than any one price band of it. Last
-    // one wins: what the next cycle would resume into is the state the last
-    // turn left, not the largest the cycle ever reached.
-    //
-    // Skipped for a forwarded sub-agent turn, whose usage is its own session's
-    // and is discarded when it answers, and skipped for a zero, which is what a
-    // `<synthetic>` refusal reports and is not a reading of anything.
-    if (parent === null) {
-      const usage = (message?.usage ?? {}) as Record<string, unknown>;
-      const n = (v: unknown) => (typeof v === "number" ? v : 0);
-      const window =
-        n(usage.input_tokens) +
-        n(usage.cache_creation_input_tokens) +
-        n(usage.cache_read_input_tokens);
-      if (window > 0) acc.contextTokens = window;
-    }
-
-    for (const b of blocks as Array<Record<string, unknown>>) {
-      if (b.type === "text" && typeof b.text === "string") {
-        if (parent !== null) {
-          emit({
-            runId,
-            ts: Date.now(),
-            kind: "subagent",
-            payload: {
-              text: b.text,
-              parentToolUseId: parent,
-              // The `subagent_type` off the `Task` call that opened it, when
-              // that call was seen this cycle. A name is what makes the line
-              // readable — "sub-agent" alone says only that it is not the main
-              // thread, which the indent already says.
-              ...(acc.subagentNames.get(parent)
-                ? { name: acc.subagentNames.get(parent) }
-                : {}),
-            },
-          });
-          continue;
-        }
-        acc.finalText = b.text;
-        if (synthetic && acc.apiError === null) acc.apiError = b.text;
-        emit({
-          runId,
-          ts: Date.now(),
-          kind: "assistant",
-          payload: { text: b.text },
-        });
-      } else if (b.type === "tool_use") {
-        // A `Task` call names the sub-agent it is handing work to, and its own
-        // block id is what every forwarded message from that sub-agent carries.
-        // Recorded so those messages can be labelled; per cycle, because the
-        // ids are.
-        const id = typeof b.id === "string" ? b.id : "";
-        const subagentType = (b.input as { subagent_type?: unknown } | null)
-          ?.subagent_type;
-        if (id && typeof subagentType === "string" && subagentType) {
-          acc.subagentNames.set(id, subagentType);
-        }
-        // What this call was, for the result that answers it: a `tool_result`
-        // carries the id and nothing else, so a failure can only be reported as
-        // the command it failed on by something that saw the command.
-        if (id) {
-          acc.toolCalls.set(id, {
-            name: String(b.name ?? "tool"),
-            command: toolArgs(b.input),
-          });
-        }
-        // Bounded before it is stored. `b.input` for a `Write` or an `Edit` is
-        // the file itself, and the log has only ever rendered one clipped line
-        // of it, so the whole of the difference was storage — see
-        // `clipToolInput`, which keeps the field that names the call.
-        const stored = clipToolInput(b.input);
-        emit({
-          runId,
-          ts: Date.now(),
-          kind: "tool",
-          payload: {
-            name: b.name,
-            input: stored.input,
-            ...(stored.truncatedFrom !== undefined
-              ? { truncatedFrom: stored.truncatedFrom }
-              : {}),
-            // A tool call a sub-agent made, rather than one the main thread
-            // made. Same reasoning as the text above: unattributed, a `Grep`
-            // between two of the main thread's lines reads as the main
-            // thread's.
-            ...(parent !== null
-              ? {
-                  parentToolUseId: parent,
-                  ...(acc.subagentNames.get(parent)
-                    ? { subagent: acc.subagentNames.get(parent) }
-                    : {}),
-                }
-              : {}),
-          },
-        });
-      }
-      // Everything else — `thinking` above all — is deliberately dropped. The
-      // flag forwards a sub-agent's reasoning as well as its text, and a run
-      // that delegates twice would bury its own log in somebody else's working
-      // out. Named here rather than left to fall through, because a shape that
-      // arrives and is silently ignored is indistinguishable from one that
-      // never arrived.
-    }
-    return;
-  }
-
-  // Tool output going back up — the main thread's own, and a sub-agent's when
-  // `--forward-subagent-text` is on. A *successful* one is dropped by name for
-  // the reason `thinking` is: these carry whole file reads and command output,
-  // and the log already shows the call that produced them.
-  //
-  // A failed one is the exception and it is the whole of this branch. It is
-  // still not the run's own report and must not be mistaken for one, so it
-  // touches none of the three things a forwarded turn is kept out of:
-  // `finalText`, which the `DONE` test is matched against per line; `apiError`,
-  // which latches on first sight; and the `assistant` kind, which
-  // `cycleOutputs` takes the last of as the cycle's report. It has its own
-  // kind, like a delegated turn, rather than a flag on `tool`.
-  // A tool the CLI has not come back from, restated every 30 seconds for as
-  // long as that is true. Held in memory and published live rather than logged
-  // — `liveTools` has the measurement and the reason — so this branch writes
-  // no row and the feed below gains no line.
-  //
-  // Named here rather than left to `noteUnknownStreamEvent`, which is what used
-  // to answer it: an event whose whole content is "still working" is the one
-  // kind of event that must not be filed as a vocabulary the app has lost.
-  if (type === "tool_progress") {
-    noteToolProgress(runId, ev, acc);
-    return;
-  }
-
-  // The provider's own reading of the account's two windows. Nothing consumes it
-  // since the card that showed it was removed, and the provider emits it on most
-  // turns, so it is named here only to keep the fallback below from filing a
-  // routine event as a vocabulary this app has lost.
-  if (type === "rate_limit_event") return;
-
-  // The CLI's framing of one queued message (`state` is `started`, `completed`
-  // or `cancelled` on the pin, with `queued`, `discarded` and `refused` in its
-  // schema), written around the `result` it brackets. Measured on 2.1.319 on a
-  // `--resume` of a deferred tool call, which is the only cycle that wrote any:
-  // a `command_uuid`, a state and the session id, so no cost, no session change
-  // and no stop reason that the `result` beside it does not state better. The
-  // `refused` and `discarded` states are in the schema and were never seen; a
-  // message that was not processed should show as a cycle with no `result`,
-  // which `cycleDidNoWork` already reads, but that is inferred and not
-  // measured. Stored, it would be a row per frame that `describeEvent` has no
-  // line for. Dropped by name, like `rate_limit_event`, rather than left to be
-  // filed as a vocabulary the app has lost on every resumed cycle.
-  if (type === "command_lifecycle") return;
-
-  // A hook's result a second time. With `--include-hook-events`, which
-  // `buildArgs` passes on every cycle, the CLI writes the `system:hook_response`
-  // the branch below stores and then yields this top-level event for the same
-  // hook, carrying the same `stdout` and `stderr` (measured on 2.1.319, plan e4
-  // cycle D4). It is not stored because `clipHookEvent` bounds the printed
-  // fields of a hook event's own top level, and these sit under `attachment`: a
-  // hook that prints on every call would be kept twice, the second time
-  // unclipped. It is not read because the CLI describes `attachment` as an
-  // internal union whose wire shape is still pending, while `hookInjection`
-  // reads a `hook_response` whose fields were measured.
-  //
-  // One subtype, by name. Every other `attachment` — an at-mentioned file, a
-  // hook that blocked — is unmeasured here and carries content, so it still
-  // falls to `noteUnknownStreamEvent` below. A deny list that covered the whole
-  // type would lose those silently, the way the `thinking_tokens` note says.
-  if (type === "attachment" && attachmentSubtype(ev) === "hook_success") return;
-
-  if (type === "user") {
-    // Before the failures and over all of them: a call that answered is a call
-    // that is no longer running, and the successful ones are the majority the
-    // log deliberately does not record.
-    clearToolProgress(runId, answeredToolUseIds(ev));
-
-    for (const failure of toolResultFailures(ev, acc)) {
-      emit({
-        runId,
-        ts: Date.now(),
-        kind: "tool_error",
-        payload: { ...failure },
-      });
-
-      // And, when the words say so, the second statement about the same
-      // failure: that a *policy* refused it rather than the work being
-      // impossible. Beside the row above and never instead of it — a
-      // non-match must leave the tool failure exactly as it was, and a match
-      // must not move it somewhere a reader looking for failed calls will not
-      // look. The reason is carried verbatim: this recognises text read out of
-      // one CLI build and never executed, so what it decided has to be
-      // checkable against what the tool actually said.
-      const sandbox = sandboxRefusal(failure.text);
-      if (sandbox) {
-        emit({
-          runId,
-          ts: Date.now(),
-          kind: "sandbox",
-          payload: {
-            ...sandbox,
-            name: failure.name,
-            command: failure.command,
-            toolUseId: failure.toolUseId,
-          },
-        });
-      }
-    }
-    return;
-  }
-
-  if (type === "result") {
-    // Authoritative per-iteration accounting from the CLI itself.
-    acc.sawResult = true;
-    // Assigned through `cycleCostAfterResult` rather than accumulated, and the
-    // `+=` on tokens four lines down is deliberately not the same shape: see
-    // that function for why one of these two fields is a session running total
-    // and the other is not.
-    const before = acc.costUSD;
-    acc.costUSD = cycleCostAfterResult(acc.costUSD, ev.total_cost_usd);
-    // What this stretch added, for the row below. A second result is measured
-    // from this child's own first. The first is measured from the resumed
-    // session's last total, on `cycleSpendOf`'s rules, because a `--resume`d
-    // child reports its session's running total while `acc` starts at zero —
-    // measured from zero, three resumed cycles of $3, $5 and $2 read $3, $8 and
-    // $10 on rows a reader adds up.
-    const ledger = acc.resumedLedger;
-    const cost =
-      before > 0
-        ? acc.costUSD - before
-        : turnCostOf(
-            ledger?.costUSD ?? null,
-            acc.costUSD,
-            ledger !== null && acc.sessionId === ledger.sessionId,
-          );
-
-    const usage = (ev.usage ?? {}) as Record<string, unknown>;
-    const n = (v: unknown) => (typeof v === "number" ? v : 0);
-    acc.tokens +=
-      n(usage.input_tokens) +
-      n(usage.output_tokens) +
-      n(usage.cache_creation_input_tokens) +
-      n(usage.cache_read_input_tokens);
-
-    // Recorded before it is judged. `isError` collapses every non-success
-    // subtype into one boolean, which is the right shape for the exit-code
-    // test and the wrong one for the loop's spend-limit branch — that has to
-    // know *which* non-success this was.
-    if (typeof ev.subtype === "string" && ev.subtype) acc.subtype = ev.subtype;
-    if (ev.subtype && ev.subtype !== "success") acc.isError = true;
-    if (startupFailureReason !== null) acc.startupFailureReason = startupFailureReason;
-    // Read for `refusedWithoutApiCall`: the reason from the last result, the
-    // API time from the largest, so a later refusal cannot hide an earlier
-    // stretch that called the API.
-    acc.terminalReason =
-      typeof ev.terminal_reason === "string" && ev.terminal_reason ? ev.terminal_reason : null;
-    if (typeof ev.duration_api_ms === "number" && Number.isFinite(ev.duration_api_ms)) {
-      acc.apiDurationMs = Math.max(acc.apiDurationMs ?? 0, ev.duration_api_ms);
-    }
-    acc.resultTurns = typeof ev.num_turns === "number" ? ev.num_turns : null;
-    if (typeof ev.result === "string" && ev.result) acc.finalText = ev.result;
-    // The CLI's sentence for a result that says it failed, kept apart from
-    // `apiError` (see `errorText`). Read from `is_error` and not from the
-    // subtype: the measured refusal of a resume whose deferred tool is gone is
-    // `subtype: "success"`, so the branch above filed it as a clean result and
-    // the run ended on a bare exit code with the one sentence that says what to
-    // change nowhere on the row. Only the text is taken. Whether such a result
-    // fails the cycle stays the exit code's to say, which is 1 on every shape
-    // measured; an exit-0 `is_error` result is unmeasured, and promoting it to
-    // `isError` would change what ends a run on a guess.
-    //
-    // From `errors` when there is no `result` string, which is the shape of a
-    // refused resume (`error_during_execution`, zero turns): the CLI's only
-    // account of why sits there, and it was read by nobody.
-    if (ev.is_error === true) {
-      const said =
-        typeof ev.result === "string" && ev.result.trim()
-          ? ev.result
-          : resultErrorsSentence(ev.errors);
-      if (said) acc.errorText = clipCliSentence(said);
-    }
-
-    // Second-best source for a refusal, behind the `<synthetic>` message: the
-    // CLI summarises the failure here too. `??=` because the summary can be
-    // empty or generic where the assistant turn carried the real sentence.
-    if (
-      ev.subtype &&
-      ev.subtype !== "success" &&
-      typeof ev.result === "string" &&
-      ev.result &&
-      acc.apiError === null
-    ) {
-      acc.apiError = ev.result;
-    }
-
-    // A tool call the agent made and nothing could answer.
-    //
-    // `chat.ts` has read this since it shipped, on the grounds that a chat
-    // which quietly could not run `gh` reads as a chat that found no issues.
-    // The same argument is stronger here and was learned the expensive way: a
-    // run whose every `git commit` was refused reads as a run that decided not
-    // to commit, and it takes reading a transcript by hand to tell the two
-    // apart. Counted by tool rather than listed, because a refusal repeats —
-    // the agent retries, rephrases, and retries again.
-    const denials = permissionDenials(ev.permission_denials);
-    if (denials.length > 0) {
-      log(
-        runId,
-        `Refused tool calls this cycle: ${denials.join(", ")}. The agent asked ` +
-          "and nothing was there to approve, so those calls did not run.",
-        { denials },
-      );
-    }
-
-    emit({
-      runId,
-      ts: Date.now(),
-      kind: "result",
-      payload: {
-        subtype: ev.subtype,
-        // What this result *added*, not the number the CLI printed. The feed
-        // renders one of these per stretch and a reader adds them up, so on the
-        // two-result cycle `cycleCostAfterResult` describes the raw figure would
-        // put the whole session's total on the second row and invite exactly the
-        // double-count the field above no longer makes. A resumed cycle's first
-        // row is the same double-count across children, which `cost` above
-        // measures away.
-        costUSD: cost,
-        numTurns: ev.num_turns,
-        durationMs: ev.duration_ms,
-      },
-    });
-    return;
-  }
-
-  if (type === "system") {
-    // Dropped by name, and only this one. The CLI emits `thinking_tokens`
-    // several times per assistant turn carrying `{estimated_tokens,
-    // estimated_tokens_delta, uuid, session_id}` and nothing else — no text, no
-    // decision, nothing any reader of this log could act on — and `describeEvent`
-    // drops every `system:` line from the feed anyway, so each one was a
-    // synchronous SQLite insert and a bus publish for a row nothing would ever
-    // read. Measured on this install: 72,307 of 113,073 `run_events` rows (64%)
-    // and 16.4 MB of 47 MB of payload in eight days, against 2,898 for the next
-    // largest `system` subtype. `eventRetentionDays` is 30, so the steady state
-    // is roughly four times that.
-    //
-    // By name rather than by a shape test, and one subtype rather than a
-    // category, because the rest of them do carry information — `init` holds the
-    // tool list and the session id, `hook_response` is read four lines below,
-    // and `task_progress` is three orders of magnitude rarer. A rule broad
-    // enough to cover a future content-free subtype would be broad enough to
-    // lose those, silently, the way a deny list fails open.
-    //
-    // `task_started`, `background_tasks_changed`, `task_updated` and
-    // `task_notification` are now the source `runTasks.ts` reduces into the run
-    // page's background-task panel, and these rows are the only record of them.
-    // That the log feed drops the line is not evidence the row is unread.
-    //
-    // The hook lifecycle is the other exception, and it is a volume one too.
-    // `--include-hook-events` makes the CLI report every hook it runs as a
-    // `hook_started` and a `hook_response`, and this install's catch-all
-    // `PostToolUse` hook fires on every tool call: two rows per call, against
-    // roughly one per call the log holds today, so the median cycle's log would
-    // have grown 2.7-fold with rows the feed never draws — rows that also take
-    // the live tile's fifty-event tail and the run page's replay budget from
-    // the lines that are drawn. What is dropped is a hook that succeeded and
-    // printed nothing, and the `hook_started` before every response, which
-    // carries nothing its response does not. Anything a hook printed is kept,
-    // not only what `hookInjection` reads as context: a `PreToolUse` deny or a
-    // `PostToolUse` block is a JSON reply with no `additionalContext` in it,
-    // and it is the one record of a guard hook such as `readGuard` firing.
-    // Kept clipped (`clipHookEvent`), because `output` repeats `stdout` and
-    // `stderr` and a hook that prints on every call stored all of it twice.
-    const hookNoise =
-      ev.subtype === "hook_started" ||
-      ev.subtype === "hook_progress" ||
-      (ev.subtype === "hook_response" &&
-        ev.outcome === "success" &&
-        (typeof ev.output !== "string" || ev.output.trim() === ""));
-    if (ev.subtype !== "thinking_tokens" && !hookNoise) {
-      emit({
-        runId,
-        ts: Date.now(),
-        kind: "log",
-        payload: {
-          message: `system:${ev.subtype ?? ""}`,
-          raw: String(ev.subtype ?? "").startsWith("hook_") ? clipHookEvent(ev) : ev,
-        },
-      });
-    }
-
-    // A hook that wrote into the session's context, said in words.
-    //
-    // The event above already carries it, but only inside `raw` behind a
-    // message that reads `system:hook_response` — and `describeEvent` drops
-    // every `system:`-prefixed line, deliberately, to keep the CLI's own
-    // chatter out of the feed. So what a plugin put in front of the agent was
-    // on the run's log and invisible on it at the same time. That is the wrong
-    // shape for the one kind of opening context this app does not otherwise
-    // record: `iteration` holds the prompt, and hook output is the half of what
-    // the session opened with that the prompt does not contain.
-    //
-    // Any event, because a tool hook injects too: `hookInjection` reads what
-    // reached the model rather than what the hook printed, so a `PostToolUse`
-    // hook that fires on every tool call and prints nothing the agent sees —
-    // the case that used to justify naming two events here — still logs
-    // nothing.
-    if (ev.subtype === "hook_response") {
-      const injected = hookInjection(ev);
-      if (injected) {
-        // Under `MAX_LOG_CHARS`, so this is the only cut and the line does not
-        // arrive already shortened for storage and then shortened again.
-        log(
-          runId,
-          `${String(ev.hook_name ?? ev.hook_event)} hook added this to the agent's context:\n${cutTo(injected, MAX_HOOK_FIELD_CHARS)}`,
-        );
-      }
-      // The other half of what a hook can say to the agent: a refusal. Separate
-      // from the injection above because the two never come from one reply.
-      const refusal = hookRefusal(ev);
-      if (refusal) log(runId, refusal);
-    }
-    return;
-  }
-
-  // A type none of the branches above claimed. `assistant`, `user`, `result`,
-  // `system`, `tool_progress`, `rate_limit_event`, `command_lifecycle` and a
-  // `hook_success` `attachment` are what
-  // `--output-format stream-json` was measured to write, so anything here means
-  // the pin has moved — and the symptom of missing that is a cycle with no cost,
-  // no session id and no stop reason, which every page in this app renders as a
-  // cycle that simply had nothing to say.
-  noteUnknownStreamEvent(runId, "Claude Code", type, ev, acc);
-}
-
-/**
- * One argv word, unquoted the way a POSIX shell would, or null when `s` is not
- * exactly one word.
- *
- * Small on purpose: it reads the quoting `codex exec` writes around a command
- * and nothing more, so anything it is unsure of — a second word, an unclosed
- * quote — is a null, and the caller keeps the text as it was.
- */
-function singleShellWord(s: string): string | null {
-  let out = "";
-  let i = 0;
-  while (i < s.length) {
-    const c = s[i];
-    if (c === "'") {
-      const end = s.indexOf("'", i + 1);
-      if (end < 0) return null;
-      out += s.slice(i + 1, end);
-      i = end + 1;
-    } else if (c === '"') {
-      i += 1;
-      while (i < s.length && s[i] !== '"') {
-        if (s[i] === "\\" && i + 1 < s.length && '"\\$`\n'.includes(s[i + 1])) {
-          out += s[i + 1];
-          i += 2;
-        } else {
-          out += s[i];
-          i += 1;
-        }
-      }
-      if (i >= s.length) return null;
-      i += 1;
-    } else if (c === "\\") {
-      if (i + 1 >= s.length) return null;
-      out += s[i + 1];
-      i += 2;
-    } else if (/\s/.test(c)) {
-      return null;
-    } else {
-      out += c;
-      i += 1;
-    }
-  }
-  return out;
-}
-
-/**
- * The command a Codex `command_execution` ran, without the shell around it.
- *
- * The pinned CLI reports every command as `/bin/bash -lc <one quoted word>` —
- * `/bin/bash -lc ls` and `/bin/bash -lc 'cat does-not-exist.txt'`, measured —
- * and stored that way every Codex command would open with the same twelve
- * characters on the log, and `toolInventory`'s count of how often a stack's
- * tools are invoked would read `/bin/bash` as the command each time and count
- * none of them. A wrapper it cannot read cleanly is kept as it was: a command
- * that reads oddly is better than one that vanished.
- */
-export function unwrapCodexShell(command: string): string {
-  const m = /^(?:\/usr)?(?:\/bin\/)?(?:bash|sh|zsh) -l?c (.+)$/s.exec(command.trim());
-  if (!m) return command.trim();
-  return singleShellWord(m[1]) ?? m[1];
-}
-
-/** A tool call a Codex item stands for, in the Claude log's vocabulary. */
-export interface CodexToolCall {
-  name: string;
-  input: Record<string, unknown>;
-}
-
-/** What one Codex item says, read the way the Claude stream's tool events are. */
-export type CodexItemReading =
-  | {
-      kind: "tool";
-      calls: CodexToolCall[];
-      /** Set only on a completed item that did not succeed. */
-      failure: Omit<ToolFailure, "toolUseId"> | null;
-    }
-  // Known, with nothing for the log: a reasoning item, which the Claude
-  // parser's `thinking` rule drops by name, or an item that names no type.
-  | { kind: "ignored" }
-  // A type this build has no reading for.
-  | { kind: "unknown" };
-
-/**
- * Read one Codex item as the `tool` and `tool_error` events a Claude cycle's
- * log carries. Pure, and under test.
- *
- * **One vocabulary, not two.** Every reader of a run's tool calls — the log
- * (`logLine.ts`), the touched-files scan (`runTouchScan.ts`, which reads the
- * path at `input.file_path`), the stack tools' invocation count
- * (`toolInventory.ts`, which reads a `Bash` call's `input.command`) and the
- * live tile — was written against Claude Code's tool names, so a Codex item is
- * stated in those names rather than in a second shape each reader would have
- * to learn and the next reader would forget:
- *
- * - `command_execution` is a `Bash` call, its command unwrapped from the
- *   `/bin/bash -lc` the CLI puts round it.
- * - `file_change` is one `Write` (`add`), `Edit` (`update`) or `Delete` per
- *   path, each with `file_path`: one item names every file one patch touched —
- *   measured with two — and the touched-files scan counts one path per event.
- * - `mcp_tool_call` is `mcp__<server>__<tool>`, the name Claude Code gives the
- *   same call, with its arguments as the input.
- * - `web_search` is `WebSearch` and `todo_list` is `TodoWrite`.
- *
- * Codex has no item for a file *read* — it reads with shell commands — so a
- * Codex run's touched files are what it wrote; a `cat` is a `Bash` row and
- * guessing a path out of it would be inventing a read.
- *
- * **The Claude rule for outcomes holds: a call that failed is on the log as a
- * `tool_error`, and one that worked is only the call.** Measured on the pinned
- * 0.153.4: a command that exited 1 came back `status: "failed"` with
- * `exit_code: 1`, and an MCP tool that answered `isError` came back `status:
- * "failed"` with `error: null` and its words in `result.content` — so failure
- * is read off the status and the exit code, and its text off whichever of the
- * two carries it. `declined` (a command the execpolicy refused) fails too.
- */
-export function readCodexItem(
-  item: Record<string, unknown>,
-  completed: boolean,
-): CodexItemReading {
-  const type = typeof item.type === "string" ? item.type : "";
-  const status = typeof item.status === "string" ? item.status : "";
-  const unsuccessful = completed && (status === "failed" || status === "declined");
-
-  switch (type) {
-    case "":
-    case "reasoning":
-      return { kind: "ignored" };
-
-    case "command_execution": {
-      const command = unwrapCodexShell(typeof item.command === "string" ? item.command : "");
-      const exit = typeof item.exit_code === "number" ? item.exit_code : null;
-      const failed = unsuccessful || (completed && exit !== null && exit !== 0);
-      const output = toolResultText(item.aggregated_output);
-      return {
-        kind: "tool",
-        calls: [{ name: "Bash", input: { command } }],
-        failure: failed
-          ? {
-              name: "Bash",
-              command: toolArgs({ command }),
-              text: output || (exit !== null ? `exit code ${exit}` : status),
-            }
-          : null,
-      };
-    }
-
-    case "file_change": {
-      const changes = Array.isArray(item.changes) ? item.changes : [];
-      const calls: CodexToolCall[] = [];
-      for (const change of changes) {
-        const c = change as { path?: unknown; kind?: unknown } | null;
-        if (typeof c?.path !== "string" || !c.path) continue;
-        const name = c.kind === "add" ? "Write" : c.kind === "delete" ? "Delete" : "Edit";
-        calls.push({ name, input: { file_path: c.path } });
-      }
-      return {
-        kind: "tool",
-        calls,
-        failure: unsuccessful
-          ? {
-              name: calls[0]?.name ?? "Edit",
-              command: calls.map((call) => String(call.input.file_path)).join(", "),
-              text: "the file change was not applied",
-            }
-          : null,
-      };
-    }
-
-    case "mcp_tool_call": {
-      const server = typeof item.server === "string" ? item.server : "mcp";
-      const tool = typeof item.tool === "string" ? item.tool : "tool";
-      const name = `mcp__${server}__${tool}`;
-      const input =
-        item.arguments && typeof item.arguments === "object" && !Array.isArray(item.arguments)
-          ? (item.arguments as Record<string, unknown>)
-          : {};
-      const error = item.error as { message?: unknown } | null | undefined;
-      const errorText = typeof error?.message === "string" ? error.message : "";
-      const failed = unsuccessful || (completed && errorText !== "");
-      const result = item.result as { content?: unknown } | null | undefined;
-      return {
-        kind: "tool",
-        calls: [{ name, input }],
-        failure: failed
-          ? {
-              name,
-              command: toolArgs(input),
-              text: (errorText ? toolResultText(errorText) : toolResultText(result?.content)) || status,
-            }
-          : null,
-      };
-    }
-
-    case "web_search":
-      return {
-        kind: "tool",
-        calls: [{ name: "WebSearch", input: { query: typeof item.query === "string" ? item.query : "" } }],
-        failure: null,
-      };
-
-    case "todo_list":
-      return {
-        kind: "tool",
-        calls: [{ name: "TodoWrite", input: { todos: Array.isArray(item.items) ? item.items : [] } }],
-        failure: null,
-      };
-
-    default:
-      return { kind: "unknown" };
-  }
-}
-
-/**
- * Latch an `error` event or error item as the cycle's refusal, the way the
- * Claude parser latches `apiError` — and retire it when the turn completed.
- */
-function latchCodexNotice(acc: IterationResult, message: string): void {
-  acc.apiError ??= message;
-  if (acc.sawResult) settleCodexNotice(acc);
-}
-
-/**
- * Read a notice on a turn that `turn.completed` reported as finished as
- * log-only, which is the Claude path's `recovered` rule for the wording that
- * rule cannot match.
- *
- * Codex's `error` events include the transport retries ("Reconnecting… n/5")
- * that precede a successful connection as well as a failure, and an error item
- * is a notice about one tool. Left latched, either one was read by the run loop
- * as the cycle's refusal and ended a run that had finished its work `failed`,
- * "Codex refused the request: Reconnecting… 1/5", before the `DONE` test was
- * reached. Success is read from the CLI's own verdict — `turn.completed`, and
- * no `turn.failed` — and never from the notice's text; `turn.failed` is the
- * verdict that files a real reason, so it is left alone.
- *
- * The allowance wall and the content refusal are kept by name, for the reason
- * `recovered` excludes the wall: one that somehow came with a completed turn
- * must still stop the run rather than re-spawn into itself.
- */
-function settleCodexNotice(acc: IterationResult): void {
-  if (acc.isError || acc.apiError === null) return;
-  if (isCodexUsageLimit(acc.apiError) || isCodexPolicyRefusal(acc.apiError)) return;
-  acc.apiError = null;
-}
-
-/**
- * One line of a Pi cycle's `--mode json` stdout, folded into the cycle's totals.
- *
- * Read off events measured on Pi 1.7.0 against Splash (2026-11-28) and Pi's
- * json.md, the same way `handleCodexStreamLine` reads Codex's:
- *
- * - The **session header** names the session, once, first.
- * - **`message_end`** carries each completed message whole. An assistant one is
- *   the turn's text, its usage and its stop reason; the `message_update` deltas
- *   before it are skipped, because a row per delta would fill `run_events` and
- *   their usage stays zero until the end on a server that reports it late.
- * - A server error is **not** a non-zero exit: Pi exits 0 with the failed turn
- *   as an assistant message whose `stopReason` is `error` (measured against a
- *   refused connection), after up to three retries of its own. So the error is
- *   latched off that message, and a later turn that completed clears it — last
- *   write wins, `handleCodexStreamLine`'s rule for retry notices.
- * - **`agent_settled`** is the terminal event, not `agent_end`, which retries
- *   and compaction can follow. A killed cycle ends without one (measured), so
- *   `sawResult` stays false and the loop reads it as a cycle that did not
- *   finish, as it does a killed Claude cycle.
- *
- * Tool calls are written at `tool_execution_start` under Claude Code's names
- * and with its `file_path` (`piToolForLog`), because the touched-files reading
- * and the feed key on those; only a failed result is written, `toolResultFailures`'
- * rule that `run_events` records failures rather than every output.
- *
- * Money stays zero, `providerReportsSpend`'s rule: Pi's own `cost` is computed
- * from the zero rates `piModelsJson` writes, so it is not a reading.
- */
-function handlePiStreamLine(
-  runId: string,
-  line: string,
-  acc: IterationResult,
-  onSession: (sessionId: string) => void,
-) {
-  let ev: Record<string, unknown>;
-  try {
-    ev = JSON.parse(line);
-  } catch {
-    // Pi's stdout is reserved for JSONL (its json.md), so this is the format
-    // moving; the bytes are the only evidence there is.
-    log(runId, line, { stream: "stdout" });
-    return;
-  }
-  const type = String(ev.type ?? "");
-  switch (type) {
-    case "session": {
-      const sessionId = ev.id;
-      if (typeof sessionId === "string" && sessionId && sessionId !== acc.sessionId) {
-        acc.sessionId = sessionId;
-        onSession(sessionId);
-      }
-      return;
-    }
-
-    // Known and carrying nothing this app reads; named so that they are not
-    // reported as unrecognised. `message_update` is every streamed delta.
-    case "message_update":
-    case "message_start":
-    case "agent_start":
-    case "agent_end":
-    case "turn_start":
-    case "tool_execution_update":
-    case "queue_update":
-    case "entry_appended":
-    case "session_info_changed":
-    case "thinking_level_changed":
-    case "summarization_retry_scheduled":
-    case "summarization_retry_attempt_start":
-    case "summarization_retry_finished":
-    case "compaction_start":
-      return;
-
-    case "turn_end":
-      acc.resultTurns = (acc.resultTurns ?? 0) + 1;
-      return;
-
-    case "message_end": {
-      const message = (ev.message ?? {}) as Record<string, unknown>;
-      if (message.role !== "assistant") return;
-      const usage = (message.usage ?? {}) as Record<string, unknown>;
-      const n = (v: unknown) => (typeof v === "number" ? v : 0);
-      // The four fields a request is billed in, as the Claude parser sums them.
-      // `reasoning` is already inside `output` (Pi's message-types.md), and
-      // `totalTokens` is these four, so neither is added.
-      acc.tokens += n(usage.input) + n(usage.output) + n(usage.cacheRead) + n(usage.cacheWrite);
-      // The resident window of this turn, last one wins: `startsFresh` asks what
-      // resuming would cost, which is the state the last turn left.
-      const window = n(usage.input) + n(usage.cacheRead) + n(usage.cacheWrite);
-      if (window > 0) acc.contextTokens = window;
-
-      const stopReason = String(message.stopReason ?? "");
-      if (stopReason === "error" || stopReason === "aborted") {
-        const errorMessage = typeof message.errorMessage === "string" ? message.errorMessage : stopReason;
-        acc.isError = true;
-        acc.apiError = errorMessage;
-        acc.errorText = errorMessage;
-        return;
-      }
-      // A turn that completed retires whatever an earlier attempt latched.
-      acc.isError = false;
-      acc.apiError = null;
-      acc.errorText = null;
-      // Not an error to Pi's JSON mode, which exits 0 on it (its text mode
-      // exits 1): the reply simply stops, and the cycle ends on it looking
-      // like one that chose to.
-      if (stopReason === "length") {
-        log(
-          runId,
-          "Pi's reply was cut off at the output limit the model is declared with, so this turn ended on an unfinished reply.",
-          { stream: "stdout" },
-        );
-      }
-      const blocks = Array.isArray(message.content) ? message.content : [];
-      for (const block of blocks as Array<Record<string, unknown>>) {
-        if (block?.type !== "text" || typeof block.text !== "string" || !block.text.trim()) continue;
-        acc.finalText = block.text;
-        emit({ runId, ts: Date.now(), kind: "assistant", payload: { text: block.text } });
-      }
-      return;
-    }
-
-    case "tool_execution_start": {
-      const id = typeof ev.toolCallId === "string" ? ev.toolCallId : "";
-      const tool = piToolForLog(String(ev.toolName ?? "tool"), ev.args);
-      if (id) acc.toolCalls.set(id, { name: tool.name, command: toolArgs(tool.input) });
-      const stored = clipToolInput(tool.input);
-      emit({
-        runId,
-        ts: Date.now(),
-        kind: "tool",
-        payload: {
-          name: tool.name,
-          input: stored.input,
-          ...(stored.truncatedFrom !== undefined ? { truncatedFrom: stored.truncatedFrom } : {}),
-        },
-      });
-      return;
-    }
-
-    case "tool_execution_end": {
-      if (ev.isError !== true) return;
-      const id = typeof ev.toolCallId === "string" ? ev.toolCallId : "";
-      const call = id ? acc.toolCalls.get(id) : undefined;
-      const result = (ev.result ?? {}) as Record<string, unknown>;
-      emit({
-        runId,
-        ts: Date.now(),
-        kind: "tool_error",
-        payload: {
-          name: call?.name ?? String(ev.toolName ?? "tool"),
-          command: call?.command ?? "",
-          text: toolResultText(result.content),
-          toolUseId: id,
-        },
-      });
-      return;
-    }
-
-    case "compaction_end": {
-      // Read off the stream, which a Claude cycle's compactions never were for a
-      // local run: those were looked for in the meters' transcripts, where a
-      // local session is not.
-      const outcome = (ev.result ?? null) as Record<string, unknown> | null;
-      const reason = typeof ev.reason === "string" ? ev.reason : "threshold";
-      const before = typeof outcome?.tokensBefore === "number" ? outcome.tokensBefore : null;
-      const after = typeof outcome?.estimatedTokensAfter === "number" ? outcome.estimatedTokensAfter : null;
-      log(
-        runId,
-        outcome
-          ? `Pi compacted this conversation (${reason})${
-              before !== null && after !== null
-                ? `: about ${before.toLocaleString("en-US")} tokens before and ${after.toLocaleString("en-US")} after`
-                : ""
-            }.`
-          : `Pi could not compact this conversation (${reason}): ${String(ev.errorMessage ?? (ev.aborted ? "aborted" : "no reason given"))}.`,
-        { stream: "stdout" },
-      );
-      return;
-    }
-
-    case "auto_retry_start":
-      log(
-        runId,
-        `Pi is retrying a request to the local server (attempt ${String(ev.attempt ?? "?")} of ${String(ev.maxAttempts ?? "?")}): ${String(ev.errorMessage ?? "")}`,
-        { stream: "stdout" },
-      );
-      return;
-
-    case "auto_retry_end":
-      if (ev.success === false) {
-        const finalError = typeof ev.finalError === "string" ? ev.finalError : "the local server did not answer";
-        acc.isError = true;
-        acc.apiError = finalError;
-        acc.errorText = finalError;
-      }
-      return;
-
-    case "agent_settled":
-      acc.sawResult = true;
-      acc.subtype = acc.isError ? "error" : ev.aborted === true ? "aborted" : "success";
-      return;
-
-    default:
-      noteUnknownStreamEvent(runId, "Pi", type, ev, acc);
-  }
-}
-
-/**
- * A Pi tool call as the log and the touched-files reading name a Claude one:
- * `Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob`, `LS`, with the path as
- * `file_path`. Pi's own input is kept beside it, so nothing it said is lost.
- * An MCP tool is `mcp__<server>__<tool>` in both CLIs and passes unchanged.
- */
-export function piToolForLog(name: string, args: unknown): { name: string; input: unknown } {
-  const input = args && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
-  const withPath = () => (typeof input.path === "string" ? { file_path: input.path, ...input } : input);
-  switch (name) {
-    case "read":
-      return { name: "Read", input: withPath() };
-    case "write":
-      return { name: "Write", input: withPath() };
-    case "edit":
-      return { name: "Edit", input: withPath() };
-    case "bash":
-      return { name: "Bash", input };
-    case "grep":
-      return { name: "Grep", input };
-    case "find":
-      return { name: "Glob", input };
-    case "ls":
-      return { name: "LS", input };
-    default:
-      return { name, input: args };
-  }
-}
-
-/**
- * Interpret one line of `codex exec --json` output.
- *
- * A different vocabulary from `handleStreamLine`'s and not a translation of it.
- * The events are `thread.started`, `turn.started`, `turn.completed`,
- * `turn.failed`, `item.started`, `item.updated`, `item.completed` and `error`,
- * measured off the pinned binary; the item kinds under them are
- * `agent_message`, `reasoning`, `command_execution`, `file_change`,
- * `mcp_tool_call`, `web_search`, `todo_list` and `error`. The tool kinds reach
- * the log in Claude Code's vocabulary — `readCodexItem` says why and how — so
- * every reader of a run's calls reads a Codex run without knowing it is one.
- *
- * **Nothing here goes silently**, and nothing in the Claude parser does either:
- * both hand a `type` they have no branch for to `noteUnknownStreamEvent`. A
- * second format doubles the ways a pin can move under this app, and the symptom
- * of a missed rename is a cycle that reports no cost, no session and no stop
- * reason — indistinguishable on every page from a cycle that simply had nothing
- * to say. The `default:` arm below is the whole of this parser's share of that;
- * the bounding, the wording and the durable record are one function so that the
- * two parsers cannot drift apart again.
- */
-function handleCodexStreamLine(
-  runId: string,
-  line: string,
-  acc: IterationResult,
-  onSession: (sessionId: string) => void,
-) {
-  let ev: Record<string, unknown>;
-  try {
-    ev = JSON.parse(line);
-  } catch {
-    // Stdout under `--json` was measured to be pure JSONL — tracing, warnings
-    // and the "Reading additional input from stdin" notice all go to stderr — so
-    // unlike the Claude path, where the CLI genuinely interleaves plain text,
-    // this branch means the format changed. It is logged as the line itself for
-    // the same reason either way: the bytes are the only evidence there is.
-    log(runId, line, { stream: "stdout" });
-    return;
-  }
-
-  const type = String(ev.type ?? "");
-
-  switch (type) {
-    case "thread.started": {
-      // The id `runs.session_id` holds for a Codex run, and the id
-      // `codex exec resume` takes. It is the run's *own* provider's id and it
-      // never crosses providers, which is what lets one column carry both.
-      const threadId = ev.thread_id;
-      if (typeof threadId === "string" && threadId && threadId !== acc.sessionId) {
-        acc.sessionId = threadId;
-        onSession(threadId);
-      }
-      return;
-    }
-
-    // Nothing to record. Named rather than left to the default so that it is
-    // known-and-ignored instead of unrecognised, which is the distinction the
-    // log line below exists to make.
-    case "turn.started":
-      return;
-
-    // A tool item's *call* is written at its first sight — `item.started`,
-    // which the pinned CLI sends for a command, a file change and an MCP call
-    // before running them — so a twenty-minute build is on the log while it
-    // runs, as a Claude cycle's `tool_use` is. Its outcome waits for
-    // `item.completed`.
-    case "item.started":
-    case "item.updated":
-      noteCodexItem(runId, ev, false, acc);
-      return;
-
-    case "turn.completed": {
-      // The cycle's terminal event, and the counterpart of Claude's `result`.
-      acc.sawResult = true;
-      acc.subtype = "success";
-      settleCodexNotice(acc);
-
-      // **Assigned, never accumulated.** One `codex exec` invocation is one
-      // turn, so at most one of these arrives per cycle and the two shapes agree
-      // today. They stop agreeing the moment `usage` turns out to be the
-      // thread's running total rather than this turn's, which is the reading
-      // that has not been measured here — and of the two, assigning is the one
-      // that is merely stale where summing would be double-counting.
-      const usage = (ev.usage ?? {}) as Record<string, unknown>;
-      const n = (v: unknown) => (typeof v === "number" ? v : 0);
-      // `cached_input_tokens`, `cache_write_input_tokens` and
-      // `reasoning_output_tokens` are all reported beside these two and none is
-      // added: in OpenAI's accounting they are *breakdowns* of the input and
-      // output figures, so adding them would count the same tokens twice.
-      acc.tokens = n(usage.input_tokens) + n(usage.output_tokens);
-
-      // `contextTokens` is deliberately left at zero, which `startsFresh` reads
-      // as "no reading" rather than as "small". There is no reading to give it:
-      // it wants the resident window the *last* turn was billed against, and
-      // `usage.input_tokens` here is the whole turn's input summed over every
-      // request in it. Handing that over would inflate with the amount of work
-      // done rather than with the amount said, which is the exact confusion
-      // `IterationResult.contextTokens` is documented against — and it feeds a
-      // decision that throws conversations away.
-
-      // **`costUSD` stays zero, and it is not a measurement of anything.**
-      // `turn.completed` carries token counts and no money, this app has no
-      // price list for these models, and `docs/agent/architecture.md` forbids
-      // mixing cost populations — so a figure derived here would be summed into
-      // `runs.spent_usd` beside Claude's measured dollars and into the window
-      // meters that read them. The run loop is what keeps that zero from
-      // reading as a measured $0; see `providerRecordsSpend`.
-      return;
-    }
-
-    case "turn.failed": {
-      acc.isError = true;
-      const error = (ev.error ?? {}) as Record<string, unknown>;
-      const message = typeof error.message === "string" ? error.message : "";
-      // **Last write wins, which is the opposite of the Claude path's `??=`.**
-      // Codex reports transport retries as `error` events too — five
-      // "Reconnecting… n/5" lines were measured before the real failure — so a
-      // first-sight latch would park a run on a retry notice that was followed
-      // by a successful connection. `turn.failed` is the CLI's own verdict and
-      // arrives once, so letting it overwrite whatever an `error` line latched
-      // is what puts the real reason in front of the operator.
-      if (message) acc.apiError = message;
-      acc.subtype = "error";
-      return;
-    }
-
-    case "error": {
-      // A notice, not a verdict: the retry lines above arrive here, and so does
-      // the message of a failure that never reaches `turn.failed`. Latched only
-      // when nothing better has been said, so `turn.failed` can still replace
-      // it, and logged either way because a run that spent five minutes
-      // reconnecting should say so. A turn that went on to complete retires it
-      // — see `settleCodexNotice`.
-      const message = typeof ev.message === "string" ? ev.message : "";
-      if (message) {
-        latchCodexNotice(acc, message);
-        log(runId, message, { stream: "stdout" });
-      }
-      return;
-    }
-
-    case "item.completed": {
-      const item = (ev.item ?? {}) as Record<string, unknown>;
-      const itemType = String(item.type ?? "");
-      if (itemType === "agent_message") {
-        // Last write wins, the same shape as the Claude parser's `finalText`:
-        // the last thing the agent said is what the `DONE` contract is read
-        // against and what the run reports. `--output-last-message` names the
-        // same string in a file, and `runIteration` prefers that file when the
-        // CLI wrote one — see there for why a turn that fails does not.
-        const text = item.text;
-        if (typeof text === "string" && text) {
-          acc.finalText = text;
-          // The agent's words on the log and the Report tab, which read only
-          // `assistant` events. Every `agent_message` is the main thread's:
-          // Codex has no sub-agent voice here, so there is no
-          // `parentToolUseId` to route on and none is written.
-          emit({ runId, ts: Date.now(), kind: "assistant", payload: { text } });
-        }
-      } else if (itemType === "error") {
-        const message = item.message;
-        if (typeof message === "string" && message) latchCodexNotice(acc, message);
-      } else {
-        noteCodexItem(runId, ev, true, acc);
-      }
-      return;
-    }
-
-    default: {
-      noteUnknownStreamEvent(runId, "Codex", type, ev, acc);
-    }
-  }
-}
-
-/**
- * Write one Codex tool item onto the run's log as a Claude cycle's would be.
- *
- * The call at the item's first sight and never again — `acc.toolCalls`, the
- * Claude parser's own per-cycle map from a call's id to what it was, is the
- * record of having written it — and a failure when the completed item says
- * so. An item type this build cannot read is reported once per cycle like an
- * unknown event, so a renamed item does not turn the log quiet in silence.
- */
-function noteCodexItem(
-  runId: string,
-  ev: Record<string, unknown>,
-  completed: boolean,
-  acc: IterationResult,
-): void {
-  const item = (ev.item ?? {}) as Record<string, unknown>;
-  // The two kinds read for their words rather than as tool calls; only their
-  // completed form says anything, and the parser reads that itself.
-  if (item.type === "agent_message" || item.type === "error") return;
-
-  const reading = readCodexItem(item, completed);
-  if (reading.kind === "unknown") {
-    noteUnknownStreamEvent(runId, "Codex", `item:${String(item.type)}`, ev, acc);
-    return;
-  }
-  if (reading.kind === "ignored") return;
-
-  const id = typeof item.id === "string" ? item.id : "";
-  if (!id || !acc.toolCalls.has(id)) {
-    for (const call of reading.calls) {
-      // Bounded before it is stored, `handleStreamLine`'s rule for its own
-      // `tool` rows: a todo list or an MCP call's arguments can be long.
-      const stored = clipToolInput(call.input);
-      emit({
-        runId,
-        ts: Date.now(),
-        kind: "tool",
-        payload: {
-          name: call.name,
-          input: stored.input,
-          ...(stored.truncatedFrom !== undefined
-            ? { truncatedFrom: stored.truncatedFrom }
-            : {}),
-        },
-      });
-    }
-    if (id) {
-      acc.toolCalls.set(id, {
-        name: reading.calls[0]?.name ?? "tool",
-        command: reading.calls.map((call) => toolArgs(call.input)).join(", "),
-      });
-    }
-  }
-
-  if (reading.failure) {
-    emit({
-      runId,
-      ts: Date.now(),
-      kind: "tool_error",
-      payload: { ...reading.failure, toolUseId: id },
-    });
-  }
-}
-
 /* ------------------------------------------------------------------ */
 /* The loop                                                            */
 /* ------------------------------------------------------------------ */
@@ -12280,7 +8357,67 @@ interface HandedMessage {
   backgroundNotice: string | null;
 }
 
-export async function startRun(id: string): Promise<void> {
+/**
+ * The run's ledger for one segment: everything a work cycle reads or moves that must
+ * survive from one cycle to the next and from the loop into its `finally`.
+ *
+ * The loop's phases are functions, and a function cannot keep a neighbour's `let`;
+ * so the state the phases share lives on one object, passed by reference. The fields
+ * are the loop's former locals under their former names: a `state.` in a phase is the
+ * `let` it was, and the comments that name them read unchanged.
+ */
+interface RunState {
+  id: string;
+  run: RunRow;
+  /** The `runLoops` entry; `reconciled` counts the spend it recovered. */
+  loop: RunLoop;
+  startedAt: number;
+  pausedMs: number;
+  spentUSD: number;
+  spentTokens: number;
+  spentEstUSD: number;
+  spentGuardEstUSD: number;
+  spentEstTokens: number;
+  sessionCostUSD: number | null;
+  iterations: number;
+  doneRetriggers: number;
+  reportedDone: boolean;
+  sessionId: string | null;
+  earlyEnds: number;
+  guardRefunds: number;
+  stackWaits: number;
+  workedRefunds: number;
+  followUp: string | null;
+  pendingPushback: string | null;
+  verdictsUnreadSince: number | null;
+  stopReason: string;
+  finalStatus: RunStatus;
+  needsReviewReason: string | null;
+  endingCode: RunEndingCode | null;
+  lastExit: number;
+  workDir: string;
+  incompleteIteration: boolean;
+  pausedUntil: number | null;
+  closedByRestart: boolean;
+  refusalPark: boolean;
+  justRetriggered: boolean;
+  lastContextTokens: number;
+  cyclesThisSegment: number;
+  resumeRetried: boolean;
+  handedBack: HandedMessage | null;
+  transientRetries: number;
+  saidUnenforceable: boolean;
+}
+
+/**
+ * Admit the run and hydrate its ledger from the row.
+ *
+ * The claim is the whole of the admission: two callers racing to promote the same
+ * queued run both reach it, and exactly one sees a row change. The ledger is
+ * hydrated from the row, not zeroed, because this call may be a resume. `null` is
+ * the lost race; the run stays `queued` for whoever wins.
+ */
+function hydrateRunState(id: string): RunState | null {
   const run = getRun(id);
   if (!run) throw new Error(`No such run: ${id}`);
 
@@ -12312,7 +8449,7 @@ export async function startRun(id: string): Promise<void> {
         WHERE id = ? AND status = 'queued'`,
     )
     .run(claimedAt, claimedAt, id);
-  if (claim.changes !== 1) return;
+  if (claim.changes !== 1) return null;
 
   // A live guard's verdict is about a cycle in flight, and this loop has none
   // yet, so one found here was written for a loop that has already ended —
@@ -12400,22 +8537,6 @@ export async function startRun(id: string): Promise<void> {
   let stackWaits = run.stack_waits ?? 0;
   /** Refused cycles that had spent, refunded. See `refundedCyclesSql`. */
   let workedRefunds = run.worked_refunds ?? 0;
-  /**
-   * Whether this run has ever run a work cycle that did something. Not
-   * `iterations > 0`: every refund puts the counter back to zero, so a run that
-   * worked and paid reads as one that never started — and `blocked`, the
-   * ending for "nothing ran, nothing was spent", is chosen on this.
-   */
-  const everWorked = (): boolean =>
-    ranWorkCycle({
-      iterations,
-      refundedCycles: refundedCyclesOf({
-        guard_refunds: guardRefunds,
-        stack_waits: stackWaits,
-        early_ends: earlyEnds,
-        worked_refunds: workedRefunds,
-      }),
-    });
   /** The operator's message for the first cycle of this segment, if any. */
   let followUp: string | null = run.follow_up ?? null;
   /**
@@ -12483,9 +8604,9 @@ export async function startRun(id: string): Promise<void> {
   let cyclesThisSegment = 0;
   let resumeRetried = false;
   /**
-   * What `handBack` gave the next attempt, read once by its prompt. Cast so the
-   * compiler does not narrow it to null for good: it is set inside `handBack`,
-   * an assignment TypeScript does not follow out of a closure.
+   * What `handBack` gave the next attempt, read once by its prompt. Cast so
+   * the field is `HandedMessage | null` from the hydrate rather than the
+   * `null` it starts as: its only writer, `handBack`, runs in a later phase.
    */
   let handedBack = null as HandedMessage | null;
   /** Transient API failures retried since the last cycle that got through. */
@@ -12498,2497 +8619,2757 @@ export async function startRun(id: string): Promise<void> {
    */
   let saidUnenforceable = false;
 
-  /**
-   * Take a session id as the run's own, and record it immediately.
-   *
-   * `session_id` used to be written only in the post-cycle UPDATE, so anything
-   * that stopped a first cycle from *returning* — a spawn failure, a container
-   * restart mid-cycle — left the column null however far the cycle had actually
-   * got. Picking that run back up then had no session to resume and re-sent the
-   * original task: a literal restart, with the previous attempt's work still on
-   * the branch and nothing telling the new agent it was there.
-   */
-  const adoptSession = (sid: string | null) => {
-    if (sid === sessionId) return;
-    sessionId = sid;
-    db().prepare("UPDATE runs SET session_id = ? WHERE id = ?").run(sid, id);
-  };
+  const loop: RunLoop = { reconciled: 0 };
 
-  /**
-   * Go back to a session this cycle's failed resume left, with the figure its
-   * ledger stood at, both on the row in one statement.
-   *
-   * The baseline used to be restored in this frame only, while `adoptSession`
-   * wrote the id — and the post-cycle UPDATE had already stored the failed
-   * cycle's null, because the stream named another ledger. A segment that then
-   * ended before the retry spawned (a guard, Stop, a park, a shutdown) left the
-   * row naming the session with no figure to measure it from, so the next
-   * pick-up banked its whole running total: $3 and $2 of work stored as $8.
-   */
-  const returnToSession = (sid: string | null, costUSD: number | null) => {
-    sessionId = sid;
-    sessionCostUSD = costUSD;
+  return {
+    id,
+    run,
+    loop,
+    startedAt,
+    pausedMs,
+    spentUSD,
+    spentTokens,
+    spentEstUSD,
+    spentGuardEstUSD,
+    spentEstTokens,
+    sessionCostUSD,
+    iterations,
+    doneRetriggers,
+    reportedDone,
+    sessionId,
+    guardRefunds,
+    stackWaits,
+    workedRefunds,
+    followUp,
+    pendingPushback,
+    verdictsUnreadSince,
+    stopReason,
+    finalStatus,
+    needsReviewReason,
+    endingCode,
+    lastExit,
+    workDir,
+    incompleteIteration,
+    pausedUntil,
+    closedByRestart,
+    refusalPark,
+    justRetriggered,
+    lastContextTokens,
+    cyclesThisSegment,
+    resumeRetried,
+    handedBack,
+    transientRetries,
+    saidUnenforceable,
+    earlyEnds,
+  };
+}
+
+/**
+ * Whether this run has ever run a work cycle that did something. Not
+ * `iterations > 0`: every refund puts the counter back to zero, so a run that
+ * worked and paid reads as one that never started — and `blocked`, the
+ * ending for "nothing ran, nothing was spent", is chosen on this.
+ */
+function everWorked(state: RunState) {
+  return ranWorkCycle({
+    iterations: state.iterations,
+    refundedCycles: refundedCyclesOf({
+      guard_refunds: state.guardRefunds,
+      stack_waits: state.stackWaits,
+      early_ends: state.earlyEnds,
+      worked_refunds: state.workedRefunds,
+    }),
+  });
+}
+
+/**
+ * Take a session id as the run's own, and record it immediately.
+ *
+ * `session_id` used to be written only in the post-cycle UPDATE, so anything
+ * that stopped a first cycle from *returning* — a spawn failure, a container
+ * restart mid-cycle — left the column null however far the cycle had actually
+ * got. Picking that run back up then had no session to resume and re-sent the
+ * original task: a literal restart, with the previous attempt's work still on
+ * the branch and nothing telling the new agent it was there.
+ */
+function adoptSession(state: RunState, sid: string | null) {
+  const { id } = state;
+  if (sid === state.sessionId) return;
+  state.sessionId = sid;
+  db().prepare("UPDATE runs SET session_id = ? WHERE id = ?").run(sid, id);
+}
+
+/**
+ * Go back to a session this cycle's failed resume left, with the figure its
+ * ledger stood at, both on the row in one statement.
+ *
+ * The baseline used to be restored in this frame only, while `adoptSession`
+ * wrote the id — and the post-cycle UPDATE had already stored the failed
+ * cycle's null, because the stream named another ledger. A segment that then
+ * ended before the retry spawned (a guard, Stop, a park, a shutdown) left the
+ * row naming the session with no figure to measure it from, so the next
+ * pick-up banked its whole running total: $3 and $2 of work stored as $8.
+ */
+function returnToSession(state: RunState, sid: string | null, costUSD: number | null) {
+  const { id } = state;
+  state.sessionId = sid;
+  state.sessionCostUSD = costUSD;
+  db()
+    .prepare("UPDATE runs SET session_id = ?, session_cost_usd = ? WHERE id = ?")
+    .run(sid, costUSD, id);
+}
+
+/**
+ * Give the attempt that replaces a cycle which did no work the message that
+ * cycle was handed, on the row as well.
+ *
+ * The clear at the spawn rests on the cycle having had its message delivered,
+ * and a `--resume` the CLI refuses with no turn has not: the measured refusal
+ * writes no transcript, so neither the operator's note, the DONE pushback nor
+ * the stopped-tasks note reached any model. The retry used to be sent the
+ * continuation instead — the note dropped in silence, and a run that had said
+ * DONE billed a cycle that said it again. On the row because a park before
+ * the retry's spawn starts a segment from it. The stopped-tasks note stays in
+ * this frame, `pendingPushback`'s way: read again, its boundary would be the
+ * refused attempt's own `iteration` event, which nothing follows.
+ */
+function handBack(state: RunState, m: HandedMessage) {
+  const { id } = state;
+  state.followUp = m.followUp;
+  state.pendingPushback = m.pendingPushback;
+  state.justRetriggered = m.justRetriggered;
+  state.handedBack = m;
+  if (m.followUp !== null) {
     db()
-      .prepare("UPDATE runs SET session_id = ?, session_cost_usd = ? WHERE id = ?")
-      .run(sid, costUSD, id);
-  };
+      .prepare("UPDATE runs SET follow_up = ?, follow_up_is_note = ? WHERE id = ?")
+      .run(m.followUp, m.followUpIsNote, id);
+  }
+}
 
-  /**
-   * Give the attempt that replaces a cycle which did no work the message that
-   * cycle was handed, on the row as well.
-   *
-   * The clear at the spawn rests on the cycle having had its message delivered,
-   * and a `--resume` the CLI refuses with no turn has not: the measured refusal
-   * writes no transcript, so neither the operator's note, the DONE pushback nor
-   * the stopped-tasks note reached any model. The retry used to be sent the
-   * continuation instead — the note dropped in silence, and a run that had said
-   * DONE billed a cycle that said it again. On the row because a park before
-   * the retry's spawn starts a segment from it. The stopped-tasks note stays in
-   * this frame, `pendingPushback`'s way: read again, its boundary would be the
-   * refused attempt's own `iteration` event, which nothing follows.
-   */
-  const handBack = (m: HandedMessage) => {
-    followUp = m.followUp;
-    pendingPushback = m.pendingPushback;
-    justRetriggered = m.justRetriggered;
-    handedBack = m;
-    if (m.followUp !== null) {
-      db()
-        .prepare("UPDATE runs SET follow_up = ?, follow_up_is_note = ? WHERE id = ?")
-        .run(m.followUp, m.followUpIsNote, id);
+/**
+ * Park on the stacks this run is waiting to be answered about: the refund of
+ * the cycle that asked, the count, and the fact. The caller sets
+ * `finalStatus` beside it, for the ending's `waiting-for-stack` branches.
+ */
+function parkForStack(state: RunState, asked: StackWaitRequest[]) {
+  const { id } = state;
+  // `reportedDone`'s trap from the `needs-review` branch: hydrated from the
+  // row, so a break that does not clear it writes a stale DONE.
+  state.reportedDone = false;
+  // Refunded on `guard_refunds`' terms and for the default cap's sake —
+  // see `MAX_STACK_WAITS_PER_RUN`. `request_stack` refuses at the bound,
+  // so a charged park is reachable only for a run attached before it.
+  if (state.stackWaits < MAX_STACK_WAITS_PER_RUN) state.iterations -= 1;
+  state.stackWaits += 1;
+  // The fact and nothing else: the run page's card already says what
+  // the wait means, and the log and the lists need which stack.
+  state.stopReason = `Asked for ${asked
+    .map((wait) => `${wait.name} (${wait.binaries.join(", ")})`)
+    .join("; ")}.`;
+  log(id, state.stopReason);
+}
+
+
+function applyInterrupt(state: RunState, it: Interrupt) {
+  const outcome = interruptOutcome(it);
+  state.stopReason = outcome.reason;
+  state.finalStatus = outcome.status;
+  state.endingCode = outcome.ending;
+  state.pausedUntil = outcome.resumeAt;
+  state.closedByRestart = it.kind === "shutdown";
+}
+
+/**
+ * What the segment fixes for the run's life: the policy it ends on, the settings its
+ * prompts come from, the credentials, and the pointers a fresh conversation opens with.
+ */
+interface Segment {
+  policy: BudgetPolicy;
+  settings: Settings;
+  permissionMode: PermissionMode;
+  liveSpendTelemetry: boolean;
+  repoRoot: string | null;
+  repoPathFor: (dir: string) => string | null;
+  piSkippedRuleNames: string[];
+  github: ReturnType<typeof githubTokenFor>;
+  priorReads: PriorReads | null;
+  projectNote: { note: ProjectNote; vaultRoot: string } | null;
+  vaultPointer: (VaultPointer & { vaultRoot: string }) | null;
+}
+
+/**
+ * The segment setup: budget and policy, the credentials, the checkout, the pointers
+ * and the lines a segment opens with.
+ */
+async function prepareSegment(state: RunState): Promise<Segment> {
+  const { id, run } = state;
+  const budget = JSON.parse(run.budget) as BudgetPolicy & {
+    permissionMode: PermissionMode;
+  };
+  const policy = normalizePolicy(budget);
+  const settings = getSettings();
+
+  // Fixed for the run, because it decides what the child is spawned with. A
+  // Settings edit mid-run must not leave one cycle exporting and the next not,
+  // which would read as the run's spend jumping backwards.
+  // Claude Code's export, and never a Codex cycle's: that CLI's exporter is
+  // not this app's ingest format, so the variables would be set for nothing
+  // and the post-cycle "a paid cycle reported nothing" check would read a
+  // Codex cycle as a broken export. A Codex run's live figure is its rollout.
+  const liveSpendTelemetry = run.provider !== "codex" && needsLiveSpendTelemetry(policy);
+  if (liveSpendTelemetry) {
+    log(
+      id,
+      "Live spending limits are enforced from Claude Code's own per-request telemetry, which arrives while a cycle works. Expect a lag of a few seconds rather than an exact cut-off.",
+    );
+  }
+  if (
+    run.provider === "codex" &&
+    policy.enforcement !== "between-cycles" &&
+    policy.maxRunTokens !== null
+  ) {
+    log(
+      id,
+      "This run's token limit is read mid-cycle from Codex's own session file, on the live-guard tick, so expect it to stop a little past the limit rather than exactly at it. Its spending limit in dollars cannot act: Codex reports no cost.",
+    );
+  }
+
+  // The board says who is doing the work before the work starts, not after.
+  //
+  // **At the run's start rather than at the first tool call**, which is the
+  // decision to preserve. A claim written when a work cycle first calls
+  // `list_my_tasks` is a claim a run never writes if the setting is off, if
+  // the model never opens the tool, or if the cycle dies before it does — so
+  // the operator's board would show `open` for work already in flight, and the
+  // chat tool that exists to stop two agents taking one brief would be reading
+  // it. Here it is a fact about the run having started, which is what
+  // `run_tasks` records.
+  //
+  // Deliberately **not** gated on `taskboardForRuns`: the claim is this app
+  // writing down what it just did, and the setting is about what an agent may
+  // do. A run started from a task with the board switched off still holds it.
+  //
+  // Reached on every segment, and it asks only on the first: a pick-up that
+  // claimed again would take back a task the run or the operator released.
+  claimTasksForRun(id);
+
+  // Once per segment for the Codex notice's reason: three things that differ
+  // from a Claude run and that nothing else on the run's log would mention.
+  if (run.provider === "local") {
+    const signIn = getLocalSignIn();
+    log(
+      id,
+      signIn
+        ? `This run's work cycles run in Pi inside this install's sandbox and go to ${signIn.baseUrl} as ${run.model ?? signIn.model}, not to Anthropic. Their spend is unknown rather than $0, and the branch cannot land or be delivered until a frontier model's review approves it. Pi carries no Claude Code plugins, hooks or sub-agents. ${
+            signIn.contextTokens === null
+              ? `No context window was given at sign-in, so Pi assumes ${PI_DEFAULT_CONTEXT_TOKENS.toLocaleString("en-US")} tokens and compacts against that.`
+              : `Pi is told the model's context window is ${signIn.contextTokens.toLocaleString("en-US")} tokens and compacts against that.`
+          }`
+        : "This run is a local-model run and the local provider is signed out, so its next work cycle will be refused. Sign in under Settings.",
+    );
+  }
+
+  // The repository root proved again before a checkout is cut from it or its
+  // `.git` is handed to a cycle's write set, and refused as an unproven
+  // `workDir` is. It was proved inside the mount once, at creation, and
+  // whatever can write the mount root can put a link at it since; through one,
+  // `ensureWorktree` added this run's checkout from the repository it pointed
+  // at, copied that repository's seed files in, and the cycle's sandbox could
+  // write its `.git`. The per-spawn check below does not catch it for an
+  // isolated run, whose `workDir` is a real slot under the store. `diff.ts` is
+  // imported here rather than at the top for `handoffSeededRefusal`'s reason.
+  const { repoPathFor } = await import("./diff");
+  const repoRoot = run.repo_root === null ? null : repoPathFor(run.repo_root);
+  if (run.repo_root !== null && repoRoot === null) {
+    throw new Error(`Repository root changed underneath the run: ${run.repo_root}`);
+  }
+
+  if (run.isolation === "worktree" && run.worktree_path && repoRoot) {
+    state.workDir = await ensureWorktree(run, repoRoot);
+  }
+
+  // Which of the operator's path-scoped rules this repository has no file
+  // for: decided on a local run's first segment, once the checkout exists,
+  // and read off the row by every later one (`piSkippedRules` has why it is
+  // never decided per cycle). A folder git cannot list skips nothing, which
+  // is the prompt every local run had before the column.
+  let piSkippedRuleNames: string[] = [];
+  if (run.provider === "local" && run.pi_skipped_rules === null) {
+    const listed = await git(state.workDir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
+    if (listed.ok) {
+      piSkippedRuleNames = piSkippedRules(piOperatorRules().rules, listed.stdout.split("\0").filter(Boolean));
     }
+    db().prepare("UPDATE runs SET pi_skipped_rules = ? WHERE id = ?").run(JSON.stringify(piSkippedRuleNames), id);
+    if (piSkippedRuleNames.length > 0) {
+      log(
+        id,
+        `No file in this repository matches the paths of ${piSkippedRuleNames.join(", ")} in the operator's rules, so this run's work cycles are spawned without ${piSkippedRuleNames.length === 1 ? "it" : "them"}.`,
+      );
+    }
+  } else if (run.provider === "local" && run.pi_skipped_rules !== null) {
+    const stored: unknown = JSON.parse(run.pi_skipped_rules);
+    piSkippedRuleNames = Array.isArray(stored) ? stored.filter((name): name is string => typeof name === "string") : [];
+  }
+
+  // After the checkout exists and before the first cycle, so the baseline is
+  // the repository as this run found it. Only a run's first segment takes
+  // one; a resumed or reopened run is compared against the same start.
+  try {
+    await recordGitDirBaseline(id, state.workDir);
+  } catch (err) {
+    log(
+      id,
+      `This run's repository git directory could not be read before its first work cycle, so its end cannot say what changed there: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+
+  // The credential this run's cycles get, chosen once from the *repository*
+  // rather than from `workDir` — an isolated run's cwd is its checkout under
+  // `.uf-worktrees`, which no operator writes a token entry for. Resolved
+  // here rather than per cycle because it is process configuration, fixed at
+  // boot, and a run whose token changed between cycles would be a run that
+  // pushed from one repository and not another with nothing saying why.
+  const github = githubTokenFor(run.repo_root ?? run.folder);
+
+  // The files earlier runs on this repository opened most, and which arm of
+  // the holdout this run is in. Here for `github`'s reason: once per segment,
+  // synchronously, because what it is built from — runs created before this
+  // one — cannot change while this one works. After `ensureWorktree`, because
+  // every path it names is proved to exist in the checkout this run will have.
+  // A run with isolation off is checked against its repository, which is
+  // what the paths are relative to whatever subfolder its cycles start in —
+  // proved again first, because it was proved inside the mount only at
+  // creation, and every path is judged contained against wherever a link
+  // planted there since points. One that fails gets no pointer.
+  const repository = run.folder_repo ?? run.repo_root;
+  if (repository) recordLiveSiblings(id, repository);
+  const priorReads = priorReadsFor({
+    runId: id,
+    createdAt: run.created_at,
+    repository: run.folder_repo ?? run.repo_root,
+    root:
+      run.isolation === "worktree" && run.worktree_path
+        ? state.workDir
+        : run.folder_repo === null
+          ? null
+          : repoPathFor(run.folder_repo),
+    provider: run.provider,
+    originRef: run.origin_ref,
+    continuesRun: run.continues_run,
+  });
+
+  // The vault notes that bear on this run's task, and which arm of their
+  // holdout it is in. Once per segment and only for a segment that opens a
+  // conversation, because the block is orientation for a fresh one and a
+  // resumed conversation already holds it; a fresh start later in the segment
+  // is sent the same picks, since the task they were picked for has not
+  // changed. Before the loop rather than beside `nextPrompt`, so that a Stop
+  // pressed while the gate is answering is read by the loop's first check
+  // and no cycle is spawned behind it.
+  // The repository's own note first, for every run there rather than half,
+  // because its sections are judged beside the vault's notes below and the
+  // ones that bear on this task are inlined in both arms.
+  const projectNote = state.sessionId === null ? projectNoteFor(id, run) : null;
+  const vaultPointer = state.sessionId === null ? await vaultPointerFor(id, run, projectNote) : null;
+
+  if (github.scope === "repository") {
+    log(id, `GitHub credential scoped to ${github.key}`, { githubScope: github.key });
+  } else if (github.scope === "none" && github.key !== null) {
+    // Configured to have none, which is different from having none because
+    // nothing was set — and the failure it produces looks identical: a `gh`
+    // command refused inside a tool call.
+    log(id, `No GitHub credential: ${github.key} is configured to get none`);
+  }
+
+  // Once per pick-up rather than per cycle, because `process.env` is fixed for
+  // the life of this process: a line on every cycle would be the same line
+  // eleven times. A reopened run says it again, and that is not redundant —
+  // the container may have been recreated under a different compose file
+  // since, which is the whole reason this is worth recording.
+  //
+  // These reach the agent whatever this app does (`CONTEXT_SHAPING_ENV`), and
+  // until now nothing said so. A run whose agent compacted at a third of the
+  // usual window looked identical to one that did not.
+  const shaping = contextShapingEnv();
+  if (shaping.length > 0) {
+    log(
+      id,
+      `Context-shaping environment reaching this run's agent: ${shaping
+        .map((v) => `${v.key}=${v.value}`)
+        .join(", ")}. Set on this container, not by this app.`,
+      { contextShapingEnv: shaping },
+    );
+  }
+
+  // Same cadence and same reason as the line above: the server's own value
+  // wins over the app's rule, and nothing else would say a run's agent waits
+  // for its sub-agents for a length of time nobody set on the run.
+  const operatorWait = operatorBackgroundWait(process.env);
+  if (operatorWait !== null && run.provider !== "codex" && run.provider !== "local") {
+    log(
+      id,
+      `${BACKGROUND_WAIT_ENV}=${operatorWait} is set on this container, so each ` +
+        "work cycle waits that long for its background sub-agents and this app does " +
+        "not shorten it to the run's time limit.",
+      { backgroundWaitEnv: operatorWait },
+    );
+  }
+  return {
+    policy,
+    settings,
+    permissionMode: budget.permissionMode ?? "acceptEdits",
+    liveSpendTelemetry,
+    repoRoot,
+    repoPathFor,
+    piSkippedRuleNames,
+    github,
+    priorReads,
+    projectNote,
+    vaultPointer,
+  };
+}
+
+/**
+ * What one pass of the pre-cycle guard ladder read, for the cycle it admits.
+ */
+interface CycleGuards {
+  snapshot: UsageSnapshot;
+  grantedCycles: number;
+  cycleHeadroom: SpendHeadroom | null;
+}
+
+/**
+ * The pre-cycle guard ladder: the run's own guards, then the install's, then the
+ * workflow's. The order is the rule in docs/agent/budgets-and-guards — a run out of
+ * time and out of window must end, and an unreadable window must not end that order
+ * early. Returns the pass's readings, or null once a guard has ended the run.
+ */
+async function passCycleGuards(state: RunState, segment: Segment): Promise<CycleGuards | null> {
+  const { id, run } = state;
+  const { policy } = segment;
+  const preScan = interrupts.get(id);
+  if (preScan) {
+    applyInterrupt(state, preScan);
+    return null;
+  }
+
+  // A Codex run's fraction guards read the Codex account's own windows
+  // (`codexGuardSnapshot`): Claude's transcripts describe a population a
+  // Codex cycle is not in. Every other run reads Claude's, as before.
+  const snapshot =
+    run.provider === "codex" ? await codexGuardSnapshot() : await currentSnapshot();
+
+  // A scan that could not read part of the tree answers with a short entry
+  // list, and short understates every window below — which is the direction
+  // that lets a guard admit a cycle it should have refused. Say so on the
+  // run's own log, because the `budget` event beneath this one is
+  // indistinguishable from a clean reading of a quiet week.
+  // Not for a Codex run, whose windows above were read off no transcript.
+  const scanFailures = run.provider === "codex" ? [] : lastScanReadFailures();
+  if (scanFailures.length > 0) {
+    log(
+      id,
+      `Budget evaluated against a partial transcript scan: ${scanFailures.length} ` +
+        `${scanFailures.length === 1 ? "path" : "paths"} could not be read ` +
+        `(${scanFailures[0].path}: ${scanFailures[0].message}). The window ` +
+        `figures below are a floor.`,
+      { readFailures: scanFailures.length },
+    );
+  }
+
+  // Off the row on every pass rather than hydrated once, because the grant
+  // is written there at the boundary below and the cycle it pays for is
+  // the next pass — and off the row at all so a restart meets the cap the
+  // run was already under. Held for the pass: the post-cycle cap check and
+  // the live guard judge this cycle against the same figure that admitted
+  // it, and nothing writes the column between here and that check.
+  const grantedCycles = getRun(id)?.validation_cycles ?? 0;
+
+  const verdict: BudgetVerdict = evaluateBudget(
+    policy,
+    snapshot,
+    {
+      iterations: state.iterations,
+      spentUSD: state.spentUSD,
+      spentTokens: state.spentTokens,
+      spentGuardUSD: state.spentUSD + state.spentGuardEstUSD,
+      spentGuardTokens: state.spentTokens + state.spentEstTokens,
+      startedAt: state.startedAt,
+      pausedMs: state.pausedMs,
+      // What this task has cost before. Read here rather than inside the
+      // guard so `evaluateBudget` stays a pure function of numbers.
+      costBaseline: costBaselineFor(run),
+      grantedCycles,
+    },
+    Date.now(),
+  );
+
+  emit({
+    runId: id,
+    ts: Date.now(),
+    kind: "budget",
+    payload: {
+      allowed: verdict.allowed,
+      reason: verdict.allowed ? null : verdict.reason,
+      code: verdict.allowed ? null : verdict.code,
+      disposition: verdict.allowed ? null : verdict.disposition,
+      // Whether the refusal above is one this run may be ended on. A
+      // `no_ceiling` verdict is real and is recorded as one, and the run
+      // carries on anyway — so without this the event says `allowed: false`
+      // beside a cycle that then started, which reads as the log
+      // disagreeing with itself.
+      enforceable: enforceableForRun(verdict),
+      meters: verdict.meters,
+      weeklyFraction: snapshot.weekly.fraction,
+      sessionFraction: snapshot.session.fraction,
+      // How old the provider's percentage was, when that is what the two
+      // fractions above came from. It is cached for five minutes and
+      // served for up to an hour under a refusal, so without this a
+      // verdict reached on an hour-old reading is indistinguishable in
+      // the log from one reached a second after the window moved. Null is
+      // "the reading was derived here, from transcripts", which has no age
+      // to report — not "the reading was fresh".
+      weeklyPlanAgeMs: planReadingAgeMs(snapshot, snapshot.weekly, Date.now()),
+      sessionPlanAgeMs: planReadingAgeMs(snapshot, snapshot.session, Date.now()),
+    },
+  });
+
+  // A refusal this run may not be ended on — `no_ceiling`, and only that:
+  // the fraction guard's reading has gone, which on a stock install means
+  // the provider's percentage was not readable this minute rather than the
+  // operator having failed to configure anything. Carried past, the answer
+  // this app already gives an instance limit it cannot read and a live
+  // spending limit whose telemetry never arrived, because ending the run
+  // instead turns one endpoint's outage into a stopped fleet. The condition
+  // is refused where there is a person: every door a person presses that
+  // makes a run or puts one back asks `windowGuardRefusal` (directly, or
+  // through `fractionGuardRefusal`) before anything is created. The doors
+  // are listed in docs/agent/budgets-and-guards/window-guard-doors.md, which
+  // also names the later workflow creators (`advanceInstanceRound`,
+  // `stepPass`, `settleBlock`'s emitted runs, `driveReviewItem`'s fix round)
+  // that do not ask, on purpose.
+  //
+  // Not silent, and no longer a second sentence beside the record: the
+  // event above carries `enforceable`, and both consumers read it — the
+  // feed row says the guard could not be read and the run carried on, and
+  // stdout gets `run.guard_unreadable` at `info`. That is per cycle and
+  // true per cycle, which is what the latch here used to be protecting the
+  // operator from writing twenty times.
+  if (!verdict.allowed && enforceableForRun(verdict)) {
+    state.stopReason = verdict.reason;
+    if (verdict.disposition === "pause") {
+      // The ordinary path for a well-behaved live-resume run: the cycle
+      // finished on its own and the *next* one is what gets refused, so
+      // nothing is thrown away.
+      state.finalStatus = "paused";
+      state.pausedUntil = verdict.resumeAt;
+    } else {
+      // Hitting a guard before any work happened is a different outcome
+      // from running out mid-task; surface it distinctly so it is not
+      // mistaken for a completed run.
+      state.finalStatus = everWorked(state) ? "stopped" : "blocked";
+      state.endingCode = guardEnding(verdict.code);
+    }
+    return null;
+  }
+
+  // This run's own guards said yes; the *install* may still say no. Read
+  // here for `enforceInstanceBudget`'s reason one scope wider — this is the
+  // moment the run is about to commit to spending and nothing has been
+  // spawned yet — and ahead of the workflow check because it is the widest
+  // limit: a run refused by it would be refused whatever workflow it
+  // belongs to, and halting a whole instance over a limit that is not about
+  // that instance would take down blocks that are not the problem.
+  const installReading = installBudgetReading();
+  const installVerdict = installReading.verdict;
+  if (installVerdict) {
+    emit({
+      runId: id,
+      ts: Date.now(),
+      kind: "budget",
+      payload: {
+        allowed: false,
+        scope: "install",
+        code: installVerdict.code,
+        reason: installVerdict.reason,
+        disposition: "stop",
+        enforceable: true,
+        meters: installVerdict.meters,
+      },
+    });
+    state.stopReason = installVerdict.reason;
+    state.finalStatus = everWorked(state) ? "stopped" : "blocked";
+    state.endingCode = guardEnding(installVerdict.code);
+    return null;
+  }
+
+  // This run's own guards said yes; the workflow it belongs to may still
+  // say no. Evaluated here, off the snapshot that was just read, because
+  // this is the one moment a member is about to commit to spending and
+  // nothing has been spawned yet — the "between nodes" check, which for the
+  // default single-cycle run is literally between two blocks. A tripped
+  // instance guard halts *every* member through `stopInstance`, this run
+  // included, so what comes back is an interrupt on the next line rather
+  // than a verdict to act on here.
+  //
+  // Imported here rather than at the top of the file: `workflows.ts`
+  // imports this module for `createRun` and `stopRun`, and a static import
+  // back would make the pair a cycle. This call is already inside an async
+  // function, past the point where both modules are fully evaluated.
+  const { enforceInstanceBudget, instanceHeadroom } = await import("./workflows");
+  const instanceGuard = enforceInstanceBudget(id, snapshot);
+  if (instanceGuard?.kind === "halted") {
+    // One row, on the run whose check found it. The instance carries the
+    // verdict for the workflow; this is what makes *this* run's log explain
+    // why it stopped, rather than only naming the workflow that stopped it.
+    emit({
+      runId: id,
+      ts: Date.now(),
+      kind: "budget",
+      payload: {
+        allowed: false,
+        scope: "workflow",
+        code: instanceGuard.verdict.code,
+        reason: instanceGuard.verdict.reason,
+        disposition: "stop",
+        meters: instanceGuard.verdict.meters,
+      },
+    });
+  } else if (instanceGuard?.kind === "unenforceable" && !state.saidUnenforceable) {
+    // Not acted on — see `INSTANCE_ENFORCEABLE_CODES` — but never silent: a
+    // guard with nothing to read refuses nothing and looks exactly like a
+    // guard that was never reached. Once per segment, not once per cycle.
+    state.saidUnenforceable = true;
+    log(
+      id,
+      `This run's workflow has a limit that cannot be enforced right now: ${instanceGuard.verdict.reason}`,
+    );
+  }
+
+  // What the install's and the workflow's dollar limits leave this cycle, the
+  // tighter of the two, read here off the figures the two checks above just
+  // passed, so a limit already reached has ended the run before this and
+  // what is read is positive. Read whether or not the run has a limit of its
+  // own: the cycle is handed the smaller of the two (`cycleBudgetUSD`), and a
+  // run's own limit larger than this headroom capped its telemetry above
+  // it. Neither a Codex cycle nor a local one is handed a `--max-budget-usd`
+  // at all. The reason it exists is the telemetry reading other runs are
+  // judged by: a cycle is taken in it at most at its budget, and its ingest
+  // token is in its own environment
+  // (`docs/agent/metering/run-spend-readings.md`).
+  //
+  // Read once for the pass, here and not at the spawn, so the argv and the
+  // row stamped below are one figure. It is stale by the awaits between,
+  // and what other runs spend meanwhile is the overshoot a guard read once
+  // at the door has always left.
+  const cycleHeadroom =
+    run.provider !== "codex" && run.provider !== "local"
+      ? tighterHeadroom(installReading.headroom, instanceHeadroom(id))
+      : null;
+  return { snapshot, grantedCycles, cycleHeadroom };
+}
+
+/**
+ * A session whose transcript is gone is restarted rather than resumed: the loop's
+ * session is cleared, so every branch downstream takes the fresh-start path.
+ */
+async function rescanSession(state: RunState): Promise<void> {
+  const { id, run } = state;
+  // A session whose transcript is gone is restarted rather than resumed.
+  // The pinned CLI deletes its own transcripts 30 days after they were last
+  // written, and `sweepTranscripts` never lists a file the CLI removed
+  // first, so `session_id` can outlive what it names. A `--resume` of it
+  // exits 1 with a `result` event and no API call, which is not the shape
+  // `looksLikeResumeFailure` retries, so each pick-up was charged a cycle
+  // and ended `failed` on a bare exit code, because nothing on the row
+  // changes. Both measured:
+  // `docs/verification/run-lifecycle-resume-and-transcripts.md`. Dropped
+  // by clearing the loop's session, `startsFresh`'s reason below: every
+  // branch downstream already asks "is there a session", and the restart it
+  // then takes, with `priorWorkNotice`, is the one a picked-up run gets.
+  //
+  // Only `absent` acts. A wrong working directory or an expired credential
+  // leaves the file where it was, so both still reach the resume and end
+  // the way they did. The first cycle of a segment only, for
+  // `looksLikeResumeFailure`'s reason: later, the id is one this segment
+  // just used. Claude Code's tree only: a Codex session is not one of its transcripts, and a local cycle
+  // writes under its own config directory. Above the pre-spawn re-check
+  // because this awaits a walk, and a Stop pressed during it must still win.
+  //
+  // A local cycle's session is a Pi session file in its own store, looked up
+  // the way `buildPiArgs` will hand it over, so a store that lost it reads
+  // as gone here rather than as a fresh session answering a continuation.
+  //
+  // Nor one whose header records another directory: Pi would work there
+  // rather than in this cycle's (`piSessionStanding`).
+  const piStanding =
+    state.sessionId !== null && state.cyclesThisSegment === 0 && run.provider === "local"
+      ? piSessionStanding(id, state.sessionId, state.workDir)
+      : null;
+  if (
+    state.sessionId !== null &&
+    state.cyclesThisSegment === 0 &&
+    run.provider !== "codex" &&
+    (run.provider === "local"
+      ? piStanding !== null && piStanding.kind !== "resumable"
+      : (await sessionTranscriptPresence(state.sessionId)) === "absent")
+  ) {
+    log(
+      id,
+      piStanding?.kind === "elsewhere"
+        ? `Pi recorded this run's session (${state.sessionId}) in ${piStanding.cwd} and would work there rather than in ${state.workDir}, so this work cycle starts over from the task instead of resuming it. The work so far is still on disk.`
+        : `${run.provider === "local" ? "Pi" : "Claude Code"} no longer has the transcript of this run's session (${state.sessionId}), so this work cycle starts over from the task instead of resuming it. The work so far is still on disk.`,
+    );
+    adoptSession(state, null);
+    // Text this app resolved for that session — a pushback, a restart or
+    // needs-review notice, a stack resume — describes a conversation that
+    // is gone. The operator's note is kept, and `nextPrompt` appends it to
+    // the task as it does for any pick-up with no session. Cleared on the
+    // row as well, or a later segment of the new conversation delivers it.
+    if (state.followUp !== null && run.follow_up_is_note === 0) {
+      state.followUp = null;
+      db().prepare("UPDATE runs SET follow_up = NULL WHERE id = ?").run(id);
+    }
+  }
+}
+
+/**
+ * What one cycle is built with: the charge, the prompt, the argv and the capabilities
+ * the child runs with, from the increment to the `buildArgs` call.
+ */
+interface CycleBuild {
+  prompt: string;
+  handed: HandedMessage;
+  cycleStartedAt: number;
+  verdictsSince: number;
+  spentGuardBeforeCycle: number;
+  local: { signIn: LocalSignIn; model: string } | null;
+  codexHomeEnv: Record<string, string>;
+  adapter: CycleAdapter;
+  launcher: ReturnType<typeof spawnCommand>;
+  taskboard: ReturnType<typeof prepareRunTaskboard>;
+  piDir: PiCycleDir | null;
+  args: string[];
+  tokenEconomizerEnv: Record<string, string>;
+}
+
+/**
+ * Charge the cycle and build it: the pre-spawn refusals, the increment, the fresh-
+ * start decision, the prompt, the row, and the capabilities — plugins, the vault
+ * skill, the guards, the economy, the board, the sandbox, the argv. Returns null
+ * when a Stop landed at the re-check.
+ */
+async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards): Promise<CycleBuild | null> {
+  const { id, run } = state;
+  const { settings, policy, priorReads, vaultPointer, projectNote, repoRoot, repoPathFor, permissionMode, piSkippedRuleNames } = segment;
+  const { cycleHeadroom } = guards;
+  // Re-check before committing to a cycle. The guard at the top of the loop
+  // ran before an `await` that takes seconds on a large ~/.claude, and
+  // `stopRun` promises "it will not start another work cycle" for a stop
+  // landing in exactly that window — without this the operator is told
+  // spending stopped and is then billed for a whole further cycle. It is
+  // also what picks up the halt in the guards: an instance guard that tripped has
+  // already signalled this run through the one door a stop goes through.
+  const preSpawn = interrupts.get(id);
+  if (preSpawn) {
+    applyInterrupt(state, preSpawn);
+    return null;
+  }
+
+  // Every refusal that can stop a cycle before its child exists is taken
+  // here, above the increment and the clears of `followUp` and
+  // `pendingPushback` below. A cycle refused here was never spawned, so it
+  // is charged no work cycle and its message is still undelivered: below
+  // them, a one-cycle run refused at its first spawn could not be picked up
+  // the way its own stop reason says to, and a pick-up's note was cleared
+  // although nothing ever received it.
+  //
+  // Four are taken again below them, immediately before `runIteration`,
+  // and refund instead: a stop, the slot, and both containment checks
+  // here, for every run, isolated or not. Between here and there are
+  // awaits — a Codex cycle's home, the TokenEconomizer catalog and the
+  // seed's install-wide queue — and a Stop pressed in any of them was told
+  // no further cycle would start, while a link planted at the slot, the
+  // folder or the repository root in any of them is followed by the spawn.
+  // Moving those awaits up here would not let the checks stay here: the
+  // seed's `sessionId === null` gate reads the fresh-start decision below
+  // the increment, and the synchronous stretch after the last await (the
+  // argv, the read boundary's listing, the board's config file) is still
+  // time another process can plant one in. So each gives back what the
+  // increment and the clears took, with the `iterations -= 1` and
+  // `handBack(handed)` a refused resume takes, before it stops or throws;
+  // what none can give back is the cycle's `iteration` event. The checks
+  // here stay as well, ahead of everything a cycle sets up.
+  //
+  // A run can last hours, and the working directory was validated once when
+  // it was created. Re-checking before every spawn means a folder that has
+  // since been replaced by a symlink out of the mount cannot be handed to a
+  // process that writes files.
+  const stillContained = resolveWorkspaceFolder(
+    state.workDir,
+    describeFolder(state.workDir).mountId,
+  );
+  if (stillContained !== state.workDir) {
+    throw new Error(`Working directory changed underneath the run: ${state.workDir}`);
+  }
+  // And the repository root, whose `.git` the write set below names: an
+  // isolated run's `workDir` is a slot under the store, which a link at the
+  // repository root does not move.
+  if (repoRoot !== null && repoPathFor(repoRoot) === null) {
+    throw new Error(`Repository root changed underneath the run: ${repoRoot}`);
+  }
+
+  // The `pkill`/`killall` denial, for the provider that cannot carry it on
+  // an argv. **The cycle is refused rather than degraded when it is not
+  // there**, which is the one place this differs from the read guard and the
+  // vault skill below: those degrade to a cycle that reads more or knows
+  // less, and this would degrade to a cycle that can kill the server
+  // supervising every run in flight. `codexRules.ts` carries what the file
+  // is, why it is a file rather than a flag, and what it does not cover.
+  let codexHomeEnv: Record<string, string> = {};
+  if (run.provider === "codex") {
+    const rules = prepareCodexRules();
+    if (rules.kind === "unavailable") {
+      throw new Error(
+        `Refusing to spawn a Codex work cycle: ${rules.reason}`,
+      );
+    }
+    // The operator's `~/.claude` rules, as the `AGENTS.md` Codex reads.
+    // Degraded rather than refused, unlike the denial above: a cycle
+    // without the operator's style rules still does its work, where one
+    // without the denial could end every run in the container.
+    const instructions = prepareCodexInstructions();
+    if (instructions.kind === "unavailable") {
+      log(id, `Codex is running this cycle without your ~/.claude rules: ${instructions.reason}`);
+    }
+    // A `CODEX_HOME` of the cycle's own, whose `config.toml` no other cycle
+    // can reach before this cycle's trust write: with that write failing a
+    // cycle loads its repository's `.codex/config.toml`, and in the shared
+    // home any cycle could fail it for another (`codexCycleHome.ts`).
+    // Refused, not degraded, since the shared home is what it replaces.
+    const home = await prepareCodexCycleHome(id);
+    if (home.kind === "unavailable") {
+      throw new Error(`Refusing to spawn a Codex work cycle: ${home.reason}`);
+    }
+    codexHomeEnv = home.env;
+  }
+
+  // Read per cycle, so a sign-out reaches a parked run before its next cycle
+  // rather than after it. Refused rather than degraded: without the sign-in
+  // the only thing this cycle could do is go to Anthropic under a model id
+  // Anthropic does not have, or under the operator's plan, which is the one
+  // thing a local run exists not to spend.
+  let local: { signIn: LocalSignIn; model: string } | null = null;
+  if (run.provider === "local") {
+    const signIn = getLocalSignIn();
+    if (!signIn) {
+      throw new Error(
+        "Refusing to spawn a local-model work cycle: the local provider is signed out. Sign in under Settings and reopen the run.",
+      );
+    }
+    // Before the charge, like the sign-in: an install that cannot confine a
+    // Pi cycle refuses every one of them, and `piSandboxRefusal` says why.
+    // The per-run write set is checked again at the argv, where it exists.
+    const refusal = piSandboxRefusal({
+      confinement: currentSandbox().state,
+      restrictsEgress: currentManagedConfinement().restrictsEgress,
+      writableRoots: [],
+    });
+    if (refusal) throw new Error(`Refusing to spawn a local-model work cycle: ${refusal}`);
+    local = { signIn, model: run.model ?? signIn.model };
+  }
+
+  // The executable, resolved here and handed to `runIteration`. `spawnCommand`
+  // throws for a `CLAUDE_BIN` or `CODEX_BIN` that resolved to nothing at boot,
+  // and thrown from inside `runIteration` that arrived below the increment and
+  // the clear: a cycle charged and a note consumed for a child that never
+  // existed. Resolved with no argv, so `runIteration` puts the cycle's own
+  // after it and the PATH rule stays `spawnCommand`'s.
+  //
+  // The adapter is chosen here for the same reason and is the one binding the
+  // cycle is built and read with: the executable, the flags and the parser of
+  // what comes back are one choice, and splitting them is how a cycle ends up
+  // spawned as one CLI and read as another.
+  const adapter = selectCycleAdapter(run.provider);
+  const launcher = spawnCommand(adapter.bin, []);
+
+  // Node's `spawn` throws on a NUL byte in any argument. The argv is not
+  // built until after the increment, so the texts `nextPrompt` joins into its
+  // one prompt argument are read here, where a refusal still charges nothing
+  // and leaves the note on the row to be replaced.
+  const nulText = (
+    [
+      ["The task", run.prompt],
+      ["The message this cycle would carry", state.followUp],
+      ["The check's pushback", state.pendingPushback],
+      ["The isolation preamble", run.isolation === "worktree" ? settings.isolationPreamble : null],
+      ["The continued-work prompt", settings.continuedWorkPrompt],
+      ["The continuation prompt", settings.continuationPrompt],
+      ["The done-pushback prompt", settings.donePushbackPrompt],
+    ] as const
+  ).find(([, text]) => text?.includes("\0"));
+  if (nulText) {
+    throw new Error(
+      `Refusing to spawn a work cycle: ${nulText[0]} contains a NUL byte, which a process argument cannot carry. Replace it and reopen the run.`,
+    );
+  }
+
+  // Read before the increment below: what the next prompt needs to know is
+  // how much this run had already been charged for *before* the cycle it is
+  // about to open, which is what says whether opening with the task again
+  // is a first attempt or a restart on top of existing work.
+  const priorCycles = state.iterations;
+  state.iterations += 1;
+
+  // Drop the resume when the conversation this cycle would inherit is
+  // already past what the operator is willing to pay for on every turn of
+  // it. Done *here*, by clearing the loop's own session id, rather than by
+  // teaching `nextPrompt` and `buildArgs` a second mode: every branch
+  // downstream already asks "is there a session", and the cycle-1 path it
+  // then takes — the task again, under `priorWorkNotice`, pointed at the
+  // branch the work is on — is the handoff a picked-up run already gets.
+  // Inventing a second way to say the same thing is how the two drift.
+  //
+  // The old session id is written off with it, and that is the intended
+  // reading rather than a loss: `adoptSession` overwrites the column with
+  // whatever this cycle opens, so a spawn that fails here leaves the run
+  // reopening into the same restart it was about to make anyway.
+  // Read into a local so the line below can name it: `startsFresh` takes
+  // the null and answers false for it, but a message that quotes the
+  // threshold has to have one to quote.
+  const freshStartAt = settings.freshStartContextTokens;
+  if (
+    freshStartAt !== null &&
+    startsFresh({
+      sessionId: state.sessionId,
+      contextTokens: state.lastContextTokens,
+      threshold: freshStartAt,
+      justRetriggered: state.justRetriggered,
+      followUp: state.followUp,
+    })
+  ) {
+    // On the run's own log, because nothing else would ever mention it. A
+    // cycle that opened fresh looks, from every page in this app, exactly
+    // like a cycle that resumed — same run, same branch, same counter — and
+    // the one visible difference is a bill that moved for no stated reason.
+    log(
+      id,
+      `Starting this work cycle fresh rather than resuming: the last one ended on about ${Math.round(state.lastContextTokens / 1000)}k tokens of context, past the ${Math.round(freshStartAt / 1000)}k this install restarts at. The task is sent again and the work so far is on disk; nothing of the previous conversation carries over.`,
+    );
+    adoptSession(state, null);
+  }
+
+  // Read for a Claude Code cycle only: a Codex or Pi cycle's stream has no
+  // such events, so the answer would be null at the price of a query.
+  const backgroundNotice = state.handedBack
+    ? state.handedBack.backgroundNotice
+    : run.provider === "codex" || run.provider === "local"
+      ? null
+      : previousCycleStoppedTasksNotice(id);
+  state.handedBack = null;
+  const handed: HandedMessage = {
+    followUp: state.followUp,
+    followUpIsNote: run.follow_up_is_note,
+    pendingPushback: state.pendingPushback,
+    justRetriggered: state.justRetriggered,
+    backgroundNotice,
+  };
+  const prompt = nextPrompt({
+    sessionId: state.sessionId,
+    followUp: state.followUp,
+    justRetriggered: state.justRetriggered,
+    task: run.prompt,
+    isolationPreamble:
+      run.isolation === "worktree" ? settings.isolationPreamble : null,
+    priorCycles,
+    worktreeBranch:
+      run.isolation === "worktree" ? run.worktree_branch : null,
+    continuedFrom:
+      run.continues_run && run.isolation === "worktree" && run.worktree_branch
+        ? {
+            runId: run.continues_run,
+            branch: run.worktree_branch,
+            base: run.worktree_base,
+          }
+        : null,
+    continuedWork: settings.continuedWorkPrompt,
+    priorReads:
+      priorReads?.arm === "pointer" && priorReads.paths.length > 0
+        ? priorReadsNotice(priorReads.paths)
+        : null,
+    vaultPointer:
+      vaultPointer?.arm === "pointer" && vaultPointer.picks.length > 0
+        ? vaultPointerNotice(vaultPointer.picks, vaultPointer.vaultRoot)
+        : null,
+    projectNote: projectNote
+      ? projectNoteNotice(projectNote.note, projectNote.vaultRoot, vaultPointer?.projectPicks ?? [])
+      : null,
+    continuation: settings.continuationPrompt,
+    donePushback: settings.donePushbackPrompt,
+    // Consumed here and cleared below, exactly as `followUp` is: a verdict
+    // buys one cycle and says its piece into that cycle, and a run that
+    // parks or crashes after this point has already had it delivered.
+    validation: state.pendingPushback,
+    backgroundNotice,
+    // Read off the same policy the loop's own exits read, so the promise
+    // the opening prompt makes and the rule that ends the run cannot drift:
+    // `continueAfterDone` is the flag at 6862 that sends a DONE agent back
+    // in, and `maxIterations === 1` is the cap at 6883 that ends the run
+    // before a second cycle could exist.
+    endsOnDone: !policy.continueAfterDone && policy.maxIterations !== 1,
+  });
+  state.justRetriggered = false;
+
+  // Cleared here rather than after the cycle returns, because this is the
+  // point of no return for the message: a run that parks, crashes or is
+  // killed from here on has already had it delivered, and replaying it on
+  // the next pick-up would say the same thing twice into a conversation
+  // that has already acted on it. Except a cycle that did no work, which
+  // delivered nothing and gives `handed` back to its replacement.
+  state.pendingPushback = null;
+  if (state.followUp !== null) {
+    state.followUp = null;
+    db()
+      .prepare("UPDATE runs SET follow_up = NULL, follow_up_is_note = 0 WHERE id = ?")
+      .run(id);
+  }
+
+  emit({
+    runId: id,
+    ts: Date.now(),
+    kind: "iteration",
+    payload: {
+      n: state.iterations,
+      prompt,
+      resuming: state.sessionId,
+      // The holdout's record, on every cycle that opened a conversation for
+      // a run the pointer considered: the arm and how many files it had to
+      // name, in both arms. The arm is `inHoldout(id)` and recomputable for
+      // ever; whether there was anything to show is not, once the logs it
+      // was ranked from are swept, so it is written down here beside the
+      // prompt it shaped.
+      ...(state.sessionId === null && priorReads
+        ? {
+            priorReads: {
+              arm: priorReads.arm,
+              // The count stays a count, so a row from before the list was
+              // logged and one after read the same way; the list is beside it.
+              paths: priorReads.paths.length,
+              files: priorReads.paths,
+              // Whether the arm is this run's own draw or its chain's: a
+              // continuation is dealt the arm of the run it carries on.
+              basis: priorReads.basis,
+              // Which fixed ranking the list came from, and when it was taken.
+              treatment: priorReads.treatment,
+            },
+          }
+        : {}),
+      // The vault pointer's record, on the same cycles and for the same
+      // reason. `paths` rather than a count, because whether a run then
+      // opened a named note is the first thing a read-back asks, and the
+      // tool events it is matched against carry paths.
+      ...(state.sessionId === null && vaultPointer
+        ? {
+            vaultPointer: {
+              arm: vaultPointer.arm,
+              paths: vaultPointer.picks.map((p) => p.path),
+              costUsd: vaultPointer.costUsd,
+              // What the gate was shown and why it named what it did: the
+              // abstention rate is the share of runs whose outcome is one of
+              // the `none-` kinds, and `root` is what a later `Read` is
+              // tested against to say it went into the vault.
+              candidates: vaultPointer.candidates,
+              outcome: vaultPointer.outcome,
+              failure: vaultPointer.failure,
+              root: vaultPointer.vaultRoot,
+            },
+          }
+        : {}),
+      // In both arms, so a read-back of the pointer's holdout can tell a
+      // read of the repository's note, which every run was shown, from a
+      // read of a judged pick.
+      ...(state.sessionId === null && projectNote
+        ? {
+            projectNote: {
+              path: projectNote.note.path,
+              root: projectNote.vaultRoot,
+              facts: (vaultPointer?.projectPicks ?? []).map((p) => p.id),
+            },
+          }
+        : {}),
+    },
+  });
+
+  // Taken here rather than immediately before the spawn so the row and this
+  // frame agree on one instant. What sits between is `buildArgs` and one
+  // containment check, and the direction of the error is the safe one: the
+  // bound can only reach further into this cycle's own telemetry, never
+  // back into the previous cycle, whose figures the UPDATE below has
+  // already folded into `spent_usd`.
+  const cycleStartedAt = Date.now();
+  // The earlier of the two, so a cycle that follows one whose boundary was
+  // never reached — a park's resume — reads the verdicts that landed in between. Still read once: the
+  // boundary that reads them clears this, and every later cycle starts
+  // after that read.
+  const verdictsSince = Math.min(state.verdictsUnreadSince ?? cycleStartedAt, cycleStartedAt);
+  state.verdictsUnreadSince = verdictsSince;
+
+  // Frozen here for the same reason: the limit this cycle is spawned
+  // with is derived from it, and the two `+=` lines after the cycle
+  // returns move it. Held so the branch that reports a cycle stopped at
+  // its limit can say what that limit was rather than recomputing it
+  // from a total that now includes the cycle itself.
+  const spentGuardBeforeCycle = state.spentUSD + state.spentGuardEstUSD;
+
+  // The same fact as the event above, on the row. The event only reaches a
+  // page that is streaming this one run's log; everything that renders a
+  // run as a *row* — the runs list, the run's own stat block — reads the
+  // row, and until this was written it said `iterations = 0` for the whole
+  // of the first cycle. Cleared in the post-cycle UPDATE below, so between
+  // cycles it is null rather than naming a cycle that has already returned.
+  //
+  // `active_started_at` travels with it because a workflow instance's guard
+  // reads this run's in-flight spend and has nowhere else to learn where the
+  // cycle began — see the column's note on `RunRow`. `active_budget_usd`
+  // with it, off the same three inputs `buildArgs` is handed below, so the
+  // cap on that reading is the argv's own figure. Null on the cycles whose
+  // argv carries none: a local one (see `maxRunCostUSD` below), a Codex
+  // one, whose CLI takes no such flag, and a Claude run with no limit of its
+  // own when neither the install nor its workflow has a dollar limit.
+  db()
+    .prepare(
+      "UPDATE runs SET active_iteration = ?, active_started_at = ?," +
+        " active_budget_usd = ? WHERE id = ?",
+    )
+    .run(
+      state.iterations,
+      cycleStartedAt,
+      local || run.provider === "codex"
+        ? null
+        : cycleBudgetUSD(
+            policy.maxRunCostUSD,
+            spentGuardBeforeCycle,
+            cycleHeadroom?.leftUSD ?? null,
+          ),
+      id,
+    );
+
+  // Resolved per cycle, for the reason the sandbox policy below is: a run
+  // outlives the plugin list it started under, and each stored path is
+  // re-proved contained at the moment it is used rather than trusted from
+  // when it was switched on.
+  const plugins = enabledPluginDirs();
+  if (plugins.missing.length > 0) {
+    // On the run's own log rather than left to be inferred. An agent that
+    // stops receiving a plugin behaves exactly like one that never had it,
+    // so nothing else in this app would ever mention it.
+    log(
+      id,
+      `Enabled plugin${plugins.missing.length === 1 ? "" : "s"} not loaded for this cycle — no longer inside a workspace mount, or no longer a plugin directory: ${plugins.missing.join(", ")}`,
+    );
+  }
+  for (const broken of plugins.broken) {
+    log(
+      id,
+      `Enabled plugin not loaded for this cycle — its manifest is refused: ${broken.path} (${broken.error})`,
+    );
+  }
+
+  // Same cycle, same reason, and deliberately *not* the run-scoped
+  // `settings` a few lines up: the switch and the mount behind it are read
+  // afresh here so that both reach a run already in flight, which is what
+  // the plugin switch beside it does and what the settings page says both
+  // of them do. The contrast with `liveSpendTelemetry` is the point — that
+  // one is pinned for the run because changing it mid-run would make the
+  // run's own spend appear to jump backwards, and nothing here has that
+  // property.
+  const vaultSkill = prepareVaultSkill();
+  if (vaultSkill.kind === "unavailable") {
+    log(
+      id,
+      `Vault skill not loaded for this cycle — ${vaultSkill.reason}. This cycle answers from its own knowledge instead.`,
+    );
+  }
+
+  // Same cycle and the same argument, with one difference worth stating:
+  // this one is safe to move under a run in flight in a way the file price
+  // list next door is not. A hook is code the CLI runs, not text in the
+  // cached prefix, so an operator switching it off because a run is
+  // fighting it gets that at the next cycle and pays nothing for the
+  // change.
+  const readGuard = prepareReadGuard();
+  if (readGuard.kind === "unavailable") {
+    log(
+      id,
+      `Read guard not loaded for this cycle — ${readGuard.reason}. This cycle may re-read files it has already read.`,
+    );
+  }
+
+  // Off the segment's `settings` rather than a fresh read, unlike the read
+  // guard above: the plugin's slash commands are listed in the session's
+  // system prompt, so switching it between two cycles of one run would cost
+  // a full rewrite of the cached prefix at the resume.
+  const tokenEconomizer = tokenEconomizerFor(settings, run.provider);
+  const tokenEconomizerEnv = tokenEconomizer.kind === "ready" ? tokenEconomizer.env : {};
+  if (tokenEconomizer.kind === "unavailable") {
+    log(id, `TokenEconomizer not loaded for this cycle — ${tokenEconomizer.reason}.`);
+  } else if (tokenEconomizer.kind === "ready") {
+    const teEnv = childEnv(tokenEconomizer.env);
+    await ensureTokenEconomizerCatalog(teEnv, childCredentials());
+    // The plugin applies a deny list only to the checkout whose session
+    // produced it, and this repository's work is spread across reused
+    // worktree slots, so a slot would otherwise wait for a list of its own.
+    // Before a new session only: a resumed one meeting a changed tool list
+    // pays to write its whole cached prefix again.
+    if (
+      state.sessionId === null &&
+      run.isolation === "worktree" &&
+      settings.tokenEconomizerToolprune === "auto"
+    ) {
+      // Asked here and again by the seed once its turn in the queue comes:
+      // `te` runs in the slot and writes its settings file, and the awaits
+      // since the containment check above, the catalog's and the queue's,
+      // are where a link can have been planted there.
+      const slotStands = () => isSlotDirectory(state.workDir);
+      const seed: SlotSeed = slotStands()
+        ? await seedTokenEconomizerSlot({
+            slot: state.workDir,
+            slotStands,
+            env: teEnv,
+            credentials: childCredentials(),
+          })
+        : { kind: "slot-gone" };
+      if (seed.kind === "slot-gone") {
+        log(id, `TokenEconomizer's deny list was not copied into this checkout: ${slotGoneReason(state.workDir)}.`);
+      } else if (seed.kind === "seeded") {
+        log(
+          id,
+          `TokenEconomizer: this checkout now leaves out ${seed.tools.length} tool${seed.tools.length === 1 ? "" : "s"} this repository's runs have not used (${seed.tools.join(", ")}). \`te toolprune restore\` gives them back.`,
+        );
+      } else if (seed.kind === "failed") {
+        log(
+          id,
+          `TokenEconomizer's deny list was not copied into this checkout — ${seed.reason}. This cycle loads every tool.`,
+        );
+      }
+    }
+  }
+
+  // The board's tool surface for this cycle, or nothing at all.
+  //
+  // Read per cycle rather than fixed for the run, the read guard's rule
+  // rather than `liveSpendTelemetry`'s: an operator who has just decided an
+  // unattended agent should not be writing to their database gets that at
+  // the next cycle rather than at the next restart. What it costs is one
+  // cold prefix on that cycle, because `TASKBOARD_NOTICE` leaves the
+  // appended system prompt with it — `buildArgs` carries why that is the
+  // right way round.
+  //
+  // The **file** is per cycle even though the token it holds is per run.
+  // A cycle killed mid-flight leaves one config behind, which the `finally`
+  // below removes; a per-run file would be a live capability sitting on disk
+  // across every park and resume the run takes.
+  const taskboard = prepareRunTaskboard(id, run.provider);
+  if (taskboard.kind === "unavailable") {
+    log(
+      id,
+      `Taskboard tools not loaded for this cycle — ${taskboard.reason}. This cycle cannot complete or file a task.`,
+    );
+  }
+
+  // What this cycle may write, if anything confines it at all. Read per
+  // cycle rather than per run for the reason the containment check above is:
+  // a run outlives the policy it started under, and an operator who has
+  // just switched one on gets it at the next cycle rather than at the next
+  // restart. `workDir` and `repoRoot` are the locals the checks above
+  // re-proved, not the row: an isolated run's checkout is assigned after
+  // the row is read, and the repository root was proved only at creation.
+  const sandbox = sandboxSettings({ kind: "run", workDir: state.workDir, repoRoot });
+  const confinement = currentSandbox().state;
+  if (sandbox.kind === "unconfined" && confinement !== "none") {
+    // The one shape this can take on an install that asked for a sandbox: a
+    // path the CLI would drop from a write set, so there is no per-run set
+    // at all. Said on the run's own log rather than left to be inferred —
+    // the install-wide policy still applies and the cycle still works, which
+    // is exactly why nothing else here would ever mention it.
+    log(
+      id,
+      `No per-run write set for this cycle: ${sandbox.reason}. The install's managed sandbox policy still applies; this run is not confined to its own checkout.`,
+    );
+  }
+
+  // `adapter` is the one chosen above, off the row rather than off anything
+  // in this segment's own state, so a run picked up after a restart is
+  // spawned as what it was created as.
+  const argOptions: Parameters<CycleAdapter["buildArgs"]>[0] = {
+    prompt,
+    model: local ? local.model : run.model,
+    permissionMode: permissionMode ?? "acceptEdits",
+    resumeSessionId: state.sessionId,
+    pluginDirs: plugins.dirs,
+    // Read-only unless this run's workspace is the vault: `vaultWritableBy`.
+    vaultSkill:
+      vaultSkill.kind === "ready"
+        ? {
+            ...vaultSkill,
+            writable: vaultWritableBy(vaultSkill.vaultPath, { workDir: state.workDir, repoRoot }),
+          }
+        : null,
+    readGuardDir: readGuard.kind === "ready" ? readGuard.pluginDir : null,
+    tokenEconomizerDir: tokenEconomizer.kind === "ready" ? tokenEconomizer.pluginDir : null,
+    // On every cycle including a resumed one, `--plugin-dir`'s rule: the
+    // CLI restores no MCP config on `--resume`, so a version of this that
+    // passed it once would leave cycle two of every run without the board
+    // and nothing would say so.
+    taskboard:
+      taskboard.kind === "ready"
+        ? { mcpConfigPath: taskboard.mcpConfigPath }
+        : taskboard.kind === "headers"
+          ? { mcpUrl: MCP_SELF_URL, headersPath: taskboard.headersPath }
+          : null,
+    isolated: run.isolation === "worktree",
+    // On every cycle including a resumed one, for `--plugin-dir`'s reason
+    // and with a sharper edge: the CLI restores no `--allowedTools` on
+    // `--resume`, so a version of this that granted once would leave cycle
+    // two of a run unable to invoke a tool cycle one used — and the symptom
+    // is a permission refusal inside a tool call, which reads as the model
+    // choosing not to do the thing.
+    //
+    // Install-wide and never per run: `14-stack-object-model.md` §7 found
+    // all three doors a per-run selector could attach to closed by name,
+    // and the narrowing that matters is the stack author's `deny`.
+    stackGrants: stackGrants(),
+    // Read per cycle, `taskboardForRuns`' rule: switching it off reaches a
+    // run in flight at its next cycle rather than at its next start.
+    codexNetworkAccess: getSettings().codexNetworkAccess,
+    // Written out as the guard's own expression rather than passed as one
+    // number, because `buildArgs` is where the subtraction is tested and
+    // because the two halves have to be read together: this is the figure
+    // the pre-cycle check compared a few lines up, not `runs.spent_usd`.
+    // Never on a local cycle: `--max-budget-usd` would be enforced against
+    // Claude Code's price for a model it cannot price, which ends a cycle
+    // on a figure nobody was charged.
+    maxRunCostUSD: local ? null : policy.maxRunCostUSD,
+    spentGuardUSD: spentGuardBeforeCycle,
+    // Null for a local cycle for the reason above, which `cycleHeadroom`
+    // already is.
+    headroomUSD: cycleHeadroom?.leftUSD ?? null,
+    // The run's own frozen copy, so every cycle — including one a restart
+    // picks up hours later — opens as exactly the agent the operator started
+    // it with, whatever has happened to the registry since. A copy rather
+    // than an id is what makes that true, and it matters more now than it
+    // did while the definition was merely being offered: an agent deleted
+    // between cycle 3 and cycle 4 would leave cycle 4 selecting a name
+    // nothing defines, which the CLI refuses at the spawn.
+    agent: parseRunAgent(run.agent),
+    // The row's own copy, on every cycle including a resumed one — the same
+    // shape as `--plugin-dir` above and for a second reason on top of it.
+    // `--resume` restores no `--append-system-prompt`, so a cycle that
+    // omitted this would simply stop being told what a file costs; and
+    // regenerating it here instead of reading it would change the cached
+    // prefix mid-run, which costs more than the notice saves. Never
+    // `fileCostNotice(...)` at this line.
+    fileCostNotice: run.file_cost_notice,
+    // The row's own copy, for the price list's reason and never recomputed
+    // here: the CLI restores no `--append-system-prompt` on `--resume`, and a
+    // reading taken now rather than at creation could differ from the one
+    // cycle one was spawned with.
+    tmpdirNotice: run.tmpdir_notice,
+    // Off the same `settings` read every prompt on this run comes from, so
+    // it is fixed for the segment rather than per cycle. It changes only
+    // what reaches the log — it is not a capability, nothing acts on it,
+    // and the guards are unaffected either way.
+    forwardSubAgentText: settings.forwardSubAgentText,
+    // Off the same segment-fixed `settings` read, and from nowhere else on
+    // purpose: no proposal, template, agent or workflow node carries an
+    // effort, so nothing the orchestrator chat writes can move it. A local
+    // run reads its own field; `cycleEffort` says why.
+    effort: cycleEffort(run.provider, settings),
+    // Codex's own scale, from the same segment-fixed read and for the
+    // same reason; `buildArgs` ignores it and `buildCodexArgs` ignores
+    // `effort`, so neither level can reach the other CLI.
+    codexEffort: settings.codexRunEffort,
+    // Inside the argv the adapter builds rather than appended to it after
+    // the fact, which is where it used to be. The paths are the same for
+    // every provider and the flag that carries them is not — a `--settings`
+    // overlay for Claude Code, a repeated `--add-dir` for Codex — so a push
+    // out here put a flag `codex exec` rejects on every Codex spawn.
+    //
+    // And not quite the same paths: Codex's sandbox builds mount points
+    // inside every root it is given, so its list is reshaped rather than
+    // copied — see `codexWritableRoots` for the three entries it changes.
+    writableRoots:
+      run.provider === "codex"
+        ? codexWritableRoots(sandbox, agentWritableStackStateDirs())
+        : sandboxWritableRoots(sandbox, confinement),
+    // Off the Claude write set and withheld with it. Per cycle for the
+    // write set's reason, and for the vault's: the skill is re-proved each
+    // cycle, and a cycle without it has no vault to read back.
+    readBoundary: cycleReadBoundary({
+      workspaceRoots: WORKSPACE_SLOT_PATHS,
+      writableRoots: sandboxWritableRoots(sandbox, confinement),
+      workDir: state.workDir,
+      repoRoot: run.repo_root,
+      folderRepo: run.folder_repo,
+      vaultPath: vaultSkill.kind === "ready" ? vaultSkill.vaultPath : null,
+      // At spawn, so an entry made later in the cycle stays readable to it
+      // until the next cycle's listing. A listing that throws ends the run
+      // rather than spawning a cycle with a boundary nobody checked.
+      listDirectory: (dir) => fs.readdirSync(dir, { withFileTypes: true }),
+    }),
+    // On every cycle, sandbox or none: the checkout's own
+    // `.claude/settings.json` can otherwise send this cycle's credential,
+    // and the usage figures, to a host the repository names.
+    // `PINNED_CYCLE_ENV` has the measurements.
+    envPins: cycleEnvPins(cycleEnv({}, null)),
+    // The same temporary directory `writeSet` names, and for the same
+    // reason in the file tools' terms: it is where scratch goes, and the
+    // overlay refuses every file-tool write outside a working directory.
+    scratchDir: os.tmpdir(),
+    // Ignored by Claude Code, which has no such flag. See `runIteration`
+    // for why the file is preferred over the stream where it exists, and
+    // why it is removed before the spawn rather than after the read.
+    lastMessageFile: lastMessageFileFor(id),
+    // The same path `runIteration` spawns in, below. Claude Code takes its
+    // workspace from `cwd`, so the path needs no flag for that; for an
+    // isolated run `buildArgs` also passes it as `--project-config-root`,
+    // so a linked worktree does not read its main checkout's untracked
+    // `.claude/` (`docs/agent/security/project-config-discovery.md`).
+    // `codex exec` resolves its workspace — and therefore what
+    // `workspace-write` grants — from `-C`.
+    workDir: state.workDir,
   };
 
-  /**
-   * Park on the stacks this run is waiting to be answered about.
-   *
-   *
-   * The caller sets `finalStatus`, where the compiler can see it: TypeScript
-   * does not widen a narrowed `let` for an assignment inside a closure, so the
-   * ending's `waiting-for-stack` branches would no longer typecheck.
-   */
-  const parkForStack = (asked: StackWaitRequest[]) => {
-    // `reportedDone`'s trap from the `needs-review` branch: hydrated from the
-    // row, so a break that does not clear it writes a stale DONE.
-    reportedDone = false;
-    // Refunded on `guard_refunds`' terms and for the default cap's sake —
-    // see `MAX_STACK_WAITS_PER_RUN`. `request_stack` refuses at the bound,
-    // so a charged park is reachable only for a run attached before it.
-    if (stackWaits < MAX_STACK_WAITS_PER_RUN) iterations -= 1;
-    stackWaits += 1;
-    // The fact and nothing else: the run page's card already says what
-    // the wait means, and the log and the lists need which stack.
-    stopReason = `Asked for ${asked
-      .map((wait) => `${wait.name} (${wait.binaries.join(", ")})`)
-      .join("; ")}.`;
-    log(id, stopReason);
+  // A local cycle's Pi: its own config directory, written now, and the
+  // sandbox its whole process runs in, built from the same write set and
+  // read boundary a Claude cycle's `Bash` is handed above. Declared out
+  // here so the `finally` below removes the directory on every path.
+  let piDir: PiCycleDir | null = null;
+  if (adapter === PI_ADAPTER && local) {
+    const writableRoots = argOptions.writableRoots ?? null;
+    const managed = currentManagedConfinement();
+    const refusal = piSandboxRefusal({ confinement, restrictsEgress: managed.restrictsEgress, writableRoots });
+    if (refusal || writableRoots === null) {
+      throw new Error(`Refusing to spawn a local-model work cycle: ${refusal ?? "it has no write set"}`);
+    }
+    const standing = state.sessionId === null ? null : piSessionStanding(id, state.sessionId, state.workDir);
+    if (standing !== null && standing.kind !== "resumable") {
+      // Checked before the prompt on a segment's first cycle; this is a
+      // session that vanished, or whose directory moved, between two cycles
+      // of one segment. Refused rather than started fresh: the prompt
+      // already built is a continuation, and answered with no conversation
+      // behind it the cycle would do something nobody asked for.
+      throw new Error(
+        standing.kind === "elsewhere"
+          ? `Refusing to spawn a local-model work cycle: Pi recorded session ${state.sessionId} in ${standing.cwd} and would work there rather than in ${state.workDir}.`
+          : `Refusing to spawn a local-model work cycle: Pi's session ${state.sessionId} is no longer in ${PI_SESSIONS_DIR}.`,
+      );
+    }
+    const sessionFile = standing?.kind === "resumable" ? standing.file : null;
+    piDir = preparePiCycleDir({
+      runId: id,
+      signIn: local.signIn,
+      model: local.model,
+      placeholderToken: LOCAL_TOKEN_PLACEHOLDER,
+      mcpToken: taskboard.kind === "pi" ? taskboard.token : null,
+      appendedPrompt: piSystemPrompt(argOptions, taskboard.kind === "pi"),
+      gateRules: piGateRules(piCycleDenials(argOptions)),
+      skippedRules: piSkippedRuleNames,
+    });
+    argOptions.pi = piCycleArgs({
+      piDir,
+      sessionFile,
+      writableRoots,
+      readBoundary: argOptions.readBoundary ?? null,
+      vault: argOptions.vaultSkill ?? null,
+      readsOnly: argOptions.permissionMode === "plan" || argOptions.permissionMode === "default",
+      managed,
+    });
+  }
+  const args = adapter.buildArgs(argOptions);
+
+  return {
+  prompt,
+  handed,
+  cycleStartedAt,
+  verdictsSince,
+  spentGuardBeforeCycle,
+  local,
+  codexHomeEnv,
+  adapter,
+  launcher,
+  taskboard,
+  piDir,
+  args,
+  tokenEconomizerEnv,
+  };
+}
+
+/**
+ * The built cycle, run: the child's result, what the child left on disk, and the
+ * session id it was asked to resume, frozen at the spawn because the stream may
+ * move the run's session while it runs.
+ */
+interface CycleRun extends CycleBuild {
+  resumeTarget: string | null;
+  usedResume: boolean;
+  res: IterationResult;
+  codexCycleEnd: ReturnType<typeof endCodexCycle>;
+}
+
+/**
+ * Run the child: the live registrations, the last refusals re-checked with no `await`
+ * between them and the spawn, the spawn, and the cleanup in the `finally`. Returns
+ * null when a Stop landed at the spawn.
+ */
+async function spawnCycle(state: RunState, segment: Segment, build: CycleBuild, guards: CycleGuards): Promise<CycleRun | null> {
+  const { id, run } = state;
+  const { settings, policy, liveSpendTelemetry, github, repoRoot, repoPathFor } = segment;
+  const { grantedCycles } = guards;
+  const { handed, cycleStartedAt, local, codexHomeEnv, adapter, launcher, taskboard, piDir, args, tokenEconomizerEnv } = build;
+  // Captured before the spawn, because `adoptSession` may move `sessionId`
+  // while the child is still running.
+  const resumeTarget = state.sessionId;
+  const usedResume = resumeTarget !== null;
+
+  // A Codex cycle's running tokens and context come off its session
+  // rollout as it is written (`codexRollout.ts`). Begun before the spawn,
+  // so a resumed thread's earlier cycles are behind the line this cycle's
+  // reading starts from and are never counted again.
+  if (run.provider === "codex") beginCodexCycle(id, resumeTarget);
+
+  // Registered for exactly as long as a child exists. The closure reads the
+  // run's state object, which the loop's phases mutate in place — no database
+  // round trip, no second copy of progress.
+  //
+  // `spentUSD` and `spentTokens` are *not* among the things that move while
+  // it is registered: both come from the CLI's terminal `result` event,
+  // folded in by the settle after this phase returns, which is after the
+  // `finally` below removed this entry. They are the completed cycles' total
+  // and nothing else. The in-flight cycle is added from telemetry, which is
+  // the only source that reports one run's spend before that run's cycle
+  // ends — bounded by `cycleStartedAt` so the cycles that already reported
+  // through `result` are not counted twice.
+  if (policy.enforcement !== "between-cycles") {
+    liveGuards.set(id, {
+      policy,
+      progress: () => {
+        // A Codex cycle exports no telemetry; its in-flight tokens are its
+        // rollout's, and its money is nothing, never a guess.
+        const inFlight = liveSpendTelemetry
+          ? telemetrySpendSince(id, cycleStartedAt)
+          : run.provider === "codex"
+            ? codexInFlightSpend(id)
+            : NO_TELEMETRY_SPEND;
+        return {
+          // The loop increments before it spawns, so the cycle in flight is
+          // the one the pre-cycle guard has just authorised. Reporting it as
+          // already used would make the first live tick kill it immediately.
+          iterations: state.iterations - 1,
+          // Reported spend stays what the CLI itself measured, so the run
+          // page never shows an estimate as the run's cost.
+          spentUSD: state.spentUSD,
+          spentTokens: state.spentTokens,
+          spentGuardUSD: state.spentUSD + state.spentGuardEstUSD + inFlight.costUSD,
+          spentGuardTokens: state.spentTokens + state.spentEstTokens + inFlight.tokens,
+          startedAt: state.startedAt,
+          pausedMs: state.pausedMs,
+          // Without it a granted cycle reads as over its cap, and since
+          // `iterations` is checked first and is not live-enforceable, the
+          // tick would skip the run — leaving that cycle's spend and time
+          // unguarded mid-flight.
+          grantedCycles,
+        };
+      },
+    });
+    startLiveTicker();
+  }
+
+  // Unconditional, unlike the block above: the occupancy series is a
+  // reading of every run, not an opt-in about budgets.
+  contextWatches.set(id, { sessionId: () => state.sessionId, iteration: () => state.iterations });
+  startLiveTicker();
+
+  let res: IterationResult;
+  // What the rollout recorded of this cycle, taken in the `finally` below so
+  // it is read once the child is gone and used after `res` says whether
+  // Codex reported the cycle itself.
+  let codexCycleEnd: ReturnType<typeof endCodexCycle> = null;
+  try {
+    // The slot again, with no `await` between this and the spawn: the
+    // containment check in the build came before a Codex cycle's home, the
+    // TokenEconomizer catalog and the seed's install-wide queue, and through
+    // a link planted in any of them the child would work with `acceptEdits`
+    // in the link's target under a write set made from the slot's path.
+    // Inside the `try` so the `finally` below takes down what was set up for
+    // a child that never existed, and refunded first, because this and the
+    // containment checks after it are below the increment and the clears
+    // (the comment above `stillContained` says why they cannot sit above).
+    //
+    // A stop first, `preSpawn`'s promise kept across the build's awaits: the
+    // seed's queue alone can hold a cycle for minutes, and a Stop in
+    // them was told "cancelled" and then billed the whole cycle, applied
+    // only at its end. Ahead of the refusals, so a run the operator stopped
+    // ends `stopped` rather than as a containment failure.
+    const stoppedBeforeSpawn = interrupts.get(id);
+    if (stoppedBeforeSpawn) {
+      state.iterations -= 1;
+      handBack(state, handed);
+      applyInterrupt(state, stoppedBeforeSpawn);
+      return null;
+    }
+    if (run.isolation === "worktree" && !isSlotDirectory(state.workDir)) {
+      state.iterations -= 1;
+      handBack(state, handed);
+      throw new Error(
+        `Refusing to spawn this work cycle: ${slotGoneReason(state.workDir)}. It was not spawned, so it was not counted against the run's limit.`,
+      );
+    }
+    // `stillContained`'s two checks again, for every run: an isolation-off
+    // run's `workDir` is its folder, which nothing above re-proves after
+    // the awaits, and `ensureSandboxMountPoints` makes and re-owns a
+    // `.claude/` as root in whatever a link there points at. Caught rather
+    // than thrown through, so the refund is taken before the refusal.
+    let workDirMoved: string | null = null;
+    try {
+      const resolved = resolveWorkspaceFolder(state.workDir, describeFolder(state.workDir).mountId);
+      if (resolved !== state.workDir) workDirMoved = `it now resolves to ${resolved}`;
+    } catch (err) {
+      workDirMoved = err instanceof Error ? err.message : String(err);
+    }
+    if (workDirMoved !== null) {
+      state.iterations -= 1;
+      handBack(state, handed);
+      throw new Error(
+        `Refusing to spawn this work cycle: its working directory ${state.workDir} changed underneath the run (${workDirMoved}). It was not spawned, so it was not counted against the run's limit.`,
+      );
+    }
+    if (repoRoot !== null && repoPathFor(repoRoot) !== repoRoot) {
+      state.iterations -= 1;
+      handBack(state, handed);
+      throw new Error(
+        `Refusing to spawn this work cycle: its repository root ${repoRoot} changed underneath the run. It was not spawned, so it was not counted against the run's limit.`,
+      );
+    }
+    res = await runIteration(
+      id,
+      state.workDir,
+      args,
+      adapter,
+      launcher,
+      liveSpendTelemetry,
+      // Off the same `settings` read the prompts come from, so it is fixed
+      // for this stretch of work rather than moving under a cycle already
+      // in flight — `forwardSubAgentText`'s rule one argument over.
+      cycleSilenceMs(settings.maxCycleSilenceMinutes),
+      (sid) => {
+        // A resume that comes back under a different id is recorded rather
+        // than treated as a failure: which of the two Claude Code reports
+        // for a `--resume` is its business, and this app has never observed
+        // it against a real CLI. What is not acceptable is adopting it
+        // silently — every later cycle resumes whatever landed here, and a
+        // run that quietly changed conversation looks, from outside,
+        // exactly like one that restarted.
+        if (resumeTarget && sid !== resumeTarget && state.sessionId === resumeTarget) {
+          log(id, changedSessionNotice(run.provider, resumeTarget, sid));
+        }
+        adoptSession(state, sid);
+        if (run.provider === "codex") noteCodexThread(id, sid);
+      },
+      run.isolation === "worktree",
+      github.token,
+      local ? currentManagedConfinement().credentialEnvVars : null,
+      // The baseline `cycleSpendOf` banks this cycle against below, handed
+      // over so the feed's "cycle done" row agrees with it.
+      resumeTarget !== null && state.sessionCostUSD !== null
+        ? { sessionId: resumeTarget, costUSD: state.sessionCostUSD }
+        : null,
+      // Worked out at the spawn, where the remainder of a time limit is
+      // known, and never for Codex, whose CLI has no such wait. `startedAt`
+      // and `pausedMs` are the very figures the duration guard reads.
+      run.provider === "codex" || run.provider === "local"
+        ? null
+        : backgroundWaitCeiling({
+            operatorValue: operatorBackgroundWait(process.env),
+            maxDurationMinutes: policy.maxDurationMinutes,
+            startedAt: state.startedAt,
+            pausedMs: state.pausedMs,
+            now: Date.now(),
+          }).value,
+      tokenEconomizerEnv,
+      codexHomeEnv,
+    );
+  } finally {
+    liveGuards.delete(id);
+    contextWatches.delete(id);
+    // The last reading of a Codex cycle, so one shorter than the tick that
+    // samples it still leaves a point on the run's context chart.
+    if (run.provider === "codex") {
+      codexCycleEnd = endCodexCycle(id);
+      if (codexCycleEnd) {
+        sampleCodexContext(
+          id,
+          state.iterations,
+          codexCycleEnd.reading,
+          codexCycleEnd.advanced,
+          codexCycleEnd.freshThread,
+        );
+      }
+    }
+    // The child is gone by here on every path this `finally` is reached by,
+    // including a kill, so the file has no reader left. The token inside it
+    // outlives the cycle — it is the run's, revoked in the loop's own
+    // `finally` — which is exactly why the file must not: a config left on
+    // disk is a live capability a sibling agent sharing this uid could read.
+    if (taskboard.kind === "ready") removeMcpConfig(taskboard.mcpConfigPath);
+    if (taskboard.kind === "headers") removeMcpConfig(taskboard.headersPath);
+    if (piDir) {
+      const left = releasePiCycleDir(piDir.dir);
+      if (left) log(id, `After this local work cycle: ${left}`);
+    }
+    // After `endCodexCycle`, which reads the rollout through the shared
+    // home rather than this one. A cycle that started a thread keeps its
+    // home as the anchor of the path Codex recorded for it, which a resume
+    // looks the thread up by (`releaseCodexCycleHome`).
+    if (run.provider === "codex") {
+      const left = await releaseCodexCycleHome(id, state.sessionId !== resumeTarget);
+      if (left) log(id, `After this Codex work cycle: ${left}`);
+    }
+  }
+  return { ...build, resumeTarget, usedResume, res, codexCycleEnd };
+}
+
+/**
+ * The run cycle with its cost folded in: the figures the next cycle and the ending
+ * ladder read that this one produced.
+ */
+interface CycleSettle extends CycleRun {
+  sessionCostBeforeCycle: number | null;
+  startupSentence: string | null;
+  madeNoApiCall: boolean;
+  cycleSpend: ReturnType<typeof cycleSpendOf>;
+}
+
+/**
+ * Fold the cycle's cost into the run: the spend and the reconciled estimates, the
+ * row, and the compaction the conversation took.
+ */
+async function settleCycle(state: RunState, segment: Segment, inFlight: CycleRun): Promise<CycleSettle> {
+  const { id, run } = state;
+  const { liveSpendTelemetry } = segment;
+  const { res, resumeTarget, usedResume, codexCycleEnd, cycleStartedAt, args, local } = inFlight;
+  state.cyclesThisSegment += 1;
+  state.lastExit = res.exitCode;
+  await stampCycleCommits(id, run, state.workDir, local ? local.model : run.model);
+
+  // What this cycle cost, as against what its session has cost so far.
+  // `res.costUSD` is the running total from the first cycle onwards, so
+  // every reader below takes `cycleSpend.costUSD` instead.
+  const cycleSpend = cycleSpendOf({
+    sessionCostUSD: state.sessionCostUSD,
+    resumedSessionId: resumeTarget,
+    reportedSessionId: res.sessionId,
+    reportedUSD: res.costUSD,
+  });
+  const sessionCostBeforeCycle = state.sessionCostUSD;
+  state.sessionCostUSD = cycleSpend.sessionCostUSD;
+
+  // Claude Code only: the startup shapes are measured on that CLI (a Codex
+  // startup failure is unmeasured). Asked here and not where the exit is
+  // handled, because the refund below reads it too and so does
+  // `incompleteIteration`.
+  const startupSentence =
+    run.provider === "codex" || run.provider === "local" ? null : startupFailureSentence(res);
+  // Whether the CLI refused before it called the API, so the cycle the loop
+  // charged at the spawn is handed back. `refusedWithoutApiCall` has the
+  // measurements and the conditions.
+  const madeNoApiCall = refusedWithoutApiCall(
+    res,
+    cycleSpend.costUSD,
+    startupSentence,
+    usedResume,
+  );
+
+  // Say so when the live spend guard was blind. Exporting is configured by
+  // `telemetryEnv`, but nothing guarantees the records arrive — an ingest
+  // that fails leaves `telemetrySpendSince` returning zero, and a guard
+  // reading zero refuses nothing while looking exactly like a guard that
+  // was simply never reached. Checked here because this is the first point
+  // with something to compare against: the CLI's own figure for the cycle
+  // the ticker was watching.
+  if (liveSpendTelemetry && res.sawResult && cycleSpend.costUSD > 0) {
+    const reported = telemetrySpendSince(id, cycleStartedAt);
+    if (reported.requests === 0) {
+      log(
+        id,
+        `This work cycle cost $${cycleSpend.costUSD.toFixed(2)} and reported no telemetry, so the live spending limit had nothing to read while it ran. It was enforced between cycles only.`,
+      );
+    }
+  }
+
+  // **Whether this cycle's spend is a measurement at all.** Claude Code
+  // reports `total_cost_usd` and this app records it as fact; `codex exec`
+  // reports token counts and no money, so `res.costUSD` is a zero that means
+  // "not known" rather than "nothing". The two must not be added together —
+  // `docs/agent/architecture.md` forbids summing populations — and the
+  // difference between them is invisible in the number itself, which is why
+  // it is asked here rather than inferred anywhere downstream.
+  const spendIsMeasured = providerRecordsSpend(run.provider);
+
+  // The `+=` is unchanged for a provider that measures, and skipped for one
+  // that does not. Adding a zero would be arithmetically identical and is
+  // still not what happens: `runs.spent_usd` is a figure the run page and
+  // the repository rollups present as measured, and a run whose every cycle
+  // added an unmeasured zero would read as one that has been watched and
+  // found to cost nothing. `stopReason` below says so in words instead.
+  if (spendIsMeasured) state.spentUSD += cycleSpend.costUSD;
+  // Tokens *are* measured on both — `turn.completed.usage` is counts and
+  // nothing else — so this is unconditional and is the only figure a Codex
+  // run reports about its own consumption.
+  state.spentTokens += res.tokens;
+  // Assigned rather than latched, unlike `incompleteIteration` below: what
+  // the next cycle would inherit is what *this* cycle ended on, and a cycle
+  // that reported no usage at all leaves the previous reading standing
+  // rather than resetting it — `startsFresh` refuses on a zero either way,
+  // and the last real reading is the better guess of the two.
+  if (res.contextTokens > 0) state.lastContextTokens = res.contextTokens;
+  // Latched, not assigned: a cycle that died before reporting its cost
+  // leaves the run's total understated for the rest of the run, and a
+  // later cycle that reports normally does not undo that.
+  //
+  // Not for a cycle that provably called no API: a startup failure told by
+  // an empty stdout reports no result either, and "this run's spend is
+  // understated" beside "this work cycle did not call the API" is a
+  // contradiction an operator reads one sentence apart.
+  state.incompleteIteration ||= !res.sawResult && !madeNoApiCall;
+  // No `sessionId = res.sessionId` here: the stream callback above already
+  // adopted it, the moment it was reported rather than once the cycle
+  // returned. Re-reading it from the result would be a second write path
+  // saying the same thing later.
+
+  // The cycle died before Claude Code reported what it cost, so the two
+  // `+=` lines above added nothing. Recover an estimate from the transcripts;
+  // it is held apart from `spent_usd` and reported as an estimate.
+  //
+  // Two figures, and which one goes where is the point: `costUSD` is what
+  // the run reports and what `spent_usd_est` stores, `costGuardUSD` is what
+  // the next pre-cycle check and the next `--max-budget-usd` remainder are
+  // computed from. They differ wherever `guardCostOf` prices dearer than
+  // `costOf`, and the unpriced model is the case where taking the first for
+  // both leaves the guard at zero.
+  //
+  // Gated on the provider too, and not only for tidiness: it reads Claude
+  // Code's own transcripts under `CLAUDE_HOME`, keyed by session id. A Codex
+  // run's session id names a thread in `$CODEX_HOME/sessions`, which this
+  // scan does not look at, so it would answer "no transcripts, therefore no
+  // spend" — a nothing that is indistinguishable from a measurement.
+  //
+  // **A Codex cycle has the same hole and a different way to fill it.**
+  // `turn.completed` is the only thing that put its tokens in `spentTokens`
+  // above, so a cycle the live `run_tokens` guard killed, that Stop or the
+  // silence deadline ended, or that ended in `turn.failed`, added nothing
+  // although its rollout had recorded every request. `maxRunTokens` is the
+  // one spending guard a Codex run has and it is read from
+  // `spentTokens + spentEstTokens`, so a run stopped at 120,500 tokens of a
+  // 100,000 limit crossed it again on every reopen. The rollout's running
+  // total is the figure `turn.completed` would have carried, and it goes
+  // where Claude's reconciled estimate goes — apart from the reported
+  // column, which stays what Codex itself said — and into the guard.
+  if (
+    !res.sawResult &&
+    run.provider === "codex" &&
+    codexCycleEnd !== null &&
+    codexCycleEnd.reading.tokens > 0
+  ) {
+    state.spentEstTokens += codexCycleEnd.reading.tokens;
+    state.loop.reconciled += 1;
+    log(
+      id,
+      `Codex ended this work cycle before it reported its usage, so ${codexCycleEnd.reading.tokens.toLocaleString()} tokens are counted from the thread's session log rather than reported.`,
+    );
+  }
+  if (!res.sawResult && spendIsMeasured) {
+    const recovered = await reconcileKilledCycle(state.sessionId, cycleStartedAt);
+    if (recovered) {
+      state.spentEstUSD += recovered.costUSD;
+      state.spentGuardEstUSD += recovered.costGuardUSD;
+      state.spentEstTokens += recovered.tokens;
+      state.loop.reconciled += 1;
+    }
+  }
+
+  db()
+    .prepare(
+      "UPDATE runs SET iterations = ?, spent_usd = ?, spent_tokens = ?," +
+        " spent_usd_est = ?, spent_tokens_est = ?, session_id = ?," +
+        " session_cost_usd = ?, done_retriggers = ?, active_iteration = NULL," +
+        " active_started_at = NULL, active_budget_usd = NULL WHERE id = ?",
+    )
+    .run(
+      state.iterations,
+      state.spentUSD,
+      state.spentTokens,
+      state.spentEstUSD,
+      state.spentEstTokens,
+      state.sessionId,
+      state.sessionCostUSD,
+      state.doneRetriggers,
+      id,
+    );
+
+  // Did the CLI summarise this run's conversation while the cycle ran?
+  //
+  // Read here rather than watched for, and after the row is written rather
+  // than before it. The CLI compacts a `-p` session unprompted. 2.1.319's
+  // stream does announce it (`system:status`, then a
+  // `system:compact_boundary` carrying no `version` and no `timestamp`;
+  // measured 2026-11-08), but only the transcript's `compact_boundary`
+  // record names the CLI version `compactionNotice` compares against, and
+  // the timestamp this read is bounded by — so this is a reading of a
+  // completed compaction, arriving a couple of minutes after the fact, and not a
+  // warning that one is about to happen. Nothing here acts on it: no
+  // threshold, no flag, no guard, no `sessionId` cleared. A `PreCompact`
+  // hook is the only way to learn it in advance and nothing in this app
+  // needs to, because nothing here is allowed to intervene.
+  //
+  // After the cycle has returned, which is what makes the file complete:
+  // a turn only reaches a transcript when Claude Code flushes it, and by
+  // this point the child has exited. Bounded by `cycleStartedAt` so a
+  // resumed session's copied-forward boundaries are not re-reported at the
+  // end of every later cycle — `reconcileKilledCycle`'s bound, for its
+  // reason.
+  //
+  // Before the interrupt check below, so a cycle an operator stopped still
+  // says what happened to its conversation. An interrupt landing during
+  // this read is still caught: the check reads `interrupts` afterwards.
+  try {
+    const compactions = await readCompactions(state.sessionId, {
+      from: cycleStartedAt,
+      to: Date.now(),
+    });
+    if (compactions.length > 0) {
+      // Off this cycle's own argv rather than a list of what this app
+      // injects, so a cycle spawned without plugins reports no skills and a
+      // future flag reports itself as unclassified.
+      const injections = injectionFates(args);
+      for (const boundary of compactions) {
+        log(id, compactionNotice(boundary, injections), {
+          compaction: {
+            trigger: boundary.trigger,
+            preTokens: boundary.preTokens,
+            postTokens: boundary.postTokens,
+            durationMs: boundary.durationMs,
+            cliVersion: boundary.cliVersion,
+          },
+        });
+      }
+    }
+  } catch (err) {
+    // Said rather than swallowed, and it does not fail the cycle. A read
+    // that returned nothing quietly would be indistinguishable from a
+    // conversation that was never compacted, which is the exact failure
+    // this whole reading exists to remove.
+    log(
+      id,
+      `Could not read this run's transcript for compactions: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+  return { ...inFlight, sessionCostBeforeCycle, startupSentence, madeNoApiCall, cycleSpend };
+}
+
+/**
+ * The end-of-cycle ladder: the interrupt the cycle took, the budget wall, the
+ * refusals, the exit code, the stack wait, and the agent's own verdicts. The
+ * placement of each rung is the rule in docs/agent/run-lifecycle. Returns false
+ * once the run has ended, true to work the next cycle.
+ */
+async function decideCycleOutcome(state: RunState, segment: Segment, guards: CycleGuards, settled: CycleSettle): Promise<boolean> {
+  const { id, run } = state;
+  const { policy } = segment;
+  const { snapshot, grantedCycles, cycleHeadroom } = guards;
+  const { res, resumeTarget, usedResume, sessionCostBeforeCycle, startupSentence, madeNoApiCall, cycleSpend, handed, verdictsSince, spentGuardBeforeCycle } = settled;
+  // Before the exit-code test, because a killed child closes with a null
+  // code that reads as -1. Judging that as a crash would file every stop —
+  // operator or guard — as a red `failed` run.
+  const postCycle = interrupts.get(id);
+  if (postCycle) {
+    applyInterrupt(state, postCycle);
+    // A cycle the live guard cut short is refunded to the counter: the
+    // resume continues this same conversation rather than starting fresh
+    // work, and charging it would mean `live-resume` with a single work
+    // cycle could only park and then stop at `cycles` without ever
+    // finishing. Only here — `applyInterrupt`'s other two call sites run
+    // *before* the increment in the build, and refunding there would discount a
+    // cycle that completed.
+    //
+    // Bounded by `MAX_PAUSES_PER_RUN`, counted on the row and written with
+    // `iterations` in the ending below, because every cut ends a segment
+    // and a local would restart at zero each time. It used to be bounded by
+    // nothing: a run whose cycle is longer than its guard's share of a
+    // window was cut and refunded every window, never reached its cycle
+    // cap, and parked for ever. Past the bound the cut cycle stays charged,
+    // so guard cuts add at most that many billed invocations to what
+    // `maxIterations` buys.
+    if (postCycle.pause && state.guardRefunds < MAX_PAUSES_PER_RUN) {
+      state.guardRefunds += 1;
+      state.iterations -= 1;
+    } else if (
+      postCycle.pause &&
+      policy.maxIterations !== null &&
+      state.iterations >= policy.maxIterations + grantedCycles
+    ) {
+      // A charged cut that reaches the cap is a run that can never work
+      // again, so it ends here, on the verdict the pre-cycle guard and
+      // `sweepPaused` would both reach. Parked, it held its folder and its
+      // checkout for up to a whole 5-hour window before the sweeper read
+      // that verdict, and everything queued behind it waited that long for
+      // a run that was already over. `grantedCycles` is this pass's figure,
+      // the one that admitted the cycle just cut.
+      state.stopReason = cycleCapReason(policy.maxIterations, grantedCycles);
+      state.finalStatus = "stopped";
+      state.endingCode = "cycle_cap";
+      log(id, state.stopReason);
+    }
+    return false;
+  }
+
+  // This run's own spending limit, reached inside the cycle rather than
+  // between two of them. The ordering is load-bearing in both directions.
+  //
+  // *After* the interrupt check, because an operator stop or a guard kill
+  // that landed while this cycle was finishing is a decision this app made
+  // about the run, and the first interrupt wins everywhere else too.
+  //
+  // *Before* the refusal test, and that is the expensive one to get wrong.
+  // The CLI latches its own summary of a non-success `result` into
+  // `apiError`, so this cycle arrives at that test carrying a sentence
+  // about a budget — and `isUsageLimit` matches "reached your … limit"
+  // loosely on purpose, because the provider's own wall labels its windows
+  // per model and per window. A limit this app handed over would then be
+  // read as the subscription allowance running out, and under `live-resume`
+  // the run would park and wait hours for an allowance to refill that has
+  // nothing to do with why it stopped. `isUsageLimit` excludes `spend` and
+  // `credit` by name for that reason; it cannot also exclude every wording
+  // of a budget, and it should not have to when the CLI states the cause in
+  // a field.
+  //
+  // Not a failure and not a retry: the cycle did the work it could afford,
+  // reported its cost through `result` like any other, and stopping is the
+  // whole point. `stopped` is the word the pre-cycle `run_cost` verdict
+  // already ends a run with, and the cycle stays charged to `iterations`
+  // because it happened.
+  if (res.subtype === "error_max_budget_usd") {
+    // Which limit the cycle was handed, asked the way `buildArgs` decided
+    // it: a run with $95 of its own limit left under an install with $5 left
+    // was stopped at the install's, and naming its own would send the
+    // operator to raise a limit that did not bind.
+    const cutAtHeadroom =
+      cycleHeadroom !== null &&
+      cycleBudgetIsHeadroom(policy.maxRunCostUSD, spentGuardBeforeCycle, cycleHeadroom.leftUSD)
+        ? cycleHeadroom
+        : null;
+    state.stopReason = cutAtHeadroom
+      ? `This work cycle was given the $${cutAtHeadroom.leftUSD.toFixed(
+          2,
+        )} left of ${
+          cutAtHeadroom.scope === "install"
+            ? "the install's rolling spending limit"
+            : "this workflow's spending limit"
+        } of $${cutAtHeadroom.limitUSD.toFixed(2)}, and Claude Code stopped it there.`
+      : policy.maxRunCostUSD !== null
+        ? `This work cycle was given what was left of this run's $${policy.maxRunCostUSD.toFixed(
+            2,
+          )} spending limit after the $${spentGuardBeforeCycle.toFixed(
+            2,
+          )} already spent, and Claude Code stopped it there.`
+        : "Claude Code stopped this work cycle at a spending limit of its own.";
+    // Into the log as well as onto the row. Every other way a run ends puts
+    // a sentence in the stream — a refusal emits `error`, a tripped guard
+    // emits `budget` — and a run that simply changed status with the reason
+    // only on the row reads, in the pane the operator is watching, like a
+    // cycle that stopped for no stated reason at all. Not a `budget` event:
+    // that shape is an `evaluateBudget` verdict, and this rule was enforced
+    // by the CLI rather than decided here.
+    log(id, state.stopReason);
+    state.finalStatus = "stopped";
+    // Whichever limit it was handed, since the CLI only enforced what this
+    // app gave it: the install's or the workflow's when that was the smaller,
+    // where the cycle ended where the pre-cycle guard would have ended the
+    // run and so records that ending, and otherwise the run's own.
+    // `cli_budget` is left for a limit nobody here set.
+    state.endingCode = cutAtHeadroom
+      ? cutAtHeadroom.scope === "install"
+        ? "guard:install_cost"
+        : "workflow_guard"
+      : policy.maxRunCostUSD !== null
+        ? "guard:run_cost"
+        : "cli_budget";
+    return false;
+  }
+
+  // Before the exit-code test for the same reason the interrupt check is:
+  // a refusal kills the cycle non-zero, and testing the code first files
+  // the provider's decision as the agent crashing. It also has to come
+  // before the DONE test below, because a refusal that exits 0 would
+  // otherwise match nothing and re-spawn straight back into the wall.
+  const refusal = res.apiError ?? refusalInStderr(res.stderrTail);
+
+  // A transient error the CLI recovered from is not a refusal at all, and
+  // this is the difference between the two halves of the same fault. When a
+  // stream drops after some blocks have been yielded, Claude Code finalises
+  // the partial response with an ordinary `end_turn` and carries the cycle
+  // on: the `<synthetic>` turn saying `Connection closed mid-response` is
+  // then a *warning about a completed cycle*, followed by a clean `result`
+  // and exit 0. `apiError` latches on first sight and nothing downstream
+  // asked whether the cycle went on to succeed, so a run whose work cycle
+  // finished was still being ended by the marker it left behind.
+  //
+  // Both conditions are load-bearing. Success is read from the CLI's own
+  // verdict — its `result` event, a success subtype and a zero exit — never
+  // inferred from the text. And an allowance refusal is excluded by name,
+  // because a wall that somehow exits 0 must still stop the run rather than
+  // re-spawn into itself; that is the whole reason this test sits ahead of
+  // the exit-code test.
+  const recovered =
+    refusal !== null &&
+    res.sawResult &&
+    !res.isError &&
+    res.exitCode === 0 &&
+    !isUsageLimit(refusal) &&
+    isTransientApiError(refusal);
+  if (recovered) {
+    log(
+      id,
+      `Claude Code reported an API error and recovered from it within the work cycle: ${refusal}`,
+    );
+  }
+
+  if (refusal && !recovered) {
+    // A dropped connection is neither the wall nor the agent's doing, and
+    // it clears in seconds — so it is retried here rather than parked or
+    // reported as a failure. The wall is named first because an exhausted
+    // allowance is not something backing off five seconds can fix.
+    const kind = refusalKind(refusal, run.provider);
+    const limited = kind === "allowance";
+    const plan = refusalDisposition({
+      kind,
+      // Not `pause_count`, which counts guard parks too — see
+      // `MAX_PAUSES_PER_RUN`.
+      pauseCount: run.refusal_pauses ?? 0,
+      transientRetries: state.transientRetries,
+    });
+    const retrying = plan.action === "retry";
+    // Both answers below that keep the run alive refund this cycle, and a
+    // refunded cycle has to be counted where `ranWorkCycle` reads if it did
+    // anything. Spend is the evidence, not the turn count: the pinned CLI
+    // reports `num_turns: 1` for an API error on a cycle's first turn
+    // (`docs/verification/run-lifecycle-resume-and-transcripts.md`,
+    // 2026-10-06). Tokens as well as
+    // dollars, because a provider that reports no money still counts them.
+    const spentBeforeRefusal = cycleSpend.costUSD > 0 || res.tokens > 0;
+    // Jittered, so twenty-five runs meeting one failure at one instant do
+    // not re-spawn as one wave — see `transientBackoffMs`.
+    const backoff = plan.action === "retry" ? transientBackoffMs(plan) : 0;
+
+    emit({
+      runId: id,
+      ts: Date.now(),
+      kind: "error",
+      payload: {
+        // The log line renders `message`, and this event had none — so the
+        // one entry that says why a run died read `✗ undefined`, with the
+        // actual sentence only on the row's stop reason.
+        message:
+          plan.action === "retry"
+            ? `${refusal} — retrying in ${Math.round(backoff / 1000)}s (${
+                state.transientRetries + 1
+              } of ${maxRetriesFor(plan.kind)}).`
+            : refusal,
+        apiError: refusal,
+        exitCode: res.exitCode,
+        usageLimit: limited,
+        waiting: plan.action === "park",
+        retrying,
+      },
+    });
+
+    if (retrying) {
+      state.transientRetries += 1;
+      // Refunded for the same reason a parked cycle is: the loop increments
+      // before it spawns, so this cycle has already been charged for a turn
+      // that never completed. Left charged, a run with `maxIterations: 1`
+      // could only ever retry into its own cycle cap.
+      state.iterations -= 1;
+      if (spentBeforeRefusal) state.workedRefunds += 1;
+      // And this segment still has not completed a cycle, which is exactly
+      // what `cyclesThisSegment` counts. Without the matching decrement a
+      // retry that fails to resume the session is no longer the segment's
+      // first cycle, so `looksLikeResumeFailure` stops recognising it and
+      // the run reports "exited with code 1" instead of naming the session.
+      state.cyclesThisSegment -= 1;
+      await waitUnlessInterrupted(id, backoff);
+      return true;
+    }
+
+    if (plan.action === "park") {
+      // Not `snapshot.session.endsAt`. This snapshot predates the cycle, so
+      // it is clean of *this* refusal — but a run that woke at an early
+      // boundary and was refused again scans a tree that already holds the
+      // previous refusal's zero-token record, and that record opens a block
+      // of its own reading as a window five hours out.
+      // The ladder is the refusal count's too: a guard park between two
+      // refusals is not a second refusal in a row.
+      //
+      // A Codex run's boundary is its own provider's reset instant instead:
+      // the snapshot above was built from Codex's reading, which has no
+      // transcript blocks to take a spending window from, so the Claude
+      // rule would always fall through to the ladder. The reading is asked
+      // for fresh, because the cached one may predate the wall.
+      let boundary: number | null;
+      if (run.provider === "codex") {
+        invalidateCodexUsage();
+        boundary = codexWallBoundary(await codexUsage(), Date.now());
+      } else {
+        boundary = lastSpendingWindowEnd(snapshot);
+      }
+      state.pausedUntil = refusalResumeAt({
+        boundary,
+        pauseCount: run.refusal_pauses ?? 0,
+        now: Date.now(),
+      });
+      state.stopReason =
+        run.provider === "codex"
+          ? "Codex refused the work cycle: the ChatGPT plan's usage limit is reached. " +
+            "Waiting for it to reset."
+          : "Claude refused the work cycle: the subscription allowance is used up. " +
+            "Waiting for it to refill.";
+      state.finalStatus = "paused";
+      state.refusalPark = true;
+      // Refunded for the same reason a guard-interrupted cycle is: the
+      // provider refused it, partway or before it began.
+      state.iterations -= 1;
+      if (spentBeforeRefusal) state.workedRefunds += 1;
+      return false;
+    }
+
+    state.stopReason = refusalStopReason(plan.cause, refusal, run.provider);
+    state.finalStatus = "failed";
+    state.endingCode = "refusal";
+    return false;
+  }
+
+  // Reached only when this cycle was not cut short by a transient failure,
+  // which is what makes the count above "in a row": a run that meets one
+  // blip an hour must never accumulate its way to a stop.
+  state.transientRetries = 0;
+
+  if (res.exitCode !== 0 || res.isError) {
+    // A resumed cycle can be refused before it does any work. One retry
+    // covers a transient failure. A second identical one is the session
+    // itself, and the honest move is to stop and name the command rather
+    // than quietly start a fresh session and lose the conversation the
+    // resume existed to keep. A session a kill truncated mid-turn is not
+    // one of these on the pinned CLI, whatever this branch was written for:
+    // measured, it pairs the dangling `tool_use` with a synthetic
+    // interrupted result and resumes.
+    //
+    // `usedResume && cyclesThisSegment === 1` is exactly "this segment
+    // opened by resuming a session an earlier one left behind": no cycle in
+    // this segment has completed yet, so the id can only have come off the
+    // row. It deliberately no longer also requires the earlier segment to
+    // have ended in a *pause* — a truncated session is a truncated session
+    // whether a guard parked the run or a crash ended it, and a run picked
+    // up by hand after a crash may never have parked at all — a pick-up
+    // neither adds to `pause_count` nor clears it — so that condition
+    // excluded the one case an operator is watching.
+    // Asked first, and Claude Code only: the shape is measured on that CLI
+    // (a Codex startup failure is unmeasured). A cycle the CLI refused to
+    // start did not fail to *resume* — its argv or its configuration was
+    // the problem, which a second spawn repeats and `claude --resume` does
+    // not carry — so it is the plain exit with the CLI's sentence, retried
+    // by nobody. Whether it said so on stderr or in a `result`'s
+    // `startup_failure_reason` is `startupFailureSentence`'s to tell.
+    const looksLikeResumeFailure =
+      usedResume &&
+      state.cyclesThisSegment === 1 &&
+      startupSentence === null &&
+      cycleDidNoWork(res);
+    if (looksLikeResumeFailure && !state.resumeRetried) {
+      state.resumeRetried = true;
+      state.iterations -= 1;
+      state.cyclesThisSegment = 0;
+      // Back to the id this cycle was asked to resume. A cycle that failed
+      // this test did no work at all, so anything the stream named — an
+      // empty session the CLI opened before giving up — is worth less than
+      // the conversation the retry exists to get back into.
+      // And the figure that session's ledger stood at, for the same reason.
+      returnToSession(state, resumeTarget, sessionCostBeforeCycle);
+      handBack(state, handed);
+      log(
+        id,
+        "Resuming the previous session failed before it did any work. Trying once more.",
+      );
+      return true;
+    }
+    state.stopReason = exitStopReason(
+      run.provider,
+      res.exitCode,
+      looksLikeResumeFailure ? resumeTarget : null,
+      startupSentence ?? res.errorText,
+    );
+    // The loop incremented before it spawned, and a resume the CLI refused
+    // for a deferred call whose server is gone or for a transcript it would
+    // not open — the retry above's second refusal — or a start it refused
+    // for its argv or its configuration, made no API call. It ends the run,
+    // so nothing here repeats it — but every pick-up while the cause is
+    // still there repeats it, and each press charged a cycle that bought
+    // nothing until the cap itself refused the next one.
+    // `refusedWithoutApiCall` has the measurement and the conditions. Not
+    // counted in `workedRefunds`, which is for refunds of a cycle that spent
+    // something: this one is the opposite, and `ranWorkCycle` must go on
+    // reading it as a cycle in which nothing happened.
+    if (madeNoApiCall) {
+      state.iterations -= 1;
+      state.stopReason +=
+        " This work cycle did not call the API, so it was not counted against the run's limit.";
+    }
+    state.finalStatus = "failed";
+    state.endingCode = looksLikeResumeFailure ? "resume_failed" : "exit_code";
+    return false;
+  }
+
+  // A run that asked for a stack parks here, below every rung that is a
+  // statement about the machine and above every one that is a statement
+  // about the task. Below, because a stop, a refusal or a dead child keeps
+  // its meaning whatever the agent asked for — `failed` and `stopped` are
+  // not turned into a wait. Above, because whatever this cycle said about
+  // the task was said without the tool it asked for: a `NEEDS_REVIEW` is
+  // usually the wall the stack is meant to clear, a `DONE` is premature,
+  // and the cycle cap below would end on the default of one cycle a run
+  // that is about to be given the thing it was missing. A claim for the
+  // validator to check is left in flight for the same reason — the boundary
+  // that would act on its verdict is the one this run is not crossing, and
+  // `verdictsUnreadSince` carries this cycle's start across the park so the
+  // first boundary after the resume is the one that does.
+  //
+  // Asked of the record rather than of anything the agent said, so a model
+  // that calls `request_stack` and then carries on working still parks, and
+  // one that only says it needs a tool does not.
+  const asked = stackWaitOf(id);
+  if (asked.length > 0) {
+    parkForStack(state, asked);
+    state.finalStatus = "waiting-for-stack";
+    return false;
+  }
+
+  // What this cycle's last turn said about the task, if anything. The
+  // precedence between the two tokens lives in `cycleEnding` rather than
+  // here, so the branch below and the test that pins it cannot disagree.
+  const ending = cycleEnding(res.finalText);
+
+  // Below every test above it, and that placement is the whole decision.
+  // Everything above is a statement about the *machine* — a person stopping
+  // the run, a limit the CLI enforced, the provider refusing, the child
+  // dying — and this is the only rung that is a statement about the task.
+  // Filing a provider wall or a dropped socket as the agent's judgement
+  // would be a lie about who decided, and it would send an operator who came
+  // to read what the agent could not do to a 429. A cycle that names the
+  // sentinel and then exits non-zero is `failed` for the same reason: the
+  // exit code is the CLI's own verdict that the cycle did not complete, and
+  // the text may be a partial stream finalised after a truncation.
+  if (ending === "needs-review") {
+    // Cleared explicitly, and this is the trap. `reportedDone` is hydrated
+    // from the row rather than being a fresh local, so a branch that breaks
+    // out without touching it writes a stale 1 for a run picked up after an
+    // earlier DONE — which then sends `donePushbackPrompt` into a run that
+    // never said it was finished.
+    state.reportedDone = false;
+    state.needsReviewReason = clipReason(res.finalText);
+    state.stopReason =
+      "Agent reported that it could not complete the task. What it said is on this run's page.";
+    // `error_max_budget_usd`'s rule: every other way a run ends puts a
+    // sentence in the stream the operator is watching, and one that only
+    // changed status reads there like a cycle that stopped for no reason.
+    log(id, state.stopReason);
+    state.finalStatus = "needs-review";
+    state.endingCode = "needs_review";
+    return false;
+  }
+
+  // A verdict on this run's own claim to have finished its task, if it made
+  // one this cycle. Waited out rather than polled at the next boundary,
+  // because the boundary *is* the decision: a run that called
+  // `complete_task` in its last few seconds would otherwise end with the
+  // verdict still in flight and no cycle left to act on it.
+  //
+  // Placed **below** `needs-review` and above everything else, and both
+  // halves of that are deliberate. Below, because `needs-review` is the
+  // agent saying it could not finish and that ending belongs to the agent —
+  // sending a run back into a cycle it has just said it cannot complete is
+  // the one shape this must never take. Above the two `completed` endings,
+  // because those are the two the validator exists to question: the agent's
+  // own DONE, and a run that merely used up its cycle cap.
+  //
+  // Imported here rather than at the top of the file, `enforceInstanceBudget`'s
+  // reason: `validation.ts` imports this module for `getRun` and
+  // `emitRunEvent`, and a static import back would make the pair a cycle.
+  // This call is inside an async function, past the point where both
+  // modules are fully evaluated.
+  const { validationAtBoundary, recordValidationCycle } = await import(
+    "./validation"
+  );
+  const heldBack = await validationAtBoundary(id, verdictsSince, () =>
+    interrupts.has(id),
+  );
+  state.verdictsUnreadSince = null;
+
+  // Completion signal from the continuation protocol. Recorded even when it
+  // is absent, because "the agent said the task was finished" is the only
+  // thing that separates a `completed` run from one that simply ran out of
+  // work cycles below, and the answer is gone by the time the run is picked
+  // up again.
+  //
+  // **Written from the agent's reply and never from the verdict.** That
+  // column means one thing — the agent replied DONE — and it is the sole
+  // input to `reopenPrompt`'s pushback branch. A machine's opinion about
+  // the claim is not the claim.
+  state.reportedDone = ending === "done";
+
+  // An operator's Stop that landed during the wait, read before the two
+  // `completed` endings below: the wait returns on it, and without this
+  // read the run ended `completed` saying the agent had finished, under a
+  // press already answered as a stop. Below `reportedDone`, which is still
+  // what the agent replied.
+  //
+  // The operator's kind only. A shutdown during the wait leaves the run
+  // the ending its cycle earned, deliberately: `restart_closed` follows
+  // the shutdown's ending, and a run whose agent said DONE taking it would
+  // be re-queued by the restart notice to work on a task it had finished.
+  // A guard cannot be written here at all, since it watches a cycle and
+  // its watch went with this one's `finally`.
+  const stoppedDuringWait = interrupts.get(id);
+  if (stoppedDuringWait?.kind === "operator") {
+    applyInterrupt(state, stoppedDuringWait);
+    return false;
+  }
+
+  if (state.reportedDone && !heldBack) {
+    if (!policy.continueAfterDone) {
+      state.stopReason =
+        state.doneRetriggers > 0
+          ? `Agent reported the task complete after ${state.doneRetriggers} further work ${
+              state.doneRetriggers === 1 ? "cycle" : "cycles"
+            }.`
+          : "Agent reported the task complete.";
+      state.finalStatus = "completed";
+      state.endingCode = "done";
+      return false;
+    }
+    // The operator asked for the budget to be spent rather than for the
+    // agent's own judgement to end the run. Fall through to the cap check
+    // below, so "keep going" still cannot mean "keep going forever".
+    state.doneRetriggers += 1;
+    state.justRetriggered = true;
+    log(
+      id,
+      `Agent reported the task complete, but this run is set to carry on until a limit stops it (${state.doneRetriggers} so far).`,
+    );
+  }
+
+  // The one guard a verdict may extend, and it extends only this one.
+  // `evaluateBudget` at the top of the next pass still reads duration, run
+  // spend, both window fractions and the install's own limit exactly as it
+  // did, so a granted cycle is permission to *ask* for another cycle rather
+  // than permission to have one. `validation.ts` carries why the grant has
+  // to be counted on the row and capped: `maxIterations` and
+  // `maxDurationMinutes` are the only two monotone termini, and one that can
+  // be extended without bound is a run nothing ends.
+  if (
+    !heldBack &&
+    policy.maxIterations !== null &&
+    state.iterations >= policy.maxIterations + grantedCycles
+  ) {
+    state.stopReason = cycleCapReason(policy.maxIterations, grantedCycles);
+    state.finalStatus = "completed";
+    state.endingCode = "cycle_cap";
+    return false;
+  }
+
+  if (heldBack) {
+    // Written to the row before the cycle it pays for opens, `iterations`'
+    // rule on the refund path: a run picked up after a restart has to meet
+    // the limit it was already under, or the bound resets every time the
+    // container does.
+    recordValidationCycle(id);
+    state.pendingPushback = heldBack.pushback;
+    // Worded so it names no count: `reason` is one task's finding bare or
+    // several tasks' by title, and the validator's own lines just above
+    // this one already said which tasks were checked.
+    log(
+      id,
+      `Checked and not closed: ${heldBack.reason}. Giving this run another work cycle to finish what is missing.`,
+    );
+  }
+  return true;
+}
+
+/**
+ * Write the run's ending and release what it held: the registries, the credentials,
+ * the status, the folder and the queue.
+ */
+async function closeRun(state: RunState): Promise<void> {
+  const { id, run } = state;
+  procs.delete(id);
+  interrupts.delete(id);
+  liveGuards.delete(id);
+  contextWatches.delete(id);
+  forgetContextCheck(id);
+  // The exporter's credential dies with the run's loop, the way the chat's
+  // dies with its turn — on a short grace, because the exporter batches on a
+  // one-second timer and revoking on the instant would drop the tail of the
+  // last cycle and understate what the run spent.
+  revokeIngestTokens(id);
+  // The board's credential dies with the run's loop too, and on no grace at
+  // all — see `revokeRunCapabilities` for the asymmetry. Unconditional rather
+  // than gated on the setting: a run that had the board for its first cycles
+  // and lost it to a Settings edit still minted a token, and a revocation that
+  // only fires when the feature is currently on is one an operator switching
+  // it off would skip for exactly the runs it matters for.
+  revokeRunCapabilities(id);
+  // A cycle that threw between making its `CODEX_HOME` and spawning left it.
+  const codexHomeLeft = await releaseCodexCycleHome(id);
+  if (codexHomeLeft) log(id, `At the end of this run: ${codexHomeLeft}`);
+
+  // Spend is only ever read from the CLI's `result` event, so a cycle killed
+  // before that event lands contributes $0 to `spent_usd`. Say what was
+  // recovered instead of letting the total read as measured fact.
+  if (state.spentEstUSD > 0) {
+    state.stopReason = [
+      state.stopReason,
+      `A work cycle ended before Claude Code reported its cost; $${state.spentEstUSD.toFixed(2)} of this run's spend is reconciled from transcripts rather than measured.`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  } else if (!providerRecordsSpend(run.provider)) {
+    // Not "understated" and not a zero: unknown. Codex reports what a turn
+    // consumed in tokens and never what it cost, this app holds no price list
+    // for those models, and deriving one would put a guess into the same
+    // column as Claude's measured dollars. Said here, on the run's own
+    // ending, because that is where an operator looks for what the run did —
+    // the run page says the same thing beside the provider, and neither is a
+    // substitute for the other.
+    state.stopReason = [
+      state.stopReason,
+      unmeasuredSpendNotice(run.provider, state.incompleteIteration, state.spentEstTokens),
+    ]
+      .filter(Boolean)
+      .join(" ");
+  } else if (state.incompleteIteration) {
+    state.stopReason = [
+      state.stopReason,
+      "A work cycle ended before Claude Code reported its cost, so this run's spend is understated.",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  const carried: Partial<RunRow> = {
+    stop_reason: state.stopReason,
+    iterations: state.iterations,
+    // Beside the count it corrects, so no ending can store one without the
+    // other.
+    guard_refunds: state.guardRefunds,
+    stack_waits: state.stackWaits,
+    worked_refunds: state.workedRefunds,
+    verdicts_unread_since: state.verdictsUnreadSince,
+    spent_usd: state.spentUSD,
+    spent_tokens: state.spentTokens,
+    spent_usd_est: state.spentEstUSD,
+    spent_tokens_est: state.spentEstTokens,
+    done_retriggers: state.doneRetriggers,
+    reported_done: state.reportedDone ? 1 : 0,
+    // Written on every ending, not only the one that sets it: the column
+    // describes the ending this row records, so a run picked up and finished
+    // some other way must not keep the reason its previous segment left.
+    needs_review_reason: state.needsReviewReason,
+    // On every ending and on a park too, for the same reason: a parked row
+    // must not read as having ended the way its previous segment did.
+    ending_code: state.endingCode,
+    work_dir: state.workDir,
+    session_id: state.sessionId,
+    // No cycle is in flight once this function is unwinding, on any path —
+    // including the one that threw before the post-cycle UPDATE could clear
+    // it. A finished run still claiming an open cycle is the same lie as a
+    // working run reading zero, in the other direction.
+    active_iteration: null,
+    active_started_at: null,
+    active_budget_usd: null,
   };
 
-  const applyInterrupt = (it: Interrupt) => {
-    const outcome = interruptOutcome(it);
-    stopReason = outcome.reason;
-    finalStatus = outcome.status;
-    endingCode = outcome.ending;
-    pausedUntil = outcome.resumeAt;
-    closedByRestart = it.kind === "shutdown";
-  };
+  try {
+    if (state.finalStatus === "paused") {
+      // A parked run is not finished. `finished_at` and `exit_code` stay unset
+      // so nothing reports a run that is about to spend more money as over, and
+      // it keeps its folder, branch and session for the resume.
+      setStatus(id, "paused", {
+        ...carried,
+        resume_at: state.pausedUntil,
+        paused_at: Date.now(),
+        pause_count: (run.pause_count ?? 0) + 1,
+        ...(state.refusalPark ? { refusal_pauses: (run.refusal_pauses ?? 0) + 1 } : {}),
+      });
+      startSweeper();
+    } else if (state.finalStatus === "waiting-for-stack") {
+      // A park in every column `paused` writes except `resume_at`, which
+      // would be a promise about when a person restarts a container. The
+      // open park is what keeps the wait out of worked minutes, and
+      // `pause_count` is what tells `ensureWorktree` this run has worked
+      // before once its refund has put `iterations` back to zero.
+      setStatus(id, "waiting-for-stack", {
+        ...carried,
+        resume_at: null,
+        paused_at: Date.now(),
+        pause_count: (run.pause_count ?? 0) + 1,
+      });
+      // The sweeper is the release's backstop. A decline releases at once,
+      // and an install can only arrive with a restart, which releases at
+      // boot — but an operator who declined while this cycle was still
+      // running finds the run here, already answered, on the next tick.
+      startSweeper();
+    } else {
+      setStatus(id, state.finalStatus, {
+        ...carried,
+        finished_at: Date.now(),
+        exit_code: state.lastExit,
+        resume_at: null,
+        ...(state.closedByRestart ? { restart_closed: 1 } : {}),
+      });
+      // Any ending that is not a park ends the wait too: an attachment left
+      // standing would park this run at the first cycle boundary after a
+      // pick-up, on a request the operator may have stopped it to abandon.
+      releaseStackWait(id);
+    }
+  } finally {
+    // The last write a shutdown waits for, landed or thrown. Everything after
+    // it in this block is synchronous or deliberately not awaited, so no poll
+    // can observe the loop between here and its return.
+    runLoops.delete(id);
+  }
+
+  // The workflow-wide guard's other boundary, and the only one that can see
+  // what this member *spent*. Every other call is before something spends,
+  // which for the ordinary single-cycle block is one check against a total of
+  // zero and then nothing — `evaluateBudget` refuses the next pass on
+  // `iterations` and breaks out before the pre-cycle instance check is
+  // reached, so a graph released together never compared its limit with a
+  // figure that had moved. The status write above has just put this run's
+  // spend on its row, which is what `instanceSpend` reads.
+  //
+  // Not awaited, for `emitHandoff`'s reason and one more: `releaseDependents`
+  // and `promoteQueued` below are synchronous by requirement — the folder
+  // claim is only atomic inside one event-loop turn — and an `await` here
+  // would put a full transcript scan in front of both. Nothing escapes by
+  // going first: a member promoted in the meantime meets the same guard at
+  // its own pre-cycle check before any child is spawned.
+  void import("./workflows")
+    .then((m) => m.enforceInstanceBudgetAfterMember(id))
+    .catch(() => {
+      /* a workflow we cannot guard is not a reason to fail a finished run */
+    });
+
+  // Only once there is something to hand off, and only when the run is really
+  // over. A run that never got past the budget guard, or died setting its
+  // checkout up, has no branch to describe — and a parked one is not done
+  // with its branch yet. Not awaited: the run is already in its terminal
+  // state, and the card is an extra event on a stream that replays from
+  // storage.
+  if (
+    state.finalStatus !== "paused" &&
+    state.finalStatus !== "waiting-for-stack" &&
+    run.isolation === "worktree" &&
+    run.worktree_path &&
+    everWorked(state)
+  ) {
+    void emitHandoff(id, run, state.workDir).catch(() => {
+      /* a handoff we cannot describe is not worth failing a finished run */
+    });
+  }
+
+  // This run has just settled, so anything told to start after it now knows
+  // whether it may. Before the promotion, so a run released here takes its
+  // turn in the same pass rather than waiting for the next event.
+  if (state.finalStatus !== "paused" && state.finalStatus !== "waiting-for-stack") {
+    // The shutdown's ending, flagged `restart_closed` above, is the same
+    // ending the boot gives a run a crash left `running`, so what waits on
+    // this run is decided the way the boot decides it: blocked behind it,
+    // and back to waiting when it is picked up. Released instead, an
+    // `on-finish` dependent was queued mid-shutdown, flagged by the boot as
+    // a queued row, and reopened by the restart notice's one press beside
+    // this run. Ahead of the pass, with no `await` since the status write,
+    // so no other pass can read the ending first.
+    if (state.closedByRestart) blockBehindRestartClosed(new Set([id]));
+    releaseDependents();
+  }
+
+  // The folder is free as of the status write above, so whatever was waiting
+  // on it can start. Must come after, or the promotion sees this run still
+  // holding its own folder and parks the next one again.
+  promoteQueued();
+
+  // Last, and not awaited, for the instance guard's reason above: a branch a
+  // local model wrote is reviewed now rather than when somebody remembers to
+  // press Review, and that review is minutes of a child this loop must not
+  // wait on. `autoReviewSkip` decides which endings and runs it applies to.
+  void import("./certifyingReview")
+    .then((m) => m.afterRunEnded(id, state.finalStatus))
+    .catch(() => {
+      /* a review we could not start is not a reason to fail a finished run */
+    });
+}
+
+export async function startRun(id: string): Promise<void> {
+  const state = hydrateRunState(id);
+  if (state === null) return;
 
   // Registered on the line before the `try`, so its `finally` is what takes it
   // off again: a shutdown waits on this entry, and one left behind holds a
   // later shutdown for its whole grace.
-  const loop: RunLoop = { reconciled: 0 };
-  runLoops.set(id, loop);
+  runLoops.set(id, state.loop);
 
   // Everything that can throw belongs inside the try. Parsing the budget blob
   // outside it used to leave the row stuck at 'running' with the finally never
   // reached — which, now that a live row holds its folder, would block that
   // folder until the next restart.
   try {
-    const budget = JSON.parse(run.budget) as BudgetPolicy & {
-      permissionMode: PermissionMode;
-    };
-    const policy = normalizePolicy(budget);
-    const settings = getSettings();
-
-    // Fixed for the run, because it decides what the child is spawned with. A
-    // Settings edit mid-run must not leave one cycle exporting and the next not,
-    // which would read as the run's spend jumping backwards.
-    // Claude Code's export, and never a Codex cycle's: that CLI's exporter is
-    // not this app's ingest format, so the variables would be set for nothing
-    // and the post-cycle "a paid cycle reported nothing" check would read a
-    // Codex cycle as a broken export. A Codex run's live figure is its rollout.
-    const liveSpendTelemetry = run.provider !== "codex" && needsLiveSpendTelemetry(policy);
-    if (liveSpendTelemetry) {
-      log(
-        id,
-        "Live spending limits are enforced from Claude Code's own per-request telemetry, which arrives while a cycle works. Expect a lag of a few seconds rather than an exact cut-off.",
-      );
-    }
-    if (
-      run.provider === "codex" &&
-      policy.enforcement !== "between-cycles" &&
-      policy.maxRunTokens !== null
-    ) {
-      log(
-        id,
-        "This run's token limit is read mid-cycle from Codex's own session file, on the live-guard tick, so expect it to stop a little past the limit rather than exactly at it. Its spending limit in dollars cannot act: Codex reports no cost.",
-      );
-    }
-
-    // The board says who is doing the work before the work starts, not after.
-    //
-    // **At the run's start rather than at the first tool call**, which is the
-    // decision to preserve. A claim written when a work cycle first calls
-    // `list_my_tasks` is a claim a run never writes if the setting is off, if
-    // the model never opens the tool, or if the cycle dies before it does — so
-    // the operator's board would show `open` for work already in flight, and the
-    // chat tool that exists to stop two agents taking one brief would be reading
-    // it. Here it is a fact about the run having started, which is what
-    // `run_tasks` records.
-    //
-    // Deliberately **not** gated on `taskboardForRuns`: the claim is this app
-    // writing down what it just did, and the setting is about what an agent may
-    // do. A run started from a task with the board switched off still holds it.
-    //
-    // Reached on every segment, and it asks only on the first: a pick-up that
-    // claimed again would take back a task the run or the operator released.
-    claimTasksForRun(id);
-
-    // Once per segment for the Codex notice's reason: three things that differ
-    // from a Claude run and that nothing else on the run's log would mention.
-    if (run.provider === "local") {
-      const signIn = getLocalSignIn();
-      log(
-        id,
-        signIn
-          ? `This run's work cycles run in Pi inside this install's sandbox and go to ${signIn.baseUrl} as ${run.model ?? signIn.model}, not to Anthropic. Their spend is unknown rather than $0, and the branch cannot land or be delivered until a frontier model's review approves it. Pi carries no Claude Code plugins, hooks or sub-agents. ${
-              signIn.contextTokens === null
-                ? `No context window was given at sign-in, so Pi assumes ${PI_DEFAULT_CONTEXT_TOKENS.toLocaleString("en-US")} tokens and compacts against that.`
-                : `Pi is told the model's context window is ${signIn.contextTokens.toLocaleString("en-US")} tokens and compacts against that.`
-            }`
-          : "This run is a local-model run and the local provider is signed out, so its next work cycle will be refused. Sign in under Settings.",
-      );
-    }
-
-    // The repository root proved again before a checkout is cut from it or its
-    // `.git` is handed to a cycle's write set, and refused as an unproven
-    // `workDir` is. It was proved inside the mount once, at creation, and
-    // whatever can write the mount root can put a link at it since; through one,
-    // `ensureWorktree` added this run's checkout from the repository it pointed
-    // at, copied that repository's seed files in, and the cycle's sandbox could
-    // write its `.git`. The per-spawn check below does not catch it for an
-    // isolated run, whose `workDir` is a real slot under the store. `diff.ts` is
-    // imported here rather than at the top for `handoffSeededRefusal`'s reason.
-    const { repoPathFor } = await import("./diff");
-    const repoRoot = run.repo_root === null ? null : repoPathFor(run.repo_root);
-    if (run.repo_root !== null && repoRoot === null) {
-      throw new Error(`Repository root changed underneath the run: ${run.repo_root}`);
-    }
-
-    if (run.isolation === "worktree" && run.worktree_path && repoRoot) {
-      workDir = await ensureWorktree(run, repoRoot);
-    }
-
-    // Which of the operator's path-scoped rules this repository has no file
-    // for: decided on a local run's first segment, once the checkout exists,
-    // and read off the row by every later one (`piSkippedRules` has why it is
-    // never decided per cycle). A folder git cannot list skips nothing, which
-    // is the prompt every local run had before the column.
-    let piSkippedRuleNames: string[] = [];
-    if (run.provider === "local" && run.pi_skipped_rules === null) {
-      const listed = await git(workDir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
-      if (listed.ok) {
-        piSkippedRuleNames = piSkippedRules(piOperatorRules().rules, listed.stdout.split("\0").filter(Boolean));
-      }
-      db().prepare("UPDATE runs SET pi_skipped_rules = ? WHERE id = ?").run(JSON.stringify(piSkippedRuleNames), id);
-      if (piSkippedRuleNames.length > 0) {
-        log(
-          id,
-          `No file in this repository matches the paths of ${piSkippedRuleNames.join(", ")} in the operator's rules, so this run's work cycles are spawned without ${piSkippedRuleNames.length === 1 ? "it" : "them"}.`,
-        );
-      }
-    } else if (run.provider === "local" && run.pi_skipped_rules !== null) {
-      const stored: unknown = JSON.parse(run.pi_skipped_rules);
-      piSkippedRuleNames = Array.isArray(stored) ? stored.filter((name): name is string => typeof name === "string") : [];
-    }
-
-    // After the checkout exists and before the first cycle, so the baseline is
-    // the repository as this run found it. Only a run's first segment takes
-    // one; a resumed or reopened run is compared against the same start.
-    try {
-      await recordGitDirBaseline(id, workDir);
-    } catch (err) {
-      log(
-        id,
-        `This run's repository git directory could not be read before its first work cycle, so its end cannot say what changed there: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-
-    // The credential this run's cycles get, chosen once from the *repository*
-    // rather than from `workDir` — an isolated run's cwd is its checkout under
-    // `.uf-worktrees`, which no operator writes a token entry for. Resolved
-    // here rather than per cycle because it is process configuration, fixed at
-    // boot, and a run whose token changed between cycles would be a run that
-    // pushed from one repository and not another with nothing saying why.
-    const github = githubTokenFor(run.repo_root ?? run.folder);
-
-    // The files earlier runs on this repository opened most, and which arm of
-    // the holdout this run is in. Here for `github`'s reason: once per segment,
-    // synchronously, because what it is built from — runs created before this
-    // one — cannot change while this one works. After `ensureWorktree`, because
-    // every path it names is proved to exist in the checkout this run will have.
-    // A run with isolation off is checked against its repository, which is
-    // what the paths are relative to whatever subfolder its cycles start in —
-    // proved again first, because it was proved inside the mount only at
-    // creation, and every path is judged contained against wherever a link
-    // planted there since points. One that fails gets no pointer.
-    const repository = run.folder_repo ?? run.repo_root;
-    if (repository) recordLiveSiblings(id, repository);
-    const priorReads = priorReadsFor({
-      runId: id,
-      createdAt: run.created_at,
-      repository: run.folder_repo ?? run.repo_root,
-      root:
-        run.isolation === "worktree" && run.worktree_path
-          ? workDir
-          : run.folder_repo === null
-            ? null
-            : repoPathFor(run.folder_repo),
-      provider: run.provider,
-      originRef: run.origin_ref,
-      continuesRun: run.continues_run,
-    });
-
-    // The vault notes that bear on this run's task, and which arm of their
-    // holdout it is in. Once per segment and only for a segment that opens a
-    // conversation, because the block is orientation for a fresh one and a
-    // resumed conversation already holds it; a fresh start later in the segment
-    // is sent the same picks, since the task they were picked for has not
-    // changed. Before the loop rather than beside `nextPrompt`, so that a Stop
-    // pressed while the gate is answering is read by the loop's first check
-    // and no cycle is spawned behind it.
-    // The repository's own note first, for every run there rather than half,
-    // because its sections are judged beside the vault's notes below and the
-    // ones that bear on this task are inlined in both arms.
-    const projectNote = sessionId === null ? projectNoteFor(id, run) : null;
-    const vaultPointer = sessionId === null ? await vaultPointerFor(id, run, projectNote) : null;
-
-    if (github.scope === "repository") {
-      log(id, `GitHub credential scoped to ${github.key}`, { githubScope: github.key });
-    } else if (github.scope === "none" && github.key !== null) {
-      // Configured to have none, which is different from having none because
-      // nothing was set — and the failure it produces looks identical: a `gh`
-      // command refused inside a tool call.
-      log(id, `No GitHub credential: ${github.key} is configured to get none`);
-    }
-
-    // Once per pick-up rather than per cycle, because `process.env` is fixed for
-    // the life of this process: a line on every cycle would be the same line
-    // eleven times. A reopened run says it again, and that is not redundant —
-    // the container may have been recreated under a different compose file
-    // since, which is the whole reason this is worth recording.
-    //
-    // These reach the agent whatever this app does (`CONTEXT_SHAPING_ENV`), and
-    // until now nothing said so. A run whose agent compacted at a third of the
-    // usual window looked identical to one that did not.
-    const shaping = contextShapingEnv();
-    if (shaping.length > 0) {
-      log(
-        id,
-        `Context-shaping environment reaching this run's agent: ${shaping
-          .map((v) => `${v.key}=${v.value}`)
-          .join(", ")}. Set on this container, not by this app.`,
-        { contextShapingEnv: shaping },
-      );
-    }
-
-    // Same cadence and same reason as the line above: the server's own value
-    // wins over the app's rule, and nothing else would say a run's agent waits
-    // for its sub-agents for a length of time nobody set on the run.
-    const operatorWait = operatorBackgroundWait(process.env);
-    if (operatorWait !== null && run.provider !== "codex" && run.provider !== "local") {
-      log(
-        id,
-        `${BACKGROUND_WAIT_ENV}=${operatorWait} is set on this container, so each ` +
-          "work cycle waits that long for its background sub-agents and this app does " +
-          "not shorten it to the run's time limit.",
-        { backgroundWaitEnv: operatorWait },
-      );
-    }
+    const segment = await prepareSegment(state);
 
     for (;;) {
-      const preScan = interrupts.get(id);
-      if (preScan) {
-        applyInterrupt(preScan);
-        break;
-      }
-
-      // A Codex run's fraction guards read the Codex account's own windows
-      // (`codexGuardSnapshot`): Claude's transcripts describe a population a
-      // Codex cycle is not in. Every other run reads Claude's, as before.
-      const snapshot =
-        run.provider === "codex" ? await codexGuardSnapshot() : await currentSnapshot();
-
-      // A scan that could not read part of the tree answers with a short entry
-      // list, and short understates every window below — which is the direction
-      // that lets a guard admit a cycle it should have refused. Say so on the
-      // run's own log, because the `budget` event beneath this one is
-      // indistinguishable from a clean reading of a quiet week.
-      // Not for a Codex run, whose windows above were read off no transcript.
-      const scanFailures = run.provider === "codex" ? [] : lastScanReadFailures();
-      if (scanFailures.length > 0) {
-        log(
-          id,
-          `Budget evaluated against a partial transcript scan: ${scanFailures.length} ` +
-            `${scanFailures.length === 1 ? "path" : "paths"} could not be read ` +
-            `(${scanFailures[0].path}: ${scanFailures[0].message}). The window ` +
-            `figures below are a floor.`,
-          { readFailures: scanFailures.length },
-        );
-      }
-
-      // Off the row on every pass rather than hydrated once, because the grant
-      // is written there at the boundary below and the cycle it pays for is
-      // the next pass — and off the row at all so a restart meets the cap the
-      // run was already under. Held for the pass: the post-cycle cap check and
-      // the live guard judge this cycle against the same figure that admitted
-      // it, and nothing writes the column between here and that check.
-      const grantedCycles = getRun(id)?.validation_cycles ?? 0;
-
-      const verdict: BudgetVerdict = evaluateBudget(
-        policy,
-        snapshot,
-        {
-          iterations,
-          spentUSD,
-          spentTokens,
-          spentGuardUSD: spentUSD + spentGuardEstUSD,
-          spentGuardTokens: spentTokens + spentEstTokens,
-          startedAt,
-          pausedMs,
-          // What this task has cost before. Read here rather than inside the
-          // guard so `evaluateBudget` stays a pure function of numbers.
-          costBaseline: costBaselineFor(run),
-          grantedCycles,
-        },
-        Date.now(),
-      );
-
-      emit({
-        runId: id,
-        ts: Date.now(),
-        kind: "budget",
-        payload: {
-          allowed: verdict.allowed,
-          reason: verdict.allowed ? null : verdict.reason,
-          code: verdict.allowed ? null : verdict.code,
-          disposition: verdict.allowed ? null : verdict.disposition,
-          // Whether the refusal above is one this run may be ended on. A
-          // `no_ceiling` verdict is real and is recorded as one, and the run
-          // carries on anyway — so without this the event says `allowed: false`
-          // beside a cycle that then started, which reads as the log
-          // disagreeing with itself.
-          enforceable: enforceableForRun(verdict),
-          meters: verdict.meters,
-          weeklyFraction: snapshot.weekly.fraction,
-          sessionFraction: snapshot.session.fraction,
-          // How old the provider's percentage was, when that is what the two
-          // fractions above came from. It is cached for five minutes and
-          // served for up to an hour under a refusal, so without this a
-          // verdict reached on an hour-old reading is indistinguishable in
-          // the log from one reached a second after the window moved. Null is
-          // "the reading was derived here, from transcripts", which has no age
-          // to report — not "the reading was fresh".
-          weeklyPlanAgeMs: planReadingAgeMs(snapshot, snapshot.weekly, Date.now()),
-          sessionPlanAgeMs: planReadingAgeMs(snapshot, snapshot.session, Date.now()),
-        },
-      });
-
-      // A refusal this run may not be ended on — `no_ceiling`, and only that:
-      // the fraction guard's reading has gone, which on a stock install means
-      // the provider's percentage was not readable this minute rather than the
-      // operator having failed to configure anything. Carried past, the answer
-      // this app already gives an instance limit it cannot read and a live
-      // spending limit whose telemetry never arrived, because ending the run
-      // instead turns one endpoint's outage into a stopped fleet. The condition
-      // is refused where there is a person: every door a person presses that
-      // makes a run or puts one back asks `windowGuardRefusal` (directly, or
-      // through `fractionGuardRefusal`) before anything is created. The doors
-      // are listed in docs/agent/budgets-and-guards/window-guard-doors.md, which
-      // also names the later workflow creators (`advanceInstanceRound`,
-      // `stepPass`, `settleBlock`'s emitted runs, `driveReviewItem`'s fix round)
-      // that do not ask, on purpose.
-      //
-      // Not silent, and no longer a second sentence beside the record: the
-      // event above carries `enforceable`, and both consumers read it — the
-      // feed row says the guard could not be read and the run carried on, and
-      // stdout gets `run.guard_unreadable` at `info`. That is per cycle and
-      // true per cycle, which is what the latch here used to be protecting the
-      // operator from writing twenty times.
-      if (!verdict.allowed && enforceableForRun(verdict)) {
-        stopReason = verdict.reason;
-        if (verdict.disposition === "pause") {
-          // The ordinary path for a well-behaved live-resume run: the cycle
-          // finished on its own and the *next* one is what gets refused, so
-          // nothing is thrown away.
-          finalStatus = "paused";
-          pausedUntil = verdict.resumeAt;
-        } else {
-          // Hitting a guard before any work happened is a different outcome
-          // from running out mid-task; surface it distinctly so it is not
-          // mistaken for a completed run.
-          finalStatus = everWorked() ? "stopped" : "blocked";
-          endingCode = guardEnding(verdict.code);
-        }
-        break;
-      }
-
-      // This run's own guards said yes; the *install* may still say no. Read
-      // here for `enforceInstanceBudget`'s reason one scope wider — this is the
-      // moment the run is about to commit to spending and nothing has been
-      // spawned yet — and ahead of the workflow check because it is the widest
-      // limit: a run refused by it would be refused whatever workflow it
-      // belongs to, and halting a whole instance over a limit that is not about
-      // that instance would take down blocks that are not the problem.
-      const installReading = installBudgetReading();
-      const installVerdict = installReading.verdict;
-      if (installVerdict) {
-        emit({
-          runId: id,
-          ts: Date.now(),
-          kind: "budget",
-          payload: {
-            allowed: false,
-            scope: "install",
-            code: installVerdict.code,
-            reason: installVerdict.reason,
-            disposition: "stop",
-            enforceable: true,
-            meters: installVerdict.meters,
-          },
-        });
-        stopReason = installVerdict.reason;
-        finalStatus = everWorked() ? "stopped" : "blocked";
-        endingCode = guardEnding(installVerdict.code);
-        break;
-      }
-
-      // This run's own guards said yes; the workflow it belongs to may still
-      // say no. Evaluated here, off the snapshot that was just read, because
-      // this is the one moment a member is about to commit to spending and
-      // nothing has been spawned yet — the "between nodes" check, which for the
-      // default single-cycle run is literally between two blocks. A tripped
-      // instance guard halts *every* member through `stopInstance`, this run
-      // included, so what comes back is an interrupt on the next line rather
-      // than a verdict to act on here.
-      //
-      // Imported here rather than at the top of the file: `workflows.ts`
-      // imports this module for `createRun` and `stopRun`, and a static import
-      // back would make the pair a cycle. This call is already inside an async
-      // function, past the point where both modules are fully evaluated.
-      const { enforceInstanceBudget, instanceHeadroom } = await import("./workflows");
-      const instanceGuard = enforceInstanceBudget(id, snapshot);
-      if (instanceGuard?.kind === "halted") {
-        // One row, on the run whose check found it. The instance carries the
-        // verdict for the workflow; this is what makes *this* run's log explain
-        // why it stopped, rather than only naming the workflow that stopped it.
-        emit({
-          runId: id,
-          ts: Date.now(),
-          kind: "budget",
-          payload: {
-            allowed: false,
-            scope: "workflow",
-            code: instanceGuard.verdict.code,
-            reason: instanceGuard.verdict.reason,
-            disposition: "stop",
-            meters: instanceGuard.verdict.meters,
-          },
-        });
-      } else if (instanceGuard?.kind === "unenforceable" && !saidUnenforceable) {
-        // Not acted on — see `INSTANCE_ENFORCEABLE_CODES` — but never silent: a
-        // guard with nothing to read refuses nothing and looks exactly like a
-        // guard that was never reached. Once per segment, not once per cycle.
-        saidUnenforceable = true;
-        log(
-          id,
-          `This run's workflow has a limit that cannot be enforced right now: ${instanceGuard.verdict.reason}`,
-        );
-      }
-
-      // What the install's and the workflow's dollar limits leave this cycle, the
-      // tighter of the two, read here off the figures the two checks above just
-      // passed, so a limit already reached has ended the run before this and
-      // what is read is positive. Read whether or not the run has a limit of its
-      // own: the cycle is handed the smaller of the two (`cycleBudgetUSD`), and a
-      // run's own limit larger than this headroom capped its telemetry above
-      // it. Neither a Codex cycle nor a local one is handed a `--max-budget-usd`
-      // at all. The reason it exists is the telemetry reading other runs are
-      // judged by: a cycle is taken in it at most at its budget, and its ingest
-      // token is in its own environment
-      // (`docs/agent/metering/run-spend-readings.md`).
-      //
-      // Read once for the pass, here and not at the spawn, so the argv and the
-      // row stamped below are one figure. It is stale by the awaits between,
-      // and what other runs spend meanwhile is the overshoot a guard read once
-      // at the door has always left.
-      const cycleHeadroom =
-        run.provider !== "codex" && run.provider !== "local"
-          ? tighterHeadroom(installReading.headroom, instanceHeadroom(id))
-          : null;
-
-      // A session whose transcript is gone is restarted rather than resumed.
-      // The pinned CLI deletes its own transcripts 30 days after they were last
-      // written, and `sweepTranscripts` never lists a file the CLI removed
-      // first, so `session_id` can outlive what it names. A `--resume` of it
-      // exits 1 with a `result` event and no API call, which is not the shape
-      // `looksLikeResumeFailure` retries, so each pick-up was charged a cycle
-      // and ended `failed` on a bare exit code, because nothing on the row
-      // changes. Both measured:
-      // `docs/verification/run-lifecycle-resume-and-transcripts.md`. Dropped
-      // by clearing the loop's session, `startsFresh`'s reason below: every
-      // branch downstream already asks "is there a session", and the restart it
-      // then takes, with `priorWorkNotice`, is the one a picked-up run gets.
-      //
-      // Only `absent` acts. A wrong working directory or an expired credential
-      // leaves the file where it was, so both still reach the resume and end
-      // the way they did. The first cycle of a segment only, for
-      // `looksLikeResumeFailure`'s reason: later, the id is one this segment
-      // just used. Claude Code's tree only: a Codex session is not one of its transcripts, and a local cycle
-      // writes under its own config directory. Above the pre-spawn re-check
-      // because this awaits a walk, and a Stop pressed during it must still win.
-      //
-      // A local cycle's session is a Pi session file in its own store, looked up
-      // the way `buildPiArgs` will hand it over, so a store that lost it reads
-      // as gone here rather than as a fresh session answering a continuation.
-      //
-      // Nor one whose header records another directory: Pi would work there
-      // rather than in this cycle's (`piSessionStanding`).
-      const piStanding =
-        sessionId !== null && cyclesThisSegment === 0 && run.provider === "local"
-          ? piSessionStanding(id, sessionId, workDir)
-          : null;
-      if (
-        sessionId !== null &&
-        cyclesThisSegment === 0 &&
-        run.provider !== "codex" &&
-        (run.provider === "local"
-          ? piStanding !== null && piStanding.kind !== "resumable"
-          : (await sessionTranscriptPresence(sessionId)) === "absent")
-      ) {
-        log(
-          id,
-          piStanding?.kind === "elsewhere"
-            ? `Pi recorded this run's session (${sessionId}) in ${piStanding.cwd} and would work there rather than in ${workDir}, so this work cycle starts over from the task instead of resuming it. The work so far is still on disk.`
-            : `${run.provider === "local" ? "Pi" : "Claude Code"} no longer has the transcript of this run's session (${sessionId}), so this work cycle starts over from the task instead of resuming it. The work so far is still on disk.`,
-        );
-        adoptSession(null);
-        // Text this app resolved for that session — a pushback, a restart or
-        // needs-review notice, a stack resume — describes a conversation that
-        // is gone. The operator's note is kept, and `nextPrompt` appends it to
-        // the task as it does for any pick-up with no session. Cleared on the
-        // row as well, or a later segment of the new conversation delivers it.
-        if (followUp !== null && run.follow_up_is_note === 0) {
-          followUp = null;
-          db().prepare("UPDATE runs SET follow_up = NULL WHERE id = ?").run(id);
-        }
-      }
-
-      // Re-check before committing to a cycle. The guard at the top of the loop
-      // ran before an `await` that takes seconds on a large ~/.claude, and
-      // `stopRun` promises "it will not start another work cycle" for a stop
-      // landing in exactly that window — without this the operator is told
-      // spending stopped and is then billed for a whole further cycle. It is
-      // also what picks up the halt above: an instance guard that tripped has
-      // already signalled this run through the one door a stop goes through.
-      const preSpawn = interrupts.get(id);
-      if (preSpawn) {
-        applyInterrupt(preSpawn);
-        break;
-      }
-
-      // Every refusal that can stop a cycle before its child exists is taken
-      // here, above the increment and the clears of `followUp` and
-      // `pendingPushback` below. A cycle refused here was never spawned, so it
-      // is charged no work cycle and its message is still undelivered: below
-      // them, a one-cycle run refused at its first spawn could not be picked up
-      // the way its own stop reason says to, and a pick-up's note was cleared
-      // although nothing ever received it.
-      //
-      // Four are taken again below them, immediately before `runIteration`,
-      // and refund instead: a stop, the slot, and both containment checks
-      // here, for every run, isolated or not. Between here and there are
-      // awaits — a Codex cycle's home, the TokenEconomizer catalog and the
-      // seed's install-wide queue — and a Stop pressed in any of them was told
-      // no further cycle would start, while a link planted at the slot, the
-      // folder or the repository root in any of them is followed by the spawn.
-      // Moving those awaits up here would not let the checks stay here: the
-      // seed's `sessionId === null` gate reads the fresh-start decision below
-      // the increment, and the synchronous stretch after the last await (the
-      // argv, the read boundary's listing, the board's config file) is still
-      // time another process can plant one in. So each gives back what the
-      // increment and the clears took, with the `iterations -= 1` and
-      // `handBack(handed)` a refused resume takes, before it stops or throws;
-      // what none can give back is the cycle's `iteration` event. The checks
-      // here stay as well, ahead of everything a cycle sets up.
-      //
-      // A run can last hours, and the working directory was validated once when
-      // it was created. Re-checking before every spawn means a folder that has
-      // since been replaced by a symlink out of the mount cannot be handed to a
-      // process that writes files.
-      const stillContained = resolveWorkspaceFolder(
-        workDir,
-        describeFolder(workDir).mountId,
-      );
-      if (stillContained !== workDir) {
-        throw new Error(`Working directory changed underneath the run: ${workDir}`);
-      }
-      // And the repository root, whose `.git` the write set below names: an
-      // isolated run's `workDir` is a slot under the store, which a link at the
-      // repository root does not move.
-      if (repoRoot !== null && repoPathFor(repoRoot) === null) {
-        throw new Error(`Repository root changed underneath the run: ${repoRoot}`);
-      }
-
-      // The `pkill`/`killall` denial, for the provider that cannot carry it on
-      // an argv. **The cycle is refused rather than degraded when it is not
-      // there**, which is the one place this differs from the read guard and the
-      // vault skill below: those degrade to a cycle that reads more or knows
-      // less, and this would degrade to a cycle that can kill the server
-      // supervising every run in flight. `codexRules.ts` carries what the file
-      // is, why it is a file rather than a flag, and what it does not cover.
-      let codexHomeEnv: Record<string, string> = {};
-      if (run.provider === "codex") {
-        const rules = prepareCodexRules();
-        if (rules.kind === "unavailable") {
-          throw new Error(
-            `Refusing to spawn a Codex work cycle: ${rules.reason}`,
-          );
-        }
-        // The operator's `~/.claude` rules, as the `AGENTS.md` Codex reads.
-        // Degraded rather than refused, unlike the denial above: a cycle
-        // without the operator's style rules still does its work, where one
-        // without the denial could end every run in the container.
-        const instructions = prepareCodexInstructions();
-        if (instructions.kind === "unavailable") {
-          log(id, `Codex is running this cycle without your ~/.claude rules: ${instructions.reason}`);
-        }
-        // A `CODEX_HOME` of the cycle's own, whose `config.toml` no other cycle
-        // can reach before this cycle's trust write: with that write failing a
-        // cycle loads its repository's `.codex/config.toml`, and in the shared
-        // home any cycle could fail it for another (`codexCycleHome.ts`).
-        // Refused, not degraded, since the shared home is what it replaces.
-        const home = await prepareCodexCycleHome(id);
-        if (home.kind === "unavailable") {
-          throw new Error(`Refusing to spawn a Codex work cycle: ${home.reason}`);
-        }
-        codexHomeEnv = home.env;
-      }
-
-      // Read per cycle, so a sign-out reaches a parked run before its next cycle
-      // rather than after it. Refused rather than degraded: without the sign-in
-      // the only thing this cycle could do is go to Anthropic under a model id
-      // Anthropic does not have, or under the operator's plan, which is the one
-      // thing a local run exists not to spend.
-      let local: { signIn: LocalSignIn; model: string } | null = null;
-      if (run.provider === "local") {
-        const signIn = getLocalSignIn();
-        if (!signIn) {
-          throw new Error(
-            "Refusing to spawn a local-model work cycle: the local provider is signed out. Sign in under Settings and reopen the run.",
-          );
-        }
-        // Before the charge, like the sign-in: an install that cannot confine a
-        // Pi cycle refuses every one of them, and `piSandboxRefusal` says why.
-        // The per-run write set is checked again at the argv, where it exists.
-        const refusal = piSandboxRefusal({
-          confinement: currentSandbox().state,
-          restrictsEgress: currentManagedConfinement().restrictsEgress,
-          writableRoots: [],
-        });
-        if (refusal) throw new Error(`Refusing to spawn a local-model work cycle: ${refusal}`);
-        local = { signIn, model: run.model ?? signIn.model };
-      }
-
-      // The executable, resolved here and handed to `runIteration`. `spawnCommand`
-      // throws for a `CLAUDE_BIN` or `CODEX_BIN` that resolved to nothing at boot,
-      // and thrown from inside `runIteration` that arrived below the increment and
-      // the clear: a cycle charged and a note consumed for a child that never
-      // existed. Resolved with no argv, so `runIteration` puts the cycle's own
-      // after it and the PATH rule stays `spawnCommand`'s.
-      //
-      // The adapter is chosen here for the same reason and is the one binding the
-      // cycle is built and read with: the executable, the flags and the parser of
-      // what comes back are one choice, and splitting them is how a cycle ends up
-      // spawned as one CLI and read as another.
-      const adapter = selectCycleAdapter(run.provider);
-      const launcher = spawnCommand(adapter.bin, []);
-
-      // Node's `spawn` throws on a NUL byte in any argument. The argv is not
-      // built until after the increment, so the texts `nextPrompt` joins into its
-      // one prompt argument are read here, where a refusal still charges nothing
-      // and leaves the note on the row to be replaced.
-      const nulText = (
-        [
-          ["The task", run.prompt],
-          ["The message this cycle would carry", followUp],
-          ["The check's pushback", pendingPushback],
-          ["The isolation preamble", run.isolation === "worktree" ? settings.isolationPreamble : null],
-          ["The continued-work prompt", settings.continuedWorkPrompt],
-          ["The continuation prompt", settings.continuationPrompt],
-          ["The done-pushback prompt", settings.donePushbackPrompt],
-        ] as const
-      ).find(([, text]) => text?.includes("\0"));
-      if (nulText) {
-        throw new Error(
-          `Refusing to spawn a work cycle: ${nulText[0]} contains a NUL byte, which a process argument cannot carry. Replace it and reopen the run.`,
-        );
-      }
-
-      // Read before the increment below: what the next prompt needs to know is
-      // how much this run had already been charged for *before* the cycle it is
-      // about to open, which is what says whether opening with the task again
-      // is a first attempt or a restart on top of existing work.
-      const priorCycles = iterations;
-      iterations += 1;
-
-      // Drop the resume when the conversation this cycle would inherit is
-      // already past what the operator is willing to pay for on every turn of
-      // it. Done *here*, by clearing the loop's own session id, rather than by
-      // teaching `nextPrompt` and `buildArgs` a second mode: every branch
-      // downstream already asks "is there a session", and the cycle-1 path it
-      // then takes — the task again, under `priorWorkNotice`, pointed at the
-      // branch the work is on — is the handoff a picked-up run already gets.
-      // Inventing a second way to say the same thing is how the two drift.
-      //
-      // The old session id is written off with it, and that is the intended
-      // reading rather than a loss: `adoptSession` overwrites the column with
-      // whatever this cycle opens, so a spawn that fails here leaves the run
-      // reopening into the same restart it was about to make anyway.
-      // Read into a local so the line below can name it: `startsFresh` takes
-      // the null and answers false for it, but a message that quotes the
-      // threshold has to have one to quote.
-      const freshStartAt = settings.freshStartContextTokens;
-      if (
-        freshStartAt !== null &&
-        startsFresh({
-          sessionId,
-          contextTokens: lastContextTokens,
-          threshold: freshStartAt,
-          justRetriggered,
-          followUp,
-        })
-      ) {
-        // On the run's own log, because nothing else would ever mention it. A
-        // cycle that opened fresh looks, from every page in this app, exactly
-        // like a cycle that resumed — same run, same branch, same counter — and
-        // the one visible difference is a bill that moved for no stated reason.
-        log(
-          id,
-          `Starting this work cycle fresh rather than resuming: the last one ended on about ${Math.round(lastContextTokens / 1000)}k tokens of context, past the ${Math.round(freshStartAt / 1000)}k this install restarts at. The task is sent again and the work so far is on disk; nothing of the previous conversation carries over.`,
-        );
-        adoptSession(null);
-      }
-
-      // Read for a Claude Code cycle only: a Codex or Pi cycle's stream has no
-      // such events, so the answer would be null at the price of a query.
-      const backgroundNotice = handedBack
-        ? handedBack.backgroundNotice
-        : run.provider === "codex" || run.provider === "local"
-          ? null
-          : previousCycleStoppedTasksNotice(id);
-      handedBack = null;
-      const handed: HandedMessage = {
-        followUp,
-        followUpIsNote: run.follow_up_is_note,
-        pendingPushback,
-        justRetriggered,
-        backgroundNotice,
-      };
-      const prompt = nextPrompt({
-        sessionId,
-        followUp,
-        justRetriggered,
-        task: run.prompt,
-        isolationPreamble:
-          run.isolation === "worktree" ? settings.isolationPreamble : null,
-        priorCycles,
-        worktreeBranch:
-          run.isolation === "worktree" ? run.worktree_branch : null,
-        continuedFrom:
-          run.continues_run && run.isolation === "worktree" && run.worktree_branch
-            ? {
-                runId: run.continues_run,
-                branch: run.worktree_branch,
-                base: run.worktree_base,
-              }
-            : null,
-        continuedWork: settings.continuedWorkPrompt,
-        priorReads:
-          priorReads?.arm === "pointer" && priorReads.paths.length > 0
-            ? priorReadsNotice(priorReads.paths)
-            : null,
-        vaultPointer:
-          vaultPointer?.arm === "pointer" && vaultPointer.picks.length > 0
-            ? vaultPointerNotice(vaultPointer.picks, vaultPointer.vaultRoot)
-            : null,
-        projectNote: projectNote
-          ? projectNoteNotice(projectNote.note, projectNote.vaultRoot, vaultPointer?.projectPicks ?? [])
-          : null,
-        continuation: settings.continuationPrompt,
-        donePushback: settings.donePushbackPrompt,
-        // Consumed here and cleared below, exactly as `followUp` is: a verdict
-        // buys one cycle and says its piece into that cycle, and a run that
-        // parks or crashes after this point has already had it delivered.
-        validation: pendingPushback,
-        backgroundNotice,
-        // Read off the same policy the loop's own exits read, so the promise
-        // the opening prompt makes and the rule that ends the run cannot drift:
-        // `continueAfterDone` is the flag at 6862 that sends a DONE agent back
-        // in, and `maxIterations === 1` is the cap at 6883 that ends the run
-        // before a second cycle could exist.
-        endsOnDone: !policy.continueAfterDone && policy.maxIterations !== 1,
-      });
-      justRetriggered = false;
-
-      // Cleared here rather than after the cycle returns, because this is the
-      // point of no return for the message: a run that parks, crashes or is
-      // killed from here on has already had it delivered, and replaying it on
-      // the next pick-up would say the same thing twice into a conversation
-      // that has already acted on it. Except a cycle that did no work, which
-      // delivered nothing and gives `handed` back to its replacement.
-      pendingPushback = null;
-      if (followUp !== null) {
-        followUp = null;
-        db()
-          .prepare("UPDATE runs SET follow_up = NULL, follow_up_is_note = 0 WHERE id = ?")
-          .run(id);
-      }
-
-      emit({
-        runId: id,
-        ts: Date.now(),
-        kind: "iteration",
-        payload: {
-          n: iterations,
-          prompt,
-          resuming: sessionId,
-          // The holdout's record, on every cycle that opened a conversation for
-          // a run the pointer considered: the arm and how many files it had to
-          // name, in both arms. The arm is `inHoldout(id)` and recomputable for
-          // ever; whether there was anything to show is not, once the logs it
-          // was ranked from are swept, so it is written down here beside the
-          // prompt it shaped.
-          ...(sessionId === null && priorReads
-            ? {
-                priorReads: {
-                  arm: priorReads.arm,
-                  // The count stays a count, so a row from before the list was
-                  // logged and one after read the same way; the list is beside it.
-                  paths: priorReads.paths.length,
-                  files: priorReads.paths,
-                  // Whether the arm is this run's own draw or its chain's: a
-                  // continuation is dealt the arm of the run it carries on.
-                  basis: priorReads.basis,
-                  // Which fixed ranking the list came from, and when it was taken.
-                  treatment: priorReads.treatment,
-                },
-              }
-            : {}),
-          // The vault pointer's record, on the same cycles and for the same
-          // reason. `paths` rather than a count, because whether a run then
-          // opened a named note is the first thing a read-back asks, and the
-          // tool events it is matched against carry paths.
-          ...(sessionId === null && vaultPointer
-            ? {
-                vaultPointer: {
-                  arm: vaultPointer.arm,
-                  paths: vaultPointer.picks.map((p) => p.path),
-                  costUsd: vaultPointer.costUsd,
-                  // What the gate was shown and why it named what it did: the
-                  // abstention rate is the share of runs whose outcome is one of
-                  // the `none-` kinds, and `root` is what a later `Read` is
-                  // tested against to say it went into the vault.
-                  candidates: vaultPointer.candidates,
-                  outcome: vaultPointer.outcome,
-                  failure: vaultPointer.failure,
-                  root: vaultPointer.vaultRoot,
-                },
-              }
-            : {}),
-          // In both arms, so a read-back of the pointer's holdout can tell a
-          // read of the repository's note, which every run was shown, from a
-          // read of a judged pick.
-          ...(sessionId === null && projectNote
-            ? {
-                projectNote: {
-                  path: projectNote.note.path,
-                  root: projectNote.vaultRoot,
-                  facts: (vaultPointer?.projectPicks ?? []).map((p) => p.id),
-                },
-              }
-            : {}),
-        },
-      });
-
-      // Taken here rather than immediately before the spawn so the row and this
-      // frame agree on one instant. What sits between is `buildArgs` and one
-      // containment check, and the direction of the error is the safe one: the
-      // bound can only reach further into this cycle's own telemetry, never
-      // back into the previous cycle, whose figures the UPDATE below has
-      // already folded into `spent_usd`.
-      const cycleStartedAt = Date.now();
-      // The earlier of the two, so a cycle that follows one whose boundary was
-      // never reached — a park's resume — reads the verdicts that landed in between. Still read once: the
-      // boundary that reads them clears this, and every later cycle starts
-      // after that read.
-      const verdictsSince = Math.min(verdictsUnreadSince ?? cycleStartedAt, cycleStartedAt);
-      verdictsUnreadSince = verdictsSince;
-
-      // Frozen here for the same reason: the limit this cycle is spawned
-      // with is derived from it, and the two `+=` lines after the cycle
-      // returns move it. Held so the branch that reports a cycle stopped at
-      // its limit can say what that limit was rather than recomputing it
-      // from a total that now includes the cycle itself.
-      const spentGuardBeforeCycle = spentUSD + spentGuardEstUSD;
-
-      // The same fact as the event above, on the row. The event only reaches a
-      // page that is streaming this one run's log; everything that renders a
-      // run as a *row* — the runs list, the run's own stat block — reads the
-      // row, and until this was written it said `iterations = 0` for the whole
-      // of the first cycle. Cleared in the post-cycle UPDATE below, so between
-      // cycles it is null rather than naming a cycle that has already returned.
-      //
-      // `active_started_at` travels with it because a workflow instance's guard
-      // reads this run's in-flight spend and has nowhere else to learn where the
-      // cycle began — see the column's note on `RunRow`. `active_budget_usd`
-      // with it, off the same three inputs `buildArgs` is handed below, so the
-      // cap on that reading is the argv's own figure. Null on the cycles whose
-      // argv carries none: a local one (see `maxRunCostUSD` below), a Codex
-      // one, whose CLI takes no such flag, and a Claude run with no limit of its
-      // own when neither the install nor its workflow has a dollar limit.
-      db()
-        .prepare(
-          "UPDATE runs SET active_iteration = ?, active_started_at = ?," +
-            " active_budget_usd = ? WHERE id = ?",
-        )
-        .run(
-          iterations,
-          cycleStartedAt,
-          local || run.provider === "codex"
-            ? null
-            : cycleBudgetUSD(
-                policy.maxRunCostUSD,
-                spentGuardBeforeCycle,
-                cycleHeadroom?.leftUSD ?? null,
-              ),
-          id,
-        );
-
-      // Resolved per cycle, for the reason the sandbox policy below is: a run
-      // outlives the plugin list it started under, and each stored path is
-      // re-proved contained at the moment it is used rather than trusted from
-      // when it was switched on.
-      const plugins = enabledPluginDirs();
-      if (plugins.missing.length > 0) {
-        // On the run's own log rather than left to be inferred. An agent that
-        // stops receiving a plugin behaves exactly like one that never had it,
-        // so nothing else in this app would ever mention it.
-        log(
-          id,
-          `Enabled plugin${plugins.missing.length === 1 ? "" : "s"} not loaded for this cycle — no longer inside a workspace mount, or no longer a plugin directory: ${plugins.missing.join(", ")}`,
-        );
-      }
-      for (const broken of plugins.broken) {
-        log(
-          id,
-          `Enabled plugin not loaded for this cycle — its manifest is refused: ${broken.path} (${broken.error})`,
-        );
-      }
-
-      // Same cycle, same reason, and deliberately *not* the run-scoped
-      // `settings` a few lines up: the switch and the mount behind it are read
-      // afresh here so that both reach a run already in flight, which is what
-      // the plugin switch beside it does and what the settings page says both
-      // of them do. The contrast with `liveSpendTelemetry` is the point — that
-      // one is pinned for the run because changing it mid-run would make the
-      // run's own spend appear to jump backwards, and nothing here has that
-      // property.
-      const vaultSkill = prepareVaultSkill();
-      if (vaultSkill.kind === "unavailable") {
-        log(
-          id,
-          `Vault skill not loaded for this cycle — ${vaultSkill.reason}. This cycle answers from its own knowledge instead.`,
-        );
-      }
-
-      // Same cycle and the same argument, with one difference worth stating:
-      // this one is safe to move under a run in flight in a way the file price
-      // list next door is not. A hook is code the CLI runs, not text in the
-      // cached prefix, so an operator switching it off because a run is
-      // fighting it gets that at the next cycle and pays nothing for the
-      // change.
-      const readGuard = prepareReadGuard();
-      if (readGuard.kind === "unavailable") {
-        log(
-          id,
-          `Read guard not loaded for this cycle — ${readGuard.reason}. This cycle may re-read files it has already read.`,
-        );
-      }
-
-      // Off the segment's `settings` rather than a fresh read, unlike the read
-      // guard above: the plugin's slash commands are listed in the session's
-      // system prompt, so switching it between two cycles of one run would cost
-      // a full rewrite of the cached prefix at the resume.
-      const tokenEconomizer = tokenEconomizerFor(settings, run.provider);
-      if (tokenEconomizer.kind === "unavailable") {
-        log(id, `TokenEconomizer not loaded for this cycle — ${tokenEconomizer.reason}.`);
-      } else if (tokenEconomizer.kind === "ready") {
-        const teEnv = childEnv(tokenEconomizer.env);
-        await ensureTokenEconomizerCatalog(teEnv, childCredentials());
-        // The plugin applies a deny list only to the checkout whose session
-        // produced it, and this repository's work is spread across reused
-        // worktree slots, so a slot would otherwise wait for a list of its own.
-        // Before a new session only: a resumed one meeting a changed tool list
-        // pays to write its whole cached prefix again.
-        if (
-          sessionId === null &&
-          run.isolation === "worktree" &&
-          settings.tokenEconomizerToolprune === "auto"
-        ) {
-          // Asked here and again by the seed once its turn in the queue comes:
-          // `te` runs in the slot and writes its settings file, and the awaits
-          // since the containment check above, the catalog's and the queue's,
-          // are where a link can have been planted there.
-          const slotStands = () => isSlotDirectory(workDir);
-          const seed: SlotSeed = slotStands()
-            ? await seedTokenEconomizerSlot({
-                slot: workDir,
-                slotStands,
-                env: teEnv,
-                credentials: childCredentials(),
-              })
-            : { kind: "slot-gone" };
-          if (seed.kind === "slot-gone") {
-            log(id, `TokenEconomizer's deny list was not copied into this checkout: ${slotGoneReason(workDir)}.`);
-          } else if (seed.kind === "seeded") {
-            log(
-              id,
-              `TokenEconomizer: this checkout now leaves out ${seed.tools.length} tool${seed.tools.length === 1 ? "" : "s"} this repository's runs have not used (${seed.tools.join(", ")}). \`te toolprune restore\` gives them back.`,
-            );
-          } else if (seed.kind === "failed") {
-            log(
-              id,
-              `TokenEconomizer's deny list was not copied into this checkout — ${seed.reason}. This cycle loads every tool.`,
-            );
-          }
-        }
-      }
-
-      // The board's tool surface for this cycle, or nothing at all.
-      //
-      // Read per cycle rather than fixed for the run, the read guard's rule
-      // rather than `liveSpendTelemetry`'s: an operator who has just decided an
-      // unattended agent should not be writing to their database gets that at
-      // the next cycle rather than at the next restart. What it costs is one
-      // cold prefix on that cycle, because `TASKBOARD_NOTICE` leaves the
-      // appended system prompt with it — `buildArgs` carries why that is the
-      // right way round.
-      //
-      // The **file** is per cycle even though the token it holds is per run.
-      // A cycle killed mid-flight leaves one config behind, which the `finally`
-      // below removes; a per-run file would be a live capability sitting on disk
-      // across every park and resume the run takes.
-      const taskboard = prepareRunTaskboard(id, run.provider);
-      if (taskboard.kind === "unavailable") {
-        log(
-          id,
-          `Taskboard tools not loaded for this cycle — ${taskboard.reason}. This cycle cannot complete or file a task.`,
-        );
-      }
-
-      // What this cycle may write, if anything confines it at all. Read per
-      // cycle rather than per run for the reason the containment check above is:
-      // a run outlives the policy it started under, and an operator who has
-      // just switched one on gets it at the next cycle rather than at the next
-      // restart. `workDir` and `repoRoot` are the locals the checks above
-      // re-proved, not the row: an isolated run's checkout is assigned after
-      // the row is read, and the repository root was proved only at creation.
-      const sandbox = sandboxSettings({ kind: "run", workDir, repoRoot });
-      const confinement = currentSandbox().state;
-      if (sandbox.kind === "unconfined" && confinement !== "none") {
-        // The one shape this can take on an install that asked for a sandbox: a
-        // path the CLI would drop from a write set, so there is no per-run set
-        // at all. Said on the run's own log rather than left to be inferred —
-        // the install-wide policy still applies and the cycle still works, which
-        // is exactly why nothing else here would ever mention it.
-        log(
-          id,
-          `No per-run write set for this cycle: ${sandbox.reason}. The install's managed sandbox policy still applies; this run is not confined to its own checkout.`,
-        );
-      }
-
-      // `adapter` is the one chosen above, off the row rather than off anything
-      // in this segment's own state, so a run picked up after a restart is
-      // spawned as what it was created as.
-      const argOptions: Parameters<CycleAdapter["buildArgs"]>[0] = {
-        prompt,
-        model: local ? local.model : run.model,
-        permissionMode: budget.permissionMode ?? "acceptEdits",
-        resumeSessionId: sessionId,
-        pluginDirs: plugins.dirs,
-        // Read-only unless this run's workspace is the vault: `vaultWritableBy`.
-        vaultSkill:
-          vaultSkill.kind === "ready"
-            ? {
-                ...vaultSkill,
-                writable: vaultWritableBy(vaultSkill.vaultPath, { workDir, repoRoot }),
-              }
-            : null,
-        readGuardDir: readGuard.kind === "ready" ? readGuard.pluginDir : null,
-        tokenEconomizerDir: tokenEconomizer.kind === "ready" ? tokenEconomizer.pluginDir : null,
-        // On every cycle including a resumed one, `--plugin-dir`'s rule: the
-        // CLI restores no MCP config on `--resume`, so a version of this that
-        // passed it once would leave cycle two of every run without the board
-        // and nothing would say so.
-        taskboard:
-          taskboard.kind === "ready"
-            ? { mcpConfigPath: taskboard.mcpConfigPath }
-            : taskboard.kind === "headers"
-              ? { mcpUrl: MCP_SELF_URL, headersPath: taskboard.headersPath }
-              : null,
-        isolated: run.isolation === "worktree",
-        // On every cycle including a resumed one, for `--plugin-dir`'s reason
-        // and with a sharper edge: the CLI restores no `--allowedTools` on
-        // `--resume`, so a version of this that granted once would leave cycle
-        // two of a run unable to invoke a tool cycle one used — and the symptom
-        // is a permission refusal inside a tool call, which reads as the model
-        // choosing not to do the thing.
-        //
-        // Install-wide and never per run: `14-stack-object-model.md` §7 found
-        // all three doors a per-run selector could attach to closed by name,
-        // and the narrowing that matters is the stack author's `deny`.
-        stackGrants: stackGrants(),
-        // Read per cycle, `taskboardForRuns`' rule: switching it off reaches a
-        // run in flight at its next cycle rather than at its next start.
-        codexNetworkAccess: getSettings().codexNetworkAccess,
-        // Written out as the guard's own expression rather than passed as one
-        // number, because `buildArgs` is where the subtraction is tested and
-        // because the two halves have to be read together: this is the figure
-        // the pre-cycle check compared a few lines up, not `runs.spent_usd`.
-        // Never on a local cycle: `--max-budget-usd` would be enforced against
-        // Claude Code's price for a model it cannot price, which ends a cycle
-        // on a figure nobody was charged.
-        maxRunCostUSD: local ? null : policy.maxRunCostUSD,
-        spentGuardUSD: spentGuardBeforeCycle,
-        // Null for a local cycle for the reason above, which `cycleHeadroom`
-        // already is.
-        headroomUSD: cycleHeadroom?.leftUSD ?? null,
-        // The run's own frozen copy, so every cycle — including one a restart
-        // picks up hours later — opens as exactly the agent the operator started
-        // it with, whatever has happened to the registry since. A copy rather
-        // than an id is what makes that true, and it matters more now than it
-        // did while the definition was merely being offered: an agent deleted
-        // between cycle 3 and cycle 4 would leave cycle 4 selecting a name
-        // nothing defines, which the CLI refuses at the spawn.
-        agent: parseRunAgent(run.agent),
-        // The row's own copy, on every cycle including a resumed one — the same
-        // shape as `--plugin-dir` above and for a second reason on top of it.
-        // `--resume` restores no `--append-system-prompt`, so a cycle that
-        // omitted this would simply stop being told what a file costs; and
-        // regenerating it here instead of reading it would change the cached
-        // prefix mid-run, which costs more than the notice saves. Never
-        // `fileCostNotice(...)` at this line.
-        fileCostNotice: run.file_cost_notice,
-        // The row's own copy, for the price list's reason and never recomputed
-        // here: the CLI restores no `--append-system-prompt` on `--resume`, and a
-        // reading taken now rather than at creation could differ from the one
-        // cycle one was spawned with.
-        tmpdirNotice: run.tmpdir_notice,
-        // Off the same `settings` read every prompt on this run comes from, so
-        // it is fixed for the segment rather than per cycle. It changes only
-        // what reaches the log — it is not a capability, nothing acts on it,
-        // and the guards are unaffected either way.
-        forwardSubAgentText: settings.forwardSubAgentText,
-        // Off the same segment-fixed `settings` read, and from nowhere else on
-        // purpose: no proposal, template, agent or workflow node carries an
-        // effort, so nothing the orchestrator chat writes can move it. A local
-        // run reads its own field; `cycleEffort` says why.
-        effort: cycleEffort(run.provider, settings),
-        // Codex's own scale, from the same segment-fixed read and for the
-        // same reason; `buildArgs` ignores it and `buildCodexArgs` ignores
-        // `effort`, so neither level can reach the other CLI.
-        codexEffort: settings.codexRunEffort,
-        // Inside the argv the adapter builds rather than appended to it after
-        // the fact, which is where it used to be. The paths are the same for
-        // every provider and the flag that carries them is not — a `--settings`
-        // overlay for Claude Code, a repeated `--add-dir` for Codex — so a push
-        // out here put a flag `codex exec` rejects on every Codex spawn.
-        //
-        // And not quite the same paths: Codex's sandbox builds mount points
-        // inside every root it is given, so its list is reshaped rather than
-        // copied — see `codexWritableRoots` for the three entries it changes.
-        writableRoots:
-          run.provider === "codex"
-            ? codexWritableRoots(sandbox, agentWritableStackStateDirs())
-            : sandboxWritableRoots(sandbox, confinement),
-        // Off the Claude write set and withheld with it. Per cycle for the
-        // write set's reason, and for the vault's: the skill is re-proved each
-        // cycle, and a cycle without it has no vault to read back.
-        readBoundary: cycleReadBoundary({
-          workspaceRoots: WORKSPACE_SLOT_PATHS,
-          writableRoots: sandboxWritableRoots(sandbox, confinement),
-          workDir,
-          repoRoot: run.repo_root,
-          folderRepo: run.folder_repo,
-          vaultPath: vaultSkill.kind === "ready" ? vaultSkill.vaultPath : null,
-          // At spawn, so an entry made later in the cycle stays readable to it
-          // until the next cycle's listing. A listing that throws ends the run
-          // rather than spawning a cycle with a boundary nobody checked.
-          listDirectory: (dir) => fs.readdirSync(dir, { withFileTypes: true }),
-        }),
-        // On every cycle, sandbox or none: the checkout's own
-        // `.claude/settings.json` can otherwise send this cycle's credential,
-        // and the usage figures, to a host the repository names.
-        // `PINNED_CYCLE_ENV` has the measurements.
-        envPins: cycleEnvPins(cycleEnv({}, null)),
-        // The same temporary directory `writeSet` names, and for the same
-        // reason in the file tools' terms: it is where scratch goes, and the
-        // overlay refuses every file-tool write outside a working directory.
-        scratchDir: os.tmpdir(),
-        // Ignored by Claude Code, which has no such flag. See `runIteration`
-        // for why the file is preferred over the stream where it exists, and
-        // why it is removed before the spawn rather than after the read.
-        lastMessageFile: lastMessageFileFor(id),
-        // The same path `runIteration` spawns in, below. Claude Code takes its
-        // workspace from `cwd`, so the path needs no flag for that; for an
-        // isolated run `buildArgs` also passes it as `--project-config-root`,
-        // so a linked worktree does not read its main checkout's untracked
-        // `.claude/` (`docs/agent/security/project-config-discovery.md`).
-        // `codex exec` resolves its workspace — and therefore what
-        // `workspace-write` grants — from `-C`.
-        workDir,
-      };
-
-      // A local cycle's Pi: its own config directory, written now, and the
-      // sandbox its whole process runs in, built from the same write set and
-      // read boundary a Claude cycle's `Bash` is handed above. Declared out
-      // here so the `finally` below removes the directory on every path.
-      let piDir: PiCycleDir | null = null;
-      if (adapter === PI_ADAPTER && local) {
-        const writableRoots = argOptions.writableRoots ?? null;
-        const managed = currentManagedConfinement();
-        const refusal = piSandboxRefusal({ confinement, restrictsEgress: managed.restrictsEgress, writableRoots });
-        if (refusal || writableRoots === null) {
-          throw new Error(`Refusing to spawn a local-model work cycle: ${refusal ?? "it has no write set"}`);
-        }
-        const standing = sessionId === null ? null : piSessionStanding(id, sessionId, workDir);
-        if (standing !== null && standing.kind !== "resumable") {
-          // Checked before the prompt on a segment's first cycle; this is a
-          // session that vanished, or whose directory moved, between two cycles
-          // of one segment. Refused rather than started fresh: the prompt
-          // already built is a continuation, and answered with no conversation
-          // behind it the cycle would do something nobody asked for.
-          throw new Error(
-            standing.kind === "elsewhere"
-              ? `Refusing to spawn a local-model work cycle: Pi recorded session ${sessionId} in ${standing.cwd} and would work there rather than in ${workDir}.`
-              : `Refusing to spawn a local-model work cycle: Pi's session ${sessionId} is no longer in ${PI_SESSIONS_DIR}.`,
-          );
-        }
-        const sessionFile = standing?.kind === "resumable" ? standing.file : null;
-        piDir = preparePiCycleDir({
-          runId: id,
-          signIn: local.signIn,
-          model: local.model,
-          placeholderToken: LOCAL_TOKEN_PLACEHOLDER,
-          mcpToken: taskboard.kind === "pi" ? taskboard.token : null,
-          appendedPrompt: piSystemPrompt(argOptions, taskboard.kind === "pi"),
-          gateRules: piGateRules(piCycleDenials(argOptions)),
-          skippedRules: piSkippedRuleNames,
-        });
-        argOptions.pi = piCycleArgs({
-          piDir,
-          sessionFile,
-          writableRoots,
-          readBoundary: argOptions.readBoundary ?? null,
-          vault: argOptions.vaultSkill ?? null,
-          readsOnly: argOptions.permissionMode === "plan" || argOptions.permissionMode === "default",
-          managed,
-        });
-      }
-      const args = adapter.buildArgs(argOptions);
-
-      // Captured before the spawn, because `adoptSession` may move `sessionId`
-      // while the child is still running.
-      const resumeTarget = sessionId;
-      const usedResume = resumeTarget !== null;
-
-      // A Codex cycle's running tokens and context come off its session
-      // rollout as it is written (`codexRollout.ts`). Begun before the spawn,
-      // so a resumed thread's earlier cycles are behind the line this cycle's
-      // reading starts from and are never counted again.
-      if (run.provider === "codex") beginCodexCycle(id, resumeTarget);
-
-      // Registered for exactly as long as a child exists. The closure reads
-      // this function's own locals, which stay alive because it is suspended on
-      // the await below — no database round trip, no second copy of progress.
-      //
-      // `spentUSD` and `spentTokens` are *not* among the things that move while
-      // it is registered: both come from the CLI's terminal `result` event,
-      // folded in below after `runIteration` returns, by which point the
-      // `finally` has removed this entry. They are the completed cycles' total
-      // and nothing else. The in-flight cycle is added from telemetry, which is
-      // the only source that reports one run's spend before that run's cycle
-      // ends — bounded by `cycleStartedAt` so the cycles that already reported
-      // through `result` are not counted twice.
-      if (policy.enforcement !== "between-cycles") {
-        liveGuards.set(id, {
-          policy,
-          progress: () => {
-            // A Codex cycle exports no telemetry; its in-flight tokens are its
-            // rollout's, and its money is nothing, never a guess.
-            const inFlight = liveSpendTelemetry
-              ? telemetrySpendSince(id, cycleStartedAt)
-              : run.provider === "codex"
-                ? codexInFlightSpend(id)
-                : NO_TELEMETRY_SPEND;
-            return {
-              // The loop increments before it spawns, so the cycle in flight is
-              // the one the pre-cycle guard has just authorised. Reporting it as
-              // already used would make the first live tick kill it immediately.
-              iterations: iterations - 1,
-              // Reported spend stays what the CLI itself measured, so the run
-              // page never shows an estimate as the run's cost.
-              spentUSD,
-              spentTokens,
-              spentGuardUSD: spentUSD + spentGuardEstUSD + inFlight.costUSD,
-              spentGuardTokens: spentTokens + spentEstTokens + inFlight.tokens,
-              startedAt,
-              pausedMs,
-              // Without it a granted cycle reads as over its cap, and since
-              // `iterations` is checked first and is not live-enforceable, the
-              // tick would skip the run — leaving that cycle's spend and time
-              // unguarded mid-flight.
-              grantedCycles,
-            };
-          },
-        });
-        startLiveTicker();
-      }
-
-      // Unconditional, unlike the block above: the occupancy series is a
-      // reading of every run, not an opt-in about budgets.
-      contextWatches.set(id, { sessionId: () => sessionId, iteration: () => iterations });
-      startLiveTicker();
-
-      let res: IterationResult;
-      // What the rollout recorded of this cycle, taken in the `finally` below so
-      // it is read once the child is gone and used after `res` says whether
-      // Codex reported the cycle itself.
-      let codexCycleEnd: ReturnType<typeof endCodexCycle> = null;
-      try {
-        // The slot again, with no `await` between this and the spawn: the
-        // containment check above came before a Codex cycle's home, the
-        // TokenEconomizer catalog and the seed's install-wide queue, and through
-        // a link planted in any of them the child would work with `acceptEdits`
-        // in the link's target under a write set made from the slot's path.
-        // Inside the `try` so the `finally` below takes down what was set up for
-        // a child that never existed, and refunded first, because this and the
-        // containment checks after it are below the increment and the clears
-        // (the comment above `stillContained` says why they cannot sit above).
-        //
-        // A stop first, `preSpawn`'s promise kept across the same awaits: the
-        // seed's queue alone can hold a cycle here for minutes, and a Stop in
-        // them was told "cancelled" and then billed the whole cycle, applied
-        // only at its end. Ahead of the refusals, so a run the operator stopped
-        // ends `stopped` rather than as a containment failure.
-        const stoppedBeforeSpawn = interrupts.get(id);
-        if (stoppedBeforeSpawn) {
-          iterations -= 1;
-          handBack(handed);
-          applyInterrupt(stoppedBeforeSpawn);
-          break;
-        }
-        if (run.isolation === "worktree" && !isSlotDirectory(workDir)) {
-          iterations -= 1;
-          handBack(handed);
-          throw new Error(
-            `Refusing to spawn this work cycle: ${slotGoneReason(workDir)}. It was not spawned, so it was not counted against the run's limit.`,
-          );
-        }
-        // `stillContained`'s two checks again, for every run: an isolation-off
-        // run's `workDir` is its folder, which nothing above re-proves after
-        // the awaits, and `ensureSandboxMountPoints` makes and re-owns a
-        // `.claude/` as root in whatever a link there points at. Caught rather
-        // than thrown through, so the refund is taken before the refusal.
-        let workDirMoved: string | null = null;
-        try {
-          const resolved = resolveWorkspaceFolder(workDir, describeFolder(workDir).mountId);
-          if (resolved !== workDir) workDirMoved = `it now resolves to ${resolved}`;
-        } catch (err) {
-          workDirMoved = err instanceof Error ? err.message : String(err);
-        }
-        if (workDirMoved !== null) {
-          iterations -= 1;
-          handBack(handed);
-          throw new Error(
-            `Refusing to spawn this work cycle: its working directory ${workDir} changed underneath the run (${workDirMoved}). It was not spawned, so it was not counted against the run's limit.`,
-          );
-        }
-        if (repoRoot !== null && repoPathFor(repoRoot) !== repoRoot) {
-          iterations -= 1;
-          handBack(handed);
-          throw new Error(
-            `Refusing to spawn this work cycle: its repository root ${repoRoot} changed underneath the run. It was not spawned, so it was not counted against the run's limit.`,
-          );
-        }
-        res = await runIteration(
-          id,
-          workDir,
-          args,
-          adapter,
-          launcher,
-          liveSpendTelemetry,
-          // Off the same `settings` read the prompts come from, so it is fixed
-          // for this stretch of work rather than moving under a cycle already
-          // in flight — `forwardSubAgentText`'s rule one argument over.
-          cycleSilenceMs(settings.maxCycleSilenceMinutes),
-          (sid) => {
-            // A resume that comes back under a different id is recorded rather
-            // than treated as a failure: which of the two Claude Code reports
-            // for a `--resume` is its business, and this app has never observed
-            // it against a real CLI. What is not acceptable is adopting it
-            // silently — every later cycle resumes whatever landed here, and a
-            // run that quietly changed conversation looks, from outside,
-            // exactly like one that restarted.
-            if (resumeTarget && sid !== resumeTarget && sessionId === resumeTarget) {
-              log(id, changedSessionNotice(run.provider, resumeTarget, sid));
-            }
-            adoptSession(sid);
-            if (run.provider === "codex") noteCodexThread(id, sid);
-          },
-          run.isolation === "worktree",
-          github.token,
-          local ? currentManagedConfinement().credentialEnvVars : null,
-          // The baseline `cycleSpendOf` banks this cycle against below, handed
-          // over so the feed's "cycle done" row agrees with it.
-          resumeTarget !== null && sessionCostUSD !== null
-            ? { sessionId: resumeTarget, costUSD: sessionCostUSD }
-            : null,
-          // Worked out at the spawn, where the remainder of a time limit is
-          // known, and never for Codex, whose CLI has no such wait. `startedAt`
-          // and `pausedMs` are the very figures the duration guard reads.
-          run.provider === "codex" || run.provider === "local"
-            ? null
-            : backgroundWaitCeiling({
-                operatorValue: operatorBackgroundWait(process.env),
-                maxDurationMinutes: policy.maxDurationMinutes,
-                startedAt,
-                pausedMs,
-                now: Date.now(),
-              }).value,
-          tokenEconomizer.kind === "ready" ? tokenEconomizer.env : {},
-          codexHomeEnv,
-        );
-      } finally {
-        liveGuards.delete(id);
-        contextWatches.delete(id);
-        // The last reading of a Codex cycle, so one shorter than the tick that
-        // samples it still leaves a point on the run's context chart.
-        if (run.provider === "codex") {
-          codexCycleEnd = endCodexCycle(id);
-          if (codexCycleEnd) {
-            sampleCodexContext(
-              id,
-              iterations,
-              codexCycleEnd.reading,
-              codexCycleEnd.advanced,
-              codexCycleEnd.freshThread,
-            );
-          }
-        }
-        // The child is gone by here on every path this `finally` is reached by,
-        // including a kill, so the file has no reader left. The token inside it
-        // outlives the cycle — it is the run's, revoked in the loop's own
-        // `finally` — which is exactly why the file must not: a config left on
-        // disk is a live capability a sibling agent sharing this uid could read.
-        if (taskboard.kind === "ready") removeMcpConfig(taskboard.mcpConfigPath);
-        if (taskboard.kind === "headers") removeMcpConfig(taskboard.headersPath);
-        if (piDir) {
-          const left = releasePiCycleDir(piDir.dir);
-          if (left) log(id, `After this local work cycle: ${left}`);
-        }
-        // After `endCodexCycle`, which reads the rollout through the shared
-        // home rather than this one. A cycle that started a thread keeps its
-        // home as the anchor of the path Codex recorded for it, which a resume
-        // looks the thread up by (`releaseCodexCycleHome`).
-        if (run.provider === "codex") {
-          const left = await releaseCodexCycleHome(id, sessionId !== resumeTarget);
-          if (left) log(id, `After this Codex work cycle: ${left}`);
-        }
-      }
-
-      cyclesThisSegment += 1;
-      lastExit = res.exitCode;
-      await stampCycleCommits(id, run, workDir, local ? local.model : run.model);
-
-      // What this cycle cost, as against what its session has cost so far.
-      // `res.costUSD` is the running total from the first cycle onwards, so
-      // every reader below takes `cycleSpend.costUSD` instead.
-      const cycleSpend = cycleSpendOf({
-        sessionCostUSD,
-        resumedSessionId: resumeTarget,
-        reportedSessionId: res.sessionId,
-        reportedUSD: res.costUSD,
-      });
-      const sessionCostBeforeCycle = sessionCostUSD;
-      sessionCostUSD = cycleSpend.sessionCostUSD;
-
-      // Claude Code only: the startup shapes are measured on that CLI (a Codex
-      // startup failure is unmeasured). Asked here and not where the exit is
-      // handled, because the refund below reads it too and so does
-      // `incompleteIteration`.
-      const startupSentence =
-        run.provider === "codex" || run.provider === "local" ? null : startupFailureSentence(res);
-      // Whether the CLI refused before it called the API, so the cycle the loop
-      // charged at the spawn is handed back. `refusedWithoutApiCall` has the
-      // measurements and the conditions.
-      const madeNoApiCall = refusedWithoutApiCall(
-        res,
-        cycleSpend.costUSD,
-        startupSentence,
-        usedResume,
-      );
-
-      // Say so when the live spend guard was blind. Exporting is configured by
-      // `telemetryEnv`, but nothing guarantees the records arrive — an ingest
-      // that fails leaves `telemetrySpendSince` returning zero, and a guard
-      // reading zero refuses nothing while looking exactly like a guard that
-      // was simply never reached. Checked here because this is the first point
-      // with something to compare against: the CLI's own figure for the cycle
-      // the ticker was watching.
-      if (liveSpendTelemetry && res.sawResult && cycleSpend.costUSD > 0) {
-        const reported = telemetrySpendSince(id, cycleStartedAt);
-        if (reported.requests === 0) {
-          log(
-            id,
-            `This work cycle cost $${cycleSpend.costUSD.toFixed(2)} and reported no telemetry, so the live spending limit had nothing to read while it ran. It was enforced between cycles only.`,
-          );
-        }
-      }
-
-      // **Whether this cycle's spend is a measurement at all.** Claude Code
-      // reports `total_cost_usd` and this app records it as fact; `codex exec`
-      // reports token counts and no money, so `res.costUSD` is a zero that means
-      // "not known" rather than "nothing". The two must not be added together —
-      // `docs/agent/architecture.md` forbids summing populations — and the
-      // difference between them is invisible in the number itself, which is why
-      // it is asked here rather than inferred anywhere downstream.
-      const spendIsMeasured = providerRecordsSpend(run.provider);
-
-      // The `+=` is unchanged for a provider that measures, and skipped for one
-      // that does not. Adding a zero would be arithmetically identical and is
-      // still not what happens: `runs.spent_usd` is a figure the run page and
-      // the repository rollups present as measured, and a run whose every cycle
-      // added an unmeasured zero would read as one that has been watched and
-      // found to cost nothing. `stopReason` below says so in words instead.
-      if (spendIsMeasured) spentUSD += cycleSpend.costUSD;
-      // Tokens *are* measured on both — `turn.completed.usage` is counts and
-      // nothing else — so this is unconditional and is the only figure a Codex
-      // run reports about its own consumption.
-      spentTokens += res.tokens;
-      // Assigned rather than latched, unlike `incompleteIteration` below: what
-      // the next cycle would inherit is what *this* cycle ended on, and a cycle
-      // that reported no usage at all leaves the previous reading standing
-      // rather than resetting it — `startsFresh` refuses on a zero either way,
-      // and the last real reading is the better guess of the two.
-      if (res.contextTokens > 0) lastContextTokens = res.contextTokens;
-      // Latched, not assigned: a cycle that died before reporting its cost
-      // leaves the run's total understated for the rest of the run, and a
-      // later cycle that reports normally does not undo that.
-      //
-      // Not for a cycle that provably called no API: a startup failure told by
-      // an empty stdout reports no result either, and "this run's spend is
-      // understated" beside "this work cycle did not call the API" is a
-      // contradiction an operator reads one sentence apart.
-      incompleteIteration ||= !res.sawResult && !madeNoApiCall;
-      // No `sessionId = res.sessionId` here: the stream callback above already
-      // adopted it, the moment it was reported rather than once the cycle
-      // returned. Re-reading it from the result would be a second write path
-      // saying the same thing later.
-
-      // The cycle died before Claude Code reported what it cost, so the two
-      // `+=` lines above added nothing. Recover an estimate from the transcripts;
-      // it is held apart from `spent_usd` and reported as an estimate.
-      //
-      // Two figures, and which one goes where is the point: `costUSD` is what
-      // the run reports and what `spent_usd_est` stores, `costGuardUSD` is what
-      // the next pre-cycle check and the next `--max-budget-usd` remainder are
-      // computed from. They differ wherever `guardCostOf` prices dearer than
-      // `costOf`, and the unpriced model is the case where taking the first for
-      // both leaves the guard at zero.
-      //
-      // Gated on the provider too, and not only for tidiness: it reads Claude
-      // Code's own transcripts under `CLAUDE_HOME`, keyed by session id. A Codex
-      // run's session id names a thread in `$CODEX_HOME/sessions`, which this
-      // scan does not look at, so it would answer "no transcripts, therefore no
-      // spend" — a nothing that is indistinguishable from a measurement.
-      //
-      // **A Codex cycle has the same hole and a different way to fill it.**
-      // `turn.completed` is the only thing that put its tokens in `spentTokens`
-      // above, so a cycle the live `run_tokens` guard killed, that Stop or the
-      // silence deadline ended, or that ended in `turn.failed`, added nothing
-      // although its rollout had recorded every request. `maxRunTokens` is the
-      // one spending guard a Codex run has and it is read from
-      // `spentTokens + spentEstTokens`, so a run stopped at 120,500 tokens of a
-      // 100,000 limit crossed it again on every reopen. The rollout's running
-      // total is the figure `turn.completed` would have carried, and it goes
-      // where Claude's reconciled estimate goes — apart from the reported
-      // column, which stays what Codex itself said — and into the guard.
-      if (
-        !res.sawResult &&
-        run.provider === "codex" &&
-        codexCycleEnd !== null &&
-        codexCycleEnd.reading.tokens > 0
-      ) {
-        spentEstTokens += codexCycleEnd.reading.tokens;
-        loop.reconciled += 1;
-        log(
-          id,
-          `Codex ended this work cycle before it reported its usage, so ${codexCycleEnd.reading.tokens.toLocaleString()} tokens are counted from the thread's session log rather than reported.`,
-        );
-      }
-      if (!res.sawResult && spendIsMeasured) {
-        const recovered = await reconcileKilledCycle(sessionId, cycleStartedAt);
-        if (recovered) {
-          spentEstUSD += recovered.costUSD;
-          spentGuardEstUSD += recovered.costGuardUSD;
-          spentEstTokens += recovered.tokens;
-          loop.reconciled += 1;
-        }
-      }
-
-      db()
-        .prepare(
-          "UPDATE runs SET iterations = ?, spent_usd = ?, spent_tokens = ?," +
-            " spent_usd_est = ?, spent_tokens_est = ?, session_id = ?," +
-            " session_cost_usd = ?, done_retriggers = ?, active_iteration = NULL," +
-            " active_started_at = NULL, active_budget_usd = NULL WHERE id = ?",
-        )
-        .run(
-          iterations,
-          spentUSD,
-          spentTokens,
-          spentEstUSD,
-          spentEstTokens,
-          sessionId,
-          sessionCostUSD,
-          doneRetriggers,
-          id,
-        );
-
-      // Did the CLI summarise this run's conversation while the cycle ran?
-      //
-      // Read here rather than watched for, and after the row is written rather
-      // than before it. The CLI compacts a `-p` session unprompted. 2.1.319's
-      // stream does announce it (`system:status`, then a
-      // `system:compact_boundary` carrying no `version` and no `timestamp`;
-      // measured 2026-11-08), but only the transcript's `compact_boundary`
-      // record names the CLI version `compactionNotice` compares against, and
-      // the timestamp this read is bounded by — so this is a reading of a
-      // completed compaction, arriving a couple of minutes after the fact, and not a
-      // warning that one is about to happen. Nothing here acts on it: no
-      // threshold, no flag, no guard, no `sessionId` cleared. A `PreCompact`
-      // hook is the only way to learn it in advance and nothing in this app
-      // needs to, because nothing here is allowed to intervene.
-      //
-      // After the cycle has returned, which is what makes the file complete:
-      // a turn only reaches a transcript when Claude Code flushes it, and by
-      // this point the child has exited. Bounded by `cycleStartedAt` so a
-      // resumed session's copied-forward boundaries are not re-reported at the
-      // end of every later cycle — `reconcileKilledCycle`'s bound, for its
-      // reason.
-      //
-      // Before the interrupt check below, so a cycle an operator stopped still
-      // says what happened to its conversation. An interrupt landing during
-      // this read is still caught: the check reads `interrupts` afterwards.
-      try {
-        const compactions = await readCompactions(sessionId, {
-          from: cycleStartedAt,
-          to: Date.now(),
-        });
-        if (compactions.length > 0) {
-          // Off this cycle's own argv rather than a list of what this app
-          // injects, so a cycle spawned without plugins reports no skills and a
-          // future flag reports itself as unclassified.
-          const injections = injectionFates(args);
-          for (const boundary of compactions) {
-            log(id, compactionNotice(boundary, injections), {
-              compaction: {
-                trigger: boundary.trigger,
-                preTokens: boundary.preTokens,
-                postTokens: boundary.postTokens,
-                durationMs: boundary.durationMs,
-                cliVersion: boundary.cliVersion,
-              },
-            });
-          }
-        }
-      } catch (err) {
-        // Said rather than swallowed, and it does not fail the cycle. A read
-        // that returned nothing quietly would be indistinguishable from a
-        // conversation that was never compacted, which is the exact failure
-        // this whole reading exists to remove.
-        log(
-          id,
-          `Could not read this run's transcript for compactions: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-
-      // Before the exit-code test, because a killed child closes with a null
-      // code that reads as -1. Judging that as a crash would file every stop —
-      // operator or guard — as a red `failed` run.
-      const postCycle = interrupts.get(id);
-      if (postCycle) {
-        applyInterrupt(postCycle);
-        // A cycle the live guard cut short is refunded to the counter: the
-        // resume continues this same conversation rather than starting fresh
-        // work, and charging it would mean `live-resume` with a single work
-        // cycle could only park and then stop at `cycles` without ever
-        // finishing. Only here — `applyInterrupt`'s other two call sites run
-        // *before* the increment above, and refunding there would discount a
-        // cycle that completed.
-        //
-        // Bounded by `MAX_PAUSES_PER_RUN`, counted on the row and written with
-        // `iterations` in the ending below, because every cut ends a segment
-        // and a local would restart at zero each time. It used to be bounded by
-        // nothing: a run whose cycle is longer than its guard's share of a
-        // window was cut and refunded every window, never reached its cycle
-        // cap, and parked for ever. Past the bound the cut cycle stays charged,
-        // so guard cuts add at most that many billed invocations to what
-        // `maxIterations` buys.
-        if (postCycle.pause && guardRefunds < MAX_PAUSES_PER_RUN) {
-          guardRefunds += 1;
-          iterations -= 1;
-        } else if (
-          postCycle.pause &&
-          policy.maxIterations !== null &&
-          iterations >= policy.maxIterations + grantedCycles
-        ) {
-          // A charged cut that reaches the cap is a run that can never work
-          // again, so it ends here, on the verdict the pre-cycle guard and
-          // `sweepPaused` would both reach. Parked, it held its folder and its
-          // checkout for up to a whole 5-hour window before the sweeper read
-          // that verdict, and everything queued behind it waited that long for
-          // a run that was already over. `grantedCycles` is this pass's figure,
-          // the one that admitted the cycle just cut.
-          stopReason = cycleCapReason(policy.maxIterations, grantedCycles);
-          finalStatus = "stopped";
-          endingCode = "cycle_cap";
-          log(id, stopReason);
-        }
-        break;
-      }
-
-      // This run's own spending limit, reached inside the cycle rather than
-      // between two of them. The ordering is load-bearing in both directions.
-      //
-      // *After* the interrupt check, because an operator stop or a guard kill
-      // that landed while this cycle was finishing is a decision this app made
-      // about the run, and the first interrupt wins everywhere else too.
-      //
-      // *Before* the refusal test, and that is the expensive one to get wrong.
-      // The CLI latches its own summary of a non-success `result` into
-      // `apiError`, so this cycle arrives at that test carrying a sentence
-      // about a budget — and `isUsageLimit` matches "reached your … limit"
-      // loosely on purpose, because the provider's own wall labels its windows
-      // per model and per window. A limit this app handed over would then be
-      // read as the subscription allowance running out, and under `live-resume`
-      // the run would park and wait hours for an allowance to refill that has
-      // nothing to do with why it stopped. `isUsageLimit` excludes `spend` and
-      // `credit` by name for that reason; it cannot also exclude every wording
-      // of a budget, and it should not have to when the CLI states the cause in
-      // a field.
-      //
-      // Not a failure and not a retry: the cycle did the work it could afford,
-      // reported its cost through `result` like any other, and stopping is the
-      // whole point. `stopped` is the word the pre-cycle `run_cost` verdict
-      // already ends a run with, and the cycle stays charged to `iterations`
-      // because it happened.
-      if (res.subtype === "error_max_budget_usd") {
-        // Which limit the cycle was handed, asked the way `buildArgs` decided
-        // it: a run with $95 of its own limit left under an install with $5 left
-        // was stopped at the install's, and naming its own would send the
-        // operator to raise a limit that did not bind.
-        const cutAtHeadroom =
-          cycleHeadroom !== null &&
-          cycleBudgetIsHeadroom(policy.maxRunCostUSD, spentGuardBeforeCycle, cycleHeadroom.leftUSD)
-            ? cycleHeadroom
-            : null;
-        stopReason = cutAtHeadroom
-          ? `This work cycle was given the $${cutAtHeadroom.leftUSD.toFixed(
-              2,
-            )} left of ${
-              cutAtHeadroom.scope === "install"
-                ? "the install's rolling spending limit"
-                : "this workflow's spending limit"
-            } of $${cutAtHeadroom.limitUSD.toFixed(2)}, and Claude Code stopped it there.`
-          : policy.maxRunCostUSD !== null
-            ? `This work cycle was given what was left of this run's $${policy.maxRunCostUSD.toFixed(
-                2,
-              )} spending limit after the $${spentGuardBeforeCycle.toFixed(
-                2,
-              )} already spent, and Claude Code stopped it there.`
-            : "Claude Code stopped this work cycle at a spending limit of its own.";
-        // Into the log as well as onto the row. Every other way a run ends puts
-        // a sentence in the stream — a refusal emits `error`, a tripped guard
-        // emits `budget` — and a run that simply changed status with the reason
-        // only on the row reads, in the pane the operator is watching, like a
-        // cycle that stopped for no stated reason at all. Not a `budget` event:
-        // that shape is an `evaluateBudget` verdict, and this rule was enforced
-        // by the CLI rather than decided here.
-        log(id, stopReason);
-        finalStatus = "stopped";
-        // Whichever limit it was handed, since the CLI only enforced what this
-        // app gave it: the install's or the workflow's when that was the smaller,
-        // where the cycle ended where the pre-cycle guard would have ended the
-        // run and so records that ending, and otherwise the run's own.
-        // `cli_budget` is left for a limit nobody here set.
-        endingCode = cutAtHeadroom
-          ? cutAtHeadroom.scope === "install"
-            ? "guard:install_cost"
-            : "workflow_guard"
-          : policy.maxRunCostUSD !== null
-            ? "guard:run_cost"
-            : "cli_budget";
-        break;
-      }
-
-      // Before the exit-code test for the same reason the interrupt check is:
-      // a refusal kills the cycle non-zero, and testing the code first files
-      // the provider's decision as the agent crashing. It also has to come
-      // before the DONE test below, because a refusal that exits 0 would
-      // otherwise match nothing and re-spawn straight back into the wall.
-      const refusal = res.apiError ?? refusalInStderr(res.stderrTail);
-
-      // A transient error the CLI recovered from is not a refusal at all, and
-      // this is the difference between the two halves of the same fault. When a
-      // stream drops after some blocks have been yielded, Claude Code finalises
-      // the partial response with an ordinary `end_turn` and carries the cycle
-      // on: the `<synthetic>` turn saying `Connection closed mid-response` is
-      // then a *warning about a completed cycle*, followed by a clean `result`
-      // and exit 0. `apiError` latches on first sight and nothing downstream
-      // asked whether the cycle went on to succeed, so a run whose work cycle
-      // finished was still being ended by the marker it left behind.
-      //
-      // Both conditions are load-bearing. Success is read from the CLI's own
-      // verdict — its `result` event, a success subtype and a zero exit — never
-      // inferred from the text. And an allowance refusal is excluded by name,
-      // because a wall that somehow exits 0 must still stop the run rather than
-      // re-spawn into itself; that is the whole reason this test sits ahead of
-      // the exit-code test.
-      const recovered =
-        refusal !== null &&
-        res.sawResult &&
-        !res.isError &&
-        res.exitCode === 0 &&
-        !isUsageLimit(refusal) &&
-        isTransientApiError(refusal);
-      if (recovered) {
-        log(
-          id,
-          `Claude Code reported an API error and recovered from it within the work cycle: ${refusal}`,
-        );
-      }
-
-      if (refusal && !recovered) {
-        // A dropped connection is neither the wall nor the agent's doing, and
-        // it clears in seconds — so it is retried here rather than parked or
-        // reported as a failure. The wall is named first because an exhausted
-        // allowance is not something backing off five seconds can fix.
-        const kind = refusalKind(refusal, run.provider);
-        const limited = kind === "allowance";
-        const plan = refusalDisposition({
-          kind,
-          // Not `pause_count`, which counts guard parks too — see
-          // `MAX_PAUSES_PER_RUN`.
-          pauseCount: run.refusal_pauses ?? 0,
-          transientRetries,
-        });
-        const retrying = plan.action === "retry";
-        // Both answers below that keep the run alive refund this cycle, and a
-        // refunded cycle has to be counted where `ranWorkCycle` reads if it did
-        // anything. Spend is the evidence, not the turn count: the pinned CLI
-        // reports `num_turns: 1` for an API error on a cycle's first turn
-        // (`docs/verification/run-lifecycle-resume-and-transcripts.md`,
-        // 2026-10-06). Tokens as well as
-        // dollars, because a provider that reports no money still counts them.
-        const spentBeforeRefusal = cycleSpend.costUSD > 0 || res.tokens > 0;
-        // Jittered, so twenty-five runs meeting one failure at one instant do
-        // not re-spawn as one wave — see `transientBackoffMs`.
-        const backoff = plan.action === "retry" ? transientBackoffMs(plan) : 0;
-
-        emit({
-          runId: id,
-          ts: Date.now(),
-          kind: "error",
-          payload: {
-            // The log line renders `message`, and this event had none — so the
-            // one entry that says why a run died read `✗ undefined`, with the
-            // actual sentence only on the row's stop reason.
-            message:
-              plan.action === "retry"
-                ? `${refusal} — retrying in ${Math.round(backoff / 1000)}s (${
-                    transientRetries + 1
-                  } of ${maxRetriesFor(plan.kind)}).`
-                : refusal,
-            apiError: refusal,
-            exitCode: res.exitCode,
-            usageLimit: limited,
-            waiting: plan.action === "park",
-            retrying,
-          },
-        });
-
-        if (retrying) {
-          transientRetries += 1;
-          // Refunded for the same reason a parked cycle is: the loop increments
-          // before it spawns, so this cycle has already been charged for a turn
-          // that never completed. Left charged, a run with `maxIterations: 1`
-          // could only ever retry into its own cycle cap.
-          iterations -= 1;
-          if (spentBeforeRefusal) workedRefunds += 1;
-          // And this segment still has not completed a cycle, which is exactly
-          // what `cyclesThisSegment` counts. Without the matching decrement a
-          // retry that fails to resume the session is no longer the segment's
-          // first cycle, so `looksLikeResumeFailure` stops recognising it and
-          // the run reports "exited with code 1" instead of naming the session.
-          cyclesThisSegment -= 1;
-          await waitUnlessInterrupted(id, backoff);
-          continue;
-        }
-
-        if (plan.action === "park") {
-          // Not `snapshot.session.endsAt`. This snapshot predates the cycle, so
-          // it is clean of *this* refusal — but a run that woke at an early
-          // boundary and was refused again scans a tree that already holds the
-          // previous refusal's zero-token record, and that record opens a block
-          // of its own reading as a window five hours out.
-          // The ladder is the refusal count's too: a guard park between two
-          // refusals is not a second refusal in a row.
-          //
-          // A Codex run's boundary is its own provider's reset instant instead:
-          // the snapshot above was built from Codex's reading, which has no
-          // transcript blocks to take a spending window from, so the Claude
-          // rule would always fall through to the ladder. The reading is asked
-          // for fresh, because the cached one may predate the wall.
-          let boundary: number | null;
-          if (run.provider === "codex") {
-            invalidateCodexUsage();
-            boundary = codexWallBoundary(await codexUsage(), Date.now());
-          } else {
-            boundary = lastSpendingWindowEnd(snapshot);
-          }
-          pausedUntil = refusalResumeAt({
-            boundary,
-            pauseCount: run.refusal_pauses ?? 0,
-            now: Date.now(),
-          });
-          stopReason =
-            run.provider === "codex"
-              ? "Codex refused the work cycle: the ChatGPT plan's usage limit is reached. " +
-                "Waiting for it to reset."
-              : "Claude refused the work cycle: the subscription allowance is used up. " +
-                "Waiting for it to refill.";
-          finalStatus = "paused";
-          refusalPark = true;
-          // Refunded for the same reason a guard-interrupted cycle is: the
-          // provider refused it, partway or before it began.
-          iterations -= 1;
-          if (spentBeforeRefusal) workedRefunds += 1;
-          break;
-        }
-
-        stopReason = refusalStopReason(plan.cause, refusal, run.provider);
-        finalStatus = "failed";
-        endingCode = "refusal";
-        break;
-      }
-
-      // Reached only when this cycle was not cut short by a transient failure,
-      // which is what makes the count above "in a row": a run that meets one
-      // blip an hour must never accumulate its way to a stop.
-      transientRetries = 0;
-
-      if (res.exitCode !== 0 || res.isError) {
-        // A resumed cycle can be refused before it does any work. One retry
-        // covers a transient failure. A second identical one is the session
-        // itself, and the honest move is to stop and name the command rather
-        // than quietly start a fresh session and lose the conversation the
-        // resume existed to keep. A session a kill truncated mid-turn is not
-        // one of these on the pinned CLI, whatever this branch was written for:
-        // measured, it pairs the dangling `tool_use` with a synthetic
-        // interrupted result and resumes.
-        //
-        // `usedResume && cyclesThisSegment === 1` is exactly "this segment
-        // opened by resuming a session an earlier one left behind": no cycle in
-        // this segment has completed yet, so the id can only have come off the
-        // row. It deliberately no longer also requires the earlier segment to
-        // have ended in a *pause* — a truncated session is a truncated session
-        // whether a guard parked the run or a crash ended it, and a run picked
-        // up by hand after a crash may never have parked at all — a pick-up
-        // neither adds to `pause_count` nor clears it — so that condition
-        // excluded the one case an operator is watching.
-        // Asked first, and Claude Code only: the shape is measured on that CLI
-        // (a Codex startup failure is unmeasured). A cycle the CLI refused to
-        // start did not fail to *resume* — its argv or its configuration was
-        // the problem, which a second spawn repeats and `claude --resume` does
-        // not carry — so it is the plain exit with the CLI's sentence, retried
-        // by nobody. Whether it said so on stderr or in a `result`'s
-        // `startup_failure_reason` is `startupFailureSentence`'s to tell.
-        const looksLikeResumeFailure =
-          usedResume &&
-          cyclesThisSegment === 1 &&
-          startupSentence === null &&
-          cycleDidNoWork(res);
-        if (looksLikeResumeFailure && !resumeRetried) {
-          resumeRetried = true;
-          iterations -= 1;
-          cyclesThisSegment = 0;
-          // Back to the id this cycle was asked to resume. A cycle that failed
-          // this test did no work at all, so anything the stream named — an
-          // empty session the CLI opened before giving up — is worth less than
-          // the conversation the retry exists to get back into.
-          // And the figure that session's ledger stood at, for the same reason.
-          returnToSession(resumeTarget, sessionCostBeforeCycle);
-          handBack(handed);
-          log(
-            id,
-            "Resuming the previous session failed before it did any work. Trying once more.",
-          );
-          continue;
-        }
-        stopReason = exitStopReason(
-          run.provider,
-          res.exitCode,
-          looksLikeResumeFailure ? resumeTarget : null,
-          startupSentence ?? res.errorText,
-        );
-        // The loop incremented before it spawned, and a resume the CLI refused
-        // for a deferred call whose server is gone or for a transcript it would
-        // not open — the retry above's second refusal — or a start it refused
-        // for its argv or its configuration, made no API call. It ends the run,
-        // so nothing here repeats it — but every pick-up while the cause is
-        // still there repeats it, and each press charged a cycle that bought
-        // nothing until the cap itself refused the next one.
-        // `refusedWithoutApiCall` has the measurement and the conditions. Not
-        // counted in `workedRefunds`, which is for refunds of a cycle that spent
-        // something: this one is the opposite, and `ranWorkCycle` must go on
-        // reading it as a cycle in which nothing happened.
-        if (madeNoApiCall) {
-          iterations -= 1;
-          stopReason +=
-            " This work cycle did not call the API, so it was not counted against the run's limit.";
-        }
-        finalStatus = "failed";
-        endingCode = looksLikeResumeFailure ? "resume_failed" : "exit_code";
-        break;
-      }
-
-      // A run that asked for a stack parks here, below every rung that is a
-      // statement about the machine and above every one that is a statement
-      // about the task. Below, because a stop, a refusal or a dead child keeps
-      // its meaning whatever the agent asked for — `failed` and `stopped` are
-      // not turned into a wait. Above, because whatever this cycle said about
-      // the task was said without the tool it asked for: a `NEEDS_REVIEW` is
-      // usually the wall the stack is meant to clear, a `DONE` is premature,
-      // and the cycle cap below would end on the default of one cycle a run
-      // that is about to be given the thing it was missing. A claim for the
-      // validator to check is left in flight for the same reason — the boundary
-      // that would act on its verdict is the one this run is not crossing, and
-      // `verdictsUnreadSince` carries this cycle's start across the park so the
-      // first boundary after the resume is the one that does.
-      //
-      // Asked of the record rather than of anything the agent said, so a model
-      // that calls `request_stack` and then carries on working still parks, and
-      // one that only says it needs a tool does not.
-      const asked = stackWaitOf(id);
-      if (asked.length > 0) {
-        parkForStack(asked);
-        finalStatus = "waiting-for-stack";
-        break;
-      }
-
-      // What this cycle's last turn said about the task, if anything. The
-      // precedence between the two tokens lives in `cycleEnding` rather than
-      // here, so the branch below and the test that pins it cannot disagree.
-      const ending = cycleEnding(res.finalText);
-
-      // Below every test above it, and that placement is the whole decision.
-      // Everything above is a statement about the *machine* — a person stopping
-      // the run, a limit the CLI enforced, the provider refusing, the child
-      // dying — and this is the only rung that is a statement about the task.
-      // Filing a provider wall or a dropped socket as the agent's judgement
-      // would be a lie about who decided, and it would send an operator who came
-      // to read what the agent could not do to a 429. A cycle that names the
-      // sentinel and then exits non-zero is `failed` for the same reason: the
-      // exit code is the CLI's own verdict that the cycle did not complete, and
-      // the text may be a partial stream finalised after a truncation.
-      if (ending === "needs-review") {
-        // Cleared explicitly, and this is the trap. `reportedDone` is hydrated
-        // from the row rather than being a fresh local, so a branch that breaks
-        // out without touching it writes a stale 1 for a run picked up after an
-        // earlier DONE — which then sends `donePushbackPrompt` into a run that
-        // never said it was finished.
-        reportedDone = false;
-        needsReviewReason = clipReason(res.finalText);
-        stopReason =
-          "Agent reported that it could not complete the task. What it said is on this run's page.";
-        // `error_max_budget_usd`'s rule: every other way a run ends puts a
-        // sentence in the stream the operator is watching, and one that only
-        // changed status reads there like a cycle that stopped for no reason.
-        log(id, stopReason);
-        finalStatus = "needs-review";
-        endingCode = "needs_review";
-        break;
-      }
-
-      // A verdict on this run's own claim to have finished its task, if it made
-      // one this cycle. Waited out rather than polled at the next boundary,
-      // because the boundary *is* the decision: a run that called
-      // `complete_task` in its last few seconds would otherwise end with the
-      // verdict still in flight and no cycle left to act on it.
-      //
-      // Placed **below** `needs-review` and above everything else, and both
-      // halves of that are deliberate. Below, because `needs-review` is the
-      // agent saying it could not finish and that ending belongs to the agent —
-      // sending a run back into a cycle it has just said it cannot complete is
-      // the one shape this must never take. Above the two `completed` endings,
-      // because those are the two the validator exists to question: the agent's
-      // own DONE, and a run that merely used up its cycle cap.
-      //
-      // Imported here rather than at the top of the file, `enforceInstanceBudget`'s
-      // reason: `validation.ts` imports this module for `getRun` and
-      // `emitRunEvent`, and a static import back would make the pair a cycle.
-      // This call is inside an async function, past the point where both
-      // modules are fully evaluated.
-      const { validationAtBoundary, recordValidationCycle } = await import(
-        "./validation"
-      );
-      const heldBack = await validationAtBoundary(id, verdictsSince, () =>
-        interrupts.has(id),
-      );
-      verdictsUnreadSince = null;
-
-      // Completion signal from the continuation protocol. Recorded even when it
-      // is absent, because "the agent said the task was finished" is the only
-      // thing that separates a `completed` run from one that simply ran out of
-      // work cycles below, and the answer is gone by the time the run is picked
-      // up again.
-      //
-      // **Written from the agent's reply and never from the verdict.** That
-      // column means one thing — the agent replied DONE — and it is the sole
-      // input to `reopenPrompt`'s pushback branch. A machine's opinion about
-      // the claim is not the claim.
-      reportedDone = ending === "done";
-
-      // An operator's Stop that landed during the wait, read before the two
-      // `completed` endings below: the wait returns on it, and without this
-      // read the run ended `completed` saying the agent had finished, under a
-      // press already answered as a stop. Below `reportedDone`, which is still
-      // what the agent replied.
-      //
-      // The operator's kind only. A shutdown during the wait leaves the run
-      // the ending its cycle earned, deliberately: `restart_closed` follows
-      // the shutdown's ending, and a run whose agent said DONE taking it would
-      // be re-queued by the restart notice to work on a task it had finished.
-      // A guard cannot be written here at all, since it watches a cycle and
-      // its watch went with this one's `finally`.
-      const stoppedDuringWait = interrupts.get(id);
-      if (stoppedDuringWait?.kind === "operator") {
-        applyInterrupt(stoppedDuringWait);
-        break;
-      }
-
-      if (reportedDone && !heldBack) {
-        if (!policy.continueAfterDone) {
-          stopReason =
-            doneRetriggers > 0
-              ? `Agent reported the task complete after ${doneRetriggers} further work ${
-                  doneRetriggers === 1 ? "cycle" : "cycles"
-                }.`
-              : "Agent reported the task complete.";
-          finalStatus = "completed";
-          endingCode = "done";
-          break;
-        }
-        // The operator asked for the budget to be spent rather than for the
-        // agent's own judgement to end the run. Fall through to the cap check
-        // below, so "keep going" still cannot mean "keep going forever".
-        doneRetriggers += 1;
-        justRetriggered = true;
-        log(
-          id,
-          `Agent reported the task complete, but this run is set to carry on until a limit stops it (${doneRetriggers} so far).`,
-        );
-      }
-
-      // The one guard a verdict may extend, and it extends only this one.
-      // `evaluateBudget` at the top of the next pass still reads duration, run
-      // spend, both window fractions and the install's own limit exactly as it
-      // did, so a granted cycle is permission to *ask* for another cycle rather
-      // than permission to have one. `validation.ts` carries why the grant has
-      // to be counted on the row and capped: `maxIterations` and
-      // `maxDurationMinutes` are the only two monotone termini, and one that can
-      // be extended without bound is a run nothing ends.
-      if (
-        !heldBack &&
-        policy.maxIterations !== null &&
-        iterations >= policy.maxIterations + grantedCycles
-      ) {
-        stopReason = cycleCapReason(policy.maxIterations, grantedCycles);
-        finalStatus = "completed";
-        endingCode = "cycle_cap";
-        break;
-      }
-
-      if (heldBack) {
-        // Written to the row before the cycle it pays for opens, `iterations`'
-        // rule on the refund path: a run picked up after a restart has to meet
-        // the limit it was already under, or the bound resets every time the
-        // container does.
-        recordValidationCycle(id);
-        pendingPushback = heldBack.pushback;
-        // Worded so it names no count: `reason` is one task's finding bare or
-        // several tasks' by title, and the validator's own lines just above
-        // this one already said which tasks were checked.
-        log(
-          id,
-          `Checked and not closed: ${heldBack.reason}. Giving this run another work cycle to finish what is missing.`,
-        );
-      }
+      const guards = await passCycleGuards(state, segment);
+      if (guards === null) break;
+      await rescanSession(state);
+      const build = await buildCycle(state, segment, guards);
+      if (build === null) break;
+      const inFlight = await spawnCycle(state, segment, build, guards);
+      if (inFlight === null) break;
+      const settled = await settleCycle(state, segment, inFlight);
+      if (!(await decideCycleOutcome(state, segment, guards, settled))) break;
     }
   } catch (err) {
-    stopReason = err instanceof Error ? err.message : String(err);
-    finalStatus = "failed";
-    endingCode = "error";
+    state.stopReason = err instanceof Error ? err.message : String(err);
+    state.finalStatus = "failed";
+    state.endingCode = "error";
     emit({
       runId: id,
       ts: Date.now(),
       kind: "error",
-      payload: { message: stopReason },
+      payload: { message: state.stopReason },
     });
   } finally {
-    procs.delete(id);
-    interrupts.delete(id);
-    liveGuards.delete(id);
-    contextWatches.delete(id);
-    forgetContextCheck(id);
-    // The exporter's credential dies with the run's loop, the way the chat's
-    // dies with its turn — on a short grace, because the exporter batches on a
-    // one-second timer and revoking on the instant would drop the tail of the
-    // last cycle and understate what the run spent.
-    revokeIngestTokens(id);
-    // The board's credential dies with the run's loop too, and on no grace at
-    // all — see `revokeRunCapabilities` for the asymmetry. Unconditional rather
-    // than gated on the setting: a run that had the board for its first cycles
-    // and lost it to a Settings edit still minted a token, and a revocation that
-    // only fires when the feature is currently on is one an operator switching
-    // it off would skip for exactly the runs it matters for.
-    revokeRunCapabilities(id);
-    // A cycle that threw between making its `CODEX_HOME` and spawning left it.
-    const codexHomeLeft = await releaseCodexCycleHome(id);
-    if (codexHomeLeft) log(id, `At the end of this run: ${codexHomeLeft}`);
-
-    // Spend is only ever read from the CLI's `result` event, so a cycle killed
-    // before that event lands contributes $0 to `spent_usd`. Say what was
-    // recovered instead of letting the total read as measured fact.
-    if (spentEstUSD > 0) {
-      stopReason = [
-        stopReason,
-        `A work cycle ended before Claude Code reported its cost; $${spentEstUSD.toFixed(2)} of this run's spend is reconciled from transcripts rather than measured.`,
-      ]
-        .filter(Boolean)
-        .join(" ");
-    } else if (!providerRecordsSpend(run.provider)) {
-      // Not "understated" and not a zero: unknown. Codex reports what a turn
-      // consumed in tokens and never what it cost, this app holds no price list
-      // for those models, and deriving one would put a guess into the same
-      // column as Claude's measured dollars. Said here, on the run's own
-      // ending, because that is where an operator looks for what the run did —
-      // the run page says the same thing beside the provider, and neither is a
-      // substitute for the other.
-      stopReason = [
-        stopReason,
-        unmeasuredSpendNotice(run.provider, incompleteIteration, spentEstTokens),
-      ]
-        .filter(Boolean)
-        .join(" ");
-    } else if (incompleteIteration) {
-      stopReason = [
-        stopReason,
-        "A work cycle ended before Claude Code reported its cost, so this run's spend is understated.",
-      ]
-        .filter(Boolean)
-        .join(" ");
-    }
-
-    const carried: Partial<RunRow> = {
-      stop_reason: stopReason,
-      iterations,
-      // Beside the count it corrects, so no ending can store one without the
-      // other.
-      guard_refunds: guardRefunds,
-      stack_waits: stackWaits,
-      worked_refunds: workedRefunds,
-      verdicts_unread_since: verdictsUnreadSince,
-      spent_usd: spentUSD,
-      spent_tokens: spentTokens,
-      spent_usd_est: spentEstUSD,
-      spent_tokens_est: spentEstTokens,
-      done_retriggers: doneRetriggers,
-      reported_done: reportedDone ? 1 : 0,
-      // Written on every ending, not only the one that sets it: the column
-      // describes the ending this row records, so a run picked up and finished
-      // some other way must not keep the reason its previous segment left.
-      needs_review_reason: needsReviewReason,
-      // On every ending and on a park too, for the same reason: a parked row
-      // must not read as having ended the way its previous segment did.
-      ending_code: endingCode,
-      work_dir: workDir,
-      session_id: sessionId,
-      // No cycle is in flight once this function is unwinding, on any path —
-      // including the one that threw before the post-cycle UPDATE could clear
-      // it. A finished run still claiming an open cycle is the same lie as a
-      // working run reading zero, in the other direction.
-      active_iteration: null,
-      active_started_at: null,
-      active_budget_usd: null,
-    };
-
-    try {
-      if (finalStatus === "paused") {
-        // A parked run is not finished. `finished_at` and `exit_code` stay unset
-        // so nothing reports a run that is about to spend more money as over, and
-        // it keeps its folder, branch and session for the resume.
-        setStatus(id, "paused", {
-          ...carried,
-          resume_at: pausedUntil,
-          paused_at: Date.now(),
-          pause_count: (run.pause_count ?? 0) + 1,
-          ...(refusalPark ? { refusal_pauses: (run.refusal_pauses ?? 0) + 1 } : {}),
-        });
-        startSweeper();
-      } else if (finalStatus === "waiting-for-stack") {
-        // A park in every column `paused` writes except `resume_at`, which
-        // would be a promise about when a person restarts a container. The
-        // open park is what keeps the wait out of worked minutes, and
-        // `pause_count` is what tells `ensureWorktree` this run has worked
-        // before once its refund has put `iterations` back to zero.
-        setStatus(id, "waiting-for-stack", {
-          ...carried,
-          resume_at: null,
-          paused_at: Date.now(),
-          pause_count: (run.pause_count ?? 0) + 1,
-        });
-        // The sweeper is the release's backstop. A decline releases at once,
-        // and an install can only arrive with a restart, which releases at
-        // boot — but an operator who declined while this cycle was still
-        // running finds the run here, already answered, on the next tick.
-        startSweeper();
-      } else {
-        setStatus(id, finalStatus, {
-          ...carried,
-          finished_at: Date.now(),
-          exit_code: lastExit,
-          resume_at: null,
-          ...(closedByRestart ? { restart_closed: 1 } : {}),
-        });
-        // Any ending that is not a park ends the wait too: an attachment left
-        // standing would park this run at the first cycle boundary after a
-        // pick-up, on a request the operator may have stopped it to abandon.
-        releaseStackWait(id);
-      }
-    } finally {
-      // The last write a shutdown waits for, landed or thrown. Everything after
-      // it in this block is synchronous or deliberately not awaited, so no poll
-      // can observe the loop between here and its return.
-      runLoops.delete(id);
-    }
-
-    // The workflow-wide guard's other boundary, and the only one that can see
-    // what this member *spent*. Every other call is before something spends,
-    // which for the ordinary single-cycle block is one check against a total of
-    // zero and then nothing — `evaluateBudget` refuses the next pass on
-    // `iterations` and breaks out before the pre-cycle instance check is
-    // reached, so a graph released together never compared its limit with a
-    // figure that had moved. The status write above has just put this run's
-    // spend on its row, which is what `instanceSpend` reads.
-    //
-    // Not awaited, for `emitHandoff`'s reason and one more: `releaseDependents`
-    // and `promoteQueued` below are synchronous by requirement — the folder
-    // claim is only atomic inside one event-loop turn — and an `await` here
-    // would put a full transcript scan in front of both. Nothing escapes by
-    // going first: a member promoted in the meantime meets the same guard at
-    // its own pre-cycle check before any child is spawned.
-    void import("./workflows")
-      .then((m) => m.enforceInstanceBudgetAfterMember(id))
-      .catch(() => {
-        /* a workflow we cannot guard is not a reason to fail a finished run */
-      });
-
-    // Only once there is something to hand off, and only when the run is really
-    // over. A run that never got past the budget guard, or died setting its
-    // checkout up, has no branch to describe — and a parked one is not done
-    // with its branch yet. Not awaited: the run is already in its terminal
-    // state, and the card is an extra event on a stream that replays from
-    // storage.
-    if (
-      finalStatus !== "paused" &&
-      finalStatus !== "waiting-for-stack" &&
-      run.isolation === "worktree" &&
-      run.worktree_path &&
-      everWorked()
-    ) {
-      void emitHandoff(id, run, workDir).catch(() => {
-        /* a handoff we cannot describe is not worth failing a finished run */
-      });
-    }
-
-    // This run has just settled, so anything told to start after it now knows
-    // whether it may. Before the promotion, so a run released here takes its
-    // turn in the same pass rather than waiting for the next event.
-    if (finalStatus !== "paused" && finalStatus !== "waiting-for-stack") {
-      // The shutdown's ending, flagged `restart_closed` above, is the same
-      // ending the boot gives a run a crash left `running`, so what waits on
-      // this run is decided the way the boot decides it: blocked behind it,
-      // and back to waiting when it is picked up. Released instead, an
-      // `on-finish` dependent was queued mid-shutdown, flagged by the boot as
-      // a queued row, and reopened by the restart notice's one press beside
-      // this run. Ahead of the pass, with no `await` since the status write,
-      // so no other pass can read the ending first.
-      if (closedByRestart) blockBehindRestartClosed(new Set([id]));
-      releaseDependents();
-    }
-
-    // The folder is free as of the status write above, so whatever was waiting
-    // on it can start. Must come after, or the promotion sees this run still
-    // holding its own folder and parks the next one again.
-    promoteQueued();
-
-    // Last, and not awaited, for the instance guard's reason above: a branch a
-    // local model wrote is reviewed now rather than when somebody remembers to
-    // press Review, and that review is minutes of a child this loop must not
-    // wait on. `autoReviewSkip` decides which endings and runs it applies to.
-    void import("./certifyingReview")
-      .then((m) => m.afterRunEnded(id, finalStatus))
-      .catch(() => {
-        /* a review we could not start is not a reason to fail a finished run */
-      });
+    await closeRun(state);
   }
 }
 
