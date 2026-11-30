@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { CLAUDE_CONFIG_DIR, MCP_SELF_SERVER, MCP_SELF_URL, PI_BIN, PI_HOME, spawnCommand } from "./config";
+import { CLAUDE_CONFIG_DIR, MCP_SELF_SERVER, MCP_SELF_URL, PI_BIN, PI_HOME, PROJECTS_DIR, spawnCommand } from "./config";
 import type { PiCycleArgs } from "./cycleInvocation";
 import type { LocalSignIn } from "./localProvider";
 import { MGVAULT_SERVER, piMgvaultExtensionSource, piMgvaultServer } from "./piMgvault";
@@ -657,8 +657,8 @@ export interface PiSandboxPolicy {
    */
   denyRead: readonly PiDeniedPath[];
   /**
-   * The install's own `denyRead`, covered after every bind made for the cycle,
-   * so nothing bound for it gives one back.
+   * The install's own `denyRead` and the operator's transcripts, covered after
+   * every bind made for the cycle, so nothing bound for it gives one back.
    */
   denyAlways: readonly PiDeniedPath[];
   /** Files a cycle must not read even where the rest of their directory is readable — a credential. Hidden last, like `denyAlways`. */
@@ -747,7 +747,7 @@ export function piSandboxArgs(policy: PiSandboxPolicy): string[] {
  * for a Claude cycle's `Bash`: the per-run write set, the read boundary over
  * every other workspace slot, the vault, and the install's managed policy.
  *
- * Three differences from what a Claude cycle is handed, each a narrowing:
+ * Four differences from what a Claude cycle is handed, each a narrowing:
  *
  * - **Pi's shared stores are covered, and only this cycle's own directories in
  *   them bound back.** Every local run's sessions and every live cycle's
@@ -757,6 +757,10 @@ export function piSandboxArgs(policy: PiSandboxPolicy): string[] {
  * - **The operator's `~/.claude` is taken out of the write set.** Claude Code
  *   writes its transcripts there; Pi writes nothing there, and the directory
  *   holds the subscription credential and the operator's own settings.
+ * - **The operator's transcripts are covered** (`transcriptDirs`), with the
+ *   install's denials after every bind. They are every conversation the operator
+ *   has had, in every project, and a cycle has no use for one. Left readable, a
+ *   run whose prompt said they were denied to it read all of them (2026-11-30).
  * - **`plan` and `default` write nothing but Pi's own two directories**, so
  *   the checkout is read-only to the process as well as to the tool list
  *   (`PI_TOOLS`).
@@ -780,6 +784,7 @@ export function piSandboxPolicy(o: {
   piDirs: readonly string[];
   piStores: readonly string[];
   claudeConfigDir: string;
+  transcriptDirs: readonly string[];
   isDirectory: (p: string) => boolean | null;
 }): PiSandboxPolicy {
   const within = (p: string, dir: string) => {
@@ -794,7 +799,7 @@ export function piSandboxPolicy(o: {
   const credentials = existing(o.managed.credentialFiles);
   return {
     denyRead: existing([...(o.readBoundary?.denyRead ?? []), ...o.piStores]),
-    denyAlways: [...existing(o.managed.denyRead), ...credentials.filter((c) => c.directory)],
+    denyAlways: [...existing([...o.managed.denyRead, ...o.transcriptDirs]), ...credentials.filter((c) => c.directory)],
     hideFiles: credentials.filter((c) => !c.directory).map((c) => c.path),
     writable: o.readsOnly ? [] : o.writableRoots.filter((w) => !within(w, o.claudeConfigDir)),
     allowRead: [...(o.readBoundary?.allowRead ?? [])],
@@ -833,6 +838,9 @@ export function piCycleArgs(o: {
         piDirs: [o.piDir.dir, o.piDir.sessionDir],
         piStores: [PI_CYCLES_DIR, PI_SESSIONS_DIR],
         claudeConfigDir: CLAUDE_CONFIG_DIR,
+        // The meters read one and the CLI writes the other; they are one
+        // directory unless the two variables differ.
+        transcriptDirs: [...new Set([PROJECTS_DIR, path.join(CLAUDE_CONFIG_DIR, "projects")])],
         isDirectory,
       }),
     ),

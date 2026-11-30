@@ -385,13 +385,14 @@ describe("piSandboxPolicy", () => {
     piDirs: ["/pi/cycles/abc", "/pi/sessions/run-1"],
     piStores: ["/pi/cycles", "/pi/sessions"],
     claudeConfigDir: "/home/node/.claude",
+    transcriptDirs: ["/home/node/.claude/projects"],
     isDirectory: (p: string) => (p === "/gone" || p === "/absent" ? null : !p.endsWith(".json")),
   };
 
   it("takes the operator's ~/.claude out of the write set, and drops a denial with nothing there", () => {
     const policy = mod.piSandboxPolicy(base);
     assert.deepEqual(policy.writable, ["/w/slot", "/w/repo/.git", "/tmp"]);
-    assert.deepEqual(policy.denyAlways.map((d) => d.path), ["/data"]);
+    assert.deepEqual(policy.denyAlways.map((d) => d.path), ["/data", "/home/node/.claude/projects"]);
     assert.deepEqual(policy.hideFiles, ["/home/node/.claude/.credentials.json"]);
   });
 
@@ -403,8 +404,21 @@ describe("piSandboxPolicy", () => {
     const managed = { ...base.managed, credentialFiles: ["/absent", "/home/node/.claude/.credentials.json", "/home/node/.aws"] };
     const policy = mod.piSandboxPolicy({ ...base, managed });
     assert.deepEqual(policy.hideFiles, ["/home/node/.claude/.credentials.json"]);
-    assert.deepEqual(policy.denyAlways.map((d) => d.path), ["/data", "/home/node/.aws"]);
+    assert.deepEqual(policy.denyAlways.map((d) => d.path), ["/data", "/home/node/.claude/projects", "/home/node/.aws"]);
     assert.equal(mod.piSandboxArgs(policy).includes("/absent"), false);
+  });
+
+  // A run told in its prompt that the transcripts were denied read all of them
+  // (2026-11-30), because nothing but the prompt said so.
+  it("covers the operator's transcripts after every bind, read-only, and not where there are none", () => {
+    const writableRoots = [...base.writableRoots, "/home/node"];
+    const args = mod.piSandboxArgs(mod.piSandboxPolicy({ ...base, writableRoots }));
+    const index = (...needle: string[]) => args.findIndex((_, i) => needle.every((n, j) => args[i + j] === n));
+    const covered = index("--tmpfs", "/home/node/.claude/projects");
+    assert.ok(covered > index("--bind-try", "/home/node", "/home/node"), "a bind above it would give it back");
+    assert.ok(index("--remount-ro", "/home/node/.claude/projects") > covered);
+    const none = mod.piSandboxPolicy({ ...base, transcriptDirs: ["/absent"] });
+    assert.deepEqual(none.denyAlways.map((d) => d.path), ["/data"]);
   });
 
   // Every local run's sessions and every live cycle's config directory are in
