@@ -5,6 +5,7 @@ import { ListGroup } from "@/components/ui/List";
 import { Input, Switch } from "@/components/ui/Field";
 import { Notice } from "@/components/ui/Notice";
 import { Section, SettingRow } from "../_components/FormPrimitives";
+
 export function DreamingSection({ effective, patch, isEdited, knowledge }: {
   effective: SettingsDTO;
   patch: (p: Partial<SettingsDTO>) => void;

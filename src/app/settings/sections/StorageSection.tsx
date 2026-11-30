@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/Field";
 import { numOrEmpty } from "../_components/text";
 import { Section, SettingRow } from "../_components/FormPrimitives";
 import { StorageFigures } from "../_components/StorageFigures";
+
 export function StorageSection({ storage, storageError, effective, patch, isEdited }: {
   storage: StorageReportDTO | null;
   storageError: string | null;

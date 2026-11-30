@@ -3,6 +3,7 @@
 import { Section } from "../_components/FormPrimitives";
 import type { ToolInventoryDTO } from "@/lib/apiTypes";
 import { ToolFigures } from "../_components/ToolFigures";
+
 export function ToolsSection({ tools, toolsError, onAnswered }: {
   tools: ToolInventoryDTO | null;
   toolsError: string | null;

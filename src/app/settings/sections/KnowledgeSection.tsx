@@ -6,6 +6,7 @@ import { Input, Select, Switch } from "@/components/ui/Field";
 import { Notice } from "@/components/ui/Notice";
 import { Section, SettingRow } from "../_components/FormPrimitives";
 import { KnowledgeFigures } from "../_components/KnowledgeFigures";
+
 export function KnowledgeSection({ knowledge, knowledgeError, effective, patch, isEdited, workspaceMounts, skillBusy, skillError, onToggleSkill }: {
   knowledge: KnowledgeStatusDTO | null;
   knowledgeError: string | null;

@@ -2,6 +2,7 @@
 
 import type { SettingsDTO } from "@/lib/apiTypes";
 import { PromptFold, Section } from "../_components/FormPrimitives";
+
 export function PromptsSection({ effective, patch, isEdited, movedCount, openAtLoad }: {
   effective: SettingsDTO;
   patch: (p: Partial<SettingsDTO>) => void;

@@ -4,6 +4,7 @@ import type { SettingsDTO } from "@/lib/apiTypes";
 import { ListGroup } from "@/components/ui/List";
 import { Input, Switch } from "@/components/ui/Field";
 import { Section, SettingRow } from "../_components/FormPrimitives";
+
 export function UnattendedSection({ effective, patch, isEdited }: {
   effective: SettingsDTO;
   patch: (p: Partial<SettingsDTO>) => void;
