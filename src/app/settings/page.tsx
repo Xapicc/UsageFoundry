@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import type {
   BudgetPolicyDTO,
   CodexEffortLevel,
@@ -16,7 +15,6 @@ import type {
   TokenEconomizerToolprune,
 } from "@/lib/apiTypes";
 import { parseVerifyCommand } from "@/lib/verifyCommand";
-import { toolCount } from "@/lib/mcpStatus";
 import { actionFailureMessage, jsonRequest } from "@/lib/jsonRequest";
 import { describeAmbientAgents, fmtTokens, fmtUSD } from "@/lib/format";
 import { Badge } from "@/components/ui/Badge";
@@ -25,10 +23,10 @@ import { Button } from "@/components/ui/Button";
 // imports nothing — no route back to `node:fs`.
 import { SEEDED_MODEL_CATALOGUE } from "@/lib/modelCatalogue";
 import { isKnownModel } from "@/lib/pricing";
-import { Card, CardTitle, Empty } from "@/components/ui/Card";
+import { Card, Empty } from "@/components/ui/Card";
 import { Disclosure } from "@/components/ui/Disclosure";
 import { Field, Input, Select, Switch, Textarea } from "@/components/ui/Field";
-import { Hint, type HintTone } from "@/components/ui/Hint";
+import { Hint } from "@/components/ui/Hint";
 import { Toned } from "@/components/ui/Toned";
 import { ListGroup, ListRow } from "@/components/ui/List";
 import { Notice } from "@/components/ui/Notice";
@@ -39,13 +37,17 @@ import {
 } from "@/components/ui/SegmentedControl";
 import { Table, TableWrap, TBody, Td, Th, THead, Tr } from "@/components/ui/Table";
 import { isPlainCommandChord } from "@/components/shell/shortcuts";
-import { ago, effectiveCeilings, formatGlobsByRepo, formatVerifyByRepo, numOrEmpty, parseGlobs, parseGlobsByRepo, parseVerifyByRepo, permissionNote, toLocalInput } from "./_components/text";
+import { effectiveCeilings, formatGlobsByRepo, formatVerifyByRepo, numOrEmpty, parseGlobs, parseGlobsByRepo, parseVerifyByRepo, permissionNote, toLocalInput } from "./_components/text";
 import { useSectionData } from "./_components/useSectionData";
 import { EnvBlock, EnvRow } from "./_components/EnvBlock";
-import { StorageFigures } from "./_components/StorageFigures";
-import { KnowledgeFigures } from "./_components/KnowledgeFigures";
-import { ToolFigures } from "./_components/ToolFigures";
 import { ModelDiscoveryPanel, claudeDiscoveryView, codexDiscoveryView } from "./_components/ModelDiscoveryPanel";
+import { UnattendedSection } from "./sections/UnattendedSection";
+import { TokensSection } from "./sections/TokensSection";
+import { PluginsSection } from "./sections/PluginsSection";
+import { ToolsSection } from "./sections/ToolsSection";
+import { KnowledgeSection } from "./sections/KnowledgeSection";
+import { DreamingSection } from "./sections/DreamingSection";
+import { StorageSection } from "./sections/StorageSection";
 import {
   FOLD_BODY,
   FOLD_SUMMARY,
@@ -86,18 +88,6 @@ const WEEKDAYS = [
 
 /** Mirrors the ceiling `PUT /api/settings` refuses a reset override past. */
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
-
-/**
- * Mirrors `readGuard.CLI_MAX_READ_TOKENS`, which the route clamps to.
- *
- * Copied rather than imported for the reason `FIVE_HOURS_MS` above is: this
- * file is `"use client"`, and `readGuard.ts` reaches `node:fs` and the
- * database. What it says is a fact about Claude Code rather than about this
- * app — the CLI's own file-reading limit, past which a whole read is refused
- * with the same advice — so the number moving is the CLI's business and the
- * route is where the two would be reconciled.
- */
-const CLI_MAX_READ_TOKENS = 25_000;
 
 /**
  * Anchors for the section nav; order is the page order, and the page order is
@@ -256,40 +246,6 @@ const CODEX_EFFORT_OPTIONS: readonly { value: CodexEffortLevel; label: string }[
   { value: "max", label: "Max" },
   { value: "ultra", label: "Ultra — delegates to sub-agents" },
 ];
-
-const TE_TOOLPRUNE_OPTIONS: readonly SegmentedOption<TokenEconomizerToolprune>[] = [
-  { value: "off", label: "Off" },
-  { value: "propose", label: "Propose" },
-  { value: "auto", label: "Apply" },
-];
-
-const TE_TOOLPRUNE_CONSEQUENCE: Record<TokenEconomizerToolprune, string> = {
-  off: "Every tool stays in every session",
-  propose: "Lists the tools a repository never uses and changes nothing",
-  auto: "Denies a repository's never-used tools in .claude/settings.local.json, and copies the list into each worktree a new run starts in",
-};
-
-const TE_MICROSKILLS_OPTIONS: readonly SegmentedOption<TokenEconomizerMicroskills>[] = [
-  { value: "off", label: "Off" },
-  { value: "envfacts", label: "From failures" },
-  { value: "on", label: "With a model" },
-];
-
-const TE_MICROSKILLS_CONSEQUENCE: Record<TokenEconomizerMicroskills, string> = {
-  off: "Nothing is learned or injected",
-  envfacts: "Learns facts from repeated failures, such as a command that has to run first, and states them at session start",
-  on: "Also asks Haiku for facts every third session, billed to your plan outside every meter here",
-};
-
-const TE_LOOPGUARD_OPTIONS: readonly SegmentedOption<TokenEconomizerLoopguard>[] = [
-  { value: "off", label: "Off" },
-  { value: "nudge", label: "Redirect" },
-];
-
-const TE_LOOPGUARD_CONSEQUENCE: Record<TokenEconomizerLoopguard, string> = {
-  off: "No turn is judged",
-  nudge: "Asks Haiku whether a turn that looks stuck is, and redirects it once; billed to your plan outside every meter here",
-};
 
 const LAND_CONSEQUENCE: Record<LandStrategy, string> = {
   merge:
@@ -475,46 +431,6 @@ const SPEND_READ_AT: Record<BudgetPolicyDTO["enforcement"], string> = {
   "live-resume":
     "Checked on a ticker during a cycle and passed into it as a cap, so a run stops near it.",
 };
-
-/**
- * What an enabled plugin's MCP servers did in the newest work cycle that loaded
- * it. Switched on is not the same as started: the CLI can fail to start a
- * plugin's server, or start one that lists no tools, and says so only in that
- * cycle's `system:init`.
- */
-function PluginMcpStatus({ plugin }: { plugin: PluginDTO }) {
-  if (!plugin.components.includes("mcp")) return null;
-  if (!plugin.mcp) {
-    return plugin.enabled ? (
-      <span className="block">No recent work cycle has loaded it yet.</span>
-    ) : null;
-  }
-  const { servers, ts, runId } = plugin.mcp;
-  const prefix = `plugin:${plugin.name}:`;
-  const tone = servers.some((s) => s.status !== "connected")
-    ? "danger"
-    : servers.some((s) => s.tools === 0)
-      ? "warn"
-      : "neutral";
-  const said =
-    servers.length === 0
-      ? "no MCP server started"
-      : servers
-          .map((s) => {
-            const name = s.name.startsWith(prefix) ? s.name.slice(prefix.length) : s.name;
-            return s.status === "connected" ? `${name} connected, ${toolCount(s.tools)}` : `${name} ${s.status}`;
-          })
-          .join("; ");
-  return (
-    <span className="block">
-      <Toned tone={tone}>{said}</Toned> in the newest cycle that loaded it, {ago(ts)} (
-      <Link href={`/runs/${runId}`} className="underline">
-        run {runId.slice(0, 8)}
-      </Link>
-      ).
-    </span>
-  );
-}
 
 export default function SettingsPage() {
   const [s, setS] = useState<SettingsDTO | null>(null);
@@ -2786,826 +2702,36 @@ export default function SettingsPage() {
         </ListGroup>
       </Section>
 
-      <Section
-        id="unattended"
-        title="Unattended runs"
-      >
-        {/* This was the kit's reference conversion and the rest of the page now
-            follows it. The edited rail still lands in the card's gutter:
-            `SettingRow` is the positioned ancestor and the group does not clip
-            its overflow, which is why it can. */}
-        <ListGroup>
-          <SettingRow
-            htmlFor="livechk"
-            edited={isEdited("liveGuardIntervalSeconds")}
-            label="Live limit check"
-            description="How often a run set to stop mid-cycle re-reads usage; never faster than one model turn, because usage is written as each turn completes"
-          >
-            <div className="w-36">
-              <Input
-                id="livechk"
-                type="number"
-                min={15}
-                className="tabular-nums"
-                unit="seconds"
-                value={effective.liveGuardIntervalSeconds}
-                onChange={(e) =>
-                  patch({ liveGuardIntervalSeconds: Number(e.target.value) })
-                }
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="silence"
-            edited={isEdited("maxCycleSilenceMinutes")}
-            label="Silent cycle limit"
-            description="A work cycle silent this long is ended, giving its folder and slot back. Counted from the last line printed, and one tool call can be silent for a long time"
-          >
-            <div className="w-36">
-              <Input
-                id="silence"
-                type="number"
-                min={5}
-                className="tabular-nums"
-                unit="minutes"
-                value={effective.maxCycleSilenceMinutes}
-                onChange={(e) =>
-                  patch({ maxCycleSilenceMinutes: Number(e.target.value) })
-                }
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="killgroup"
-            edited={isEdited("killProcessGroup")}
-            label="Stopping a run also stops everything it started"
-            description="Off, builds, test runners and servers it launched keep writing into a folder the next run is about to use"
-          >
-            <Switch
-              id="killgroup"
-              checked={effective.killProcessGroup}
-              onChange={(v) => patch({ killProcessGroup: v })}
-            />
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="grace"
-            edited={isEdited("resumeGraceHours")}
-            label="Restart grace"
-            description="A parked run older than this is closed out at boot rather than picked up, so a forgotten run cannot wake up days later and start spending"
-          >
-            <div className="w-32">
-              <Input
-                id="grace"
-                type="number"
-                min={1}
-                className="tabular-nums"
-                unit="hours"
-                value={effective.resumeGraceHours}
-                onChange={(e) =>
-                  patch({ resumeGraceHours: Number(e.target.value) })
-                }
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="telemetry"
-            edited={isEdited("telemetryForRuns")}
-            label="Let agents report per-request cost over OpenTelemetry"
-            description={
-              <>
-                The only record of what a work cycle killed mid-flight cost; it
-                never feeds the meters. Off by default because it changes the
-                child process&rsquo;s behaviour, though a run whose spending
-                limit needs it turns it on for itself
-              </>
-            }
-          >
-            <Switch
-              id="telemetry"
-              checked={effective.telemetryForRuns}
-              onChange={(v) => patch({ telemetryForRuns: v })}
-            />
-          </SettingRow>
-
-          {/* The copy has one job the row above does not: saying what the run
-              can and cannot do, because "reach the taskboard" reads as a much
-              larger grant than it is. Eight tools, none of which starts work.
-              The refusal is worth naming rather than implying — an operator
-              weighing this is asking whether an unattended agent could close
-              somebody else's item, and the answer is no. The stack request is
-              named because it is the one tool here that is not about the board,
-              and an operator switching this off is also switching it off. */}
-          <SettingRow
-            htmlFor="taskboard"
-            edited={isEdited("taskboardForRuns")}
-            label="Let runs use the taskboard"
-            description={
-              <>
-                A run can read its own task and what is open in its folder,
-                complete its own task, and file a new one for something it
-                should not fix itself. It can also ask you for a stack it needs
-                and wait for your answer; that installs nothing. It cannot
-                complete a task it was not given, start anything, or see other
-                folders. Off by default: it writes into this app&rsquo;s own
-                database from an agent nobody is watching
-              </>
-            }
-          >
-            <Switch
-              id="taskboard"
-              checked={effective.taskboardForRuns}
-              onChange={(v) => patch({ taskboardForRuns: v })}
-            />
-          </SettingRow>
-
-          {/* Three rows rather than one, because this is the only thing in the
-              app that spends money without being asked *and* can extend a
-              limit the operator set. The copy has to say both. It deliberately
-              does not promise the check is right: it says what happens when it
-              cannot decide, which is the half an operator needs to predict the
-              bill. */}
-          <SettingRow
-            htmlFor="validate"
-            edited={isEdited("validateTaskCompletion")}
-            label="Check a task before a run closes it"
-            description={
-              <>
-                When a run marks its task complete, its branch is read against
-                the task, which closes only if the work is found. If something
-                is missing the task stays open and the run gets another work
-                cycle. Anything else (no branch of its own, no free slot, a
-                failed check, an unclear reading) closes the task as if this
-                were off. Off by default: it is the one child this app starts
-                without being asked
-              </>
-            }
-          >
-            <Switch
-              id="validate"
-              checked={effective.validateTaskCompletion}
-              onChange={(v) => patch({ validateTaskCompletion: v })}
-            />
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="validatebudget"
-            edited={isEdited("validationBudgetUSD")}
-            label="Limit per check"
-            description="A hard stop, and the only money bound on a check, which starts by itself. Measured at about 12c a check as an upper bound. Blank removes it"
-          >
-            <div className="w-36">
-              <Input
-                id="validatebudget"
-                type="number"
-                inputMode="decimal"
-                step="0.5"
-                min={0}
-                value={effective.validationBudgetUSD ?? ""}
-                onChange={(e) =>
-                  patch({
-                    validationBudgetUSD:
-                      e.target.value === "" ? null : Number(e.target.value),
-                  })
-                }
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="validatecycles"
-            edited={isEdited("maxValidationCycles")}
-            label="Extra work cycles a check may buy"
-            description="Past the run's own work-cycle limit, when a check finds something missing. Its time and spend limits, both window guards and the install limit still end it. Zero still holds the task open and says why, but buys nothing"
-          >
-            <div className="w-36">
-              <Input
-                id="validatecycles"
-                type="number"
-                inputMode="numeric"
-                step="1"
-                min={0}
-                value={effective.maxValidationCycles}
-                onChange={(e) =>
-                  patch({ maxValidationCycles: Math.max(0, Number(e.target.value) || 0) })
-                }
-              />
-            </div>
-          </SettingRow>
-        </ListGroup>
-      </Section>
+      <UnattendedSection
+        effective={effective} patch={patch} isEdited={isEdited}
+      />
 
       {/* Ways of spending fewer tokens on the same work, all of which change
           what an agent *does* rather than what it is told. Each is unmeasured
           on this fleet and ships off on that ground. */}
-      <Section
-        id="tokens"
-        title="Token use"
-      >
-        <ListGroup>
-          <SettingRow
-            htmlFor="tokeneconomizer"
-            edited={isEdited("tokenEconomizer")}
-            label="TokenEconomizer"
-            description={
-              env.tokenEconomizerAvailable === false
-                ? "Not in this image: it was built with TOKENECONOMIZER_REF empty"
-                : "Loaded into Claude work cycles; learns from each repository's finished sessions"
-            }
-          >
-            <Switch
-              id="tokeneconomizer"
-              checked={effective.tokenEconomizer}
-              onChange={(v) => patch({ tokenEconomizer: v })}
-            />
-          </SettingRow>
+      <TokensSection
+        effective={effective} patch={patch} isEdited={isEdited} env={env}
+      />
 
-          {/* Shown only while it is on: three controls that do nothing where
-              they sit would be set and waited on. */}
-          {effective.tokenEconomizer && (
-            <>
-              <SettingRow
-                edited={isEdited("tokenEconomizerToolprune")}
-                label="Unused tools"
-                description={TE_TOOLPRUNE_CONSEQUENCE[effective.tokenEconomizerToolprune]}
-              >
-                <SegmentedControl
-                  options={TE_TOOLPRUNE_OPTIONS}
-                  value={effective.tokenEconomizerToolprune}
-                  onChange={(v) => patch({ tokenEconomizerToolprune: v })}
-                  label="Unused tools"
-                />
-              </SettingRow>
+      <PluginsSection
+        plugins={plugins} pluginsError={pluginsError} pluginBusy={pluginBusy} onToggle={togglePlugin}
+      />
 
-              {effective.tokenEconomizerToolprune === "auto" && (
-                <SettingRow
-                  htmlFor="tequiet"
-                  edited={isEdited("tokenEconomizerQuietMinutes")}
-                  label="Quiet before the first list"
-                  description="Below 60, a run paused for under an hour pays to re-send its whole conversation when it resumes"
-                >
-                  <div className="w-36">
-                    <Input
-                      id="tequiet"
-                      type="number"
-                      min={0}
-                      max={1440}
-                      step="1"
-                      className="tabular-nums"
-                      unit="min"
-                      value={effective.tokenEconomizerQuietMinutes}
-                      onChange={(e) =>
-                        patch({ tokenEconomizerQuietMinutes: Math.max(0, Math.round(Number(e.target.value) || 0)) })
-                      }
-                    />
-                  </div>
-                </SettingRow>
-              )}
+      <ToolsSection
+        tools={tools} toolsError={toolsError} onAnswered={loadTools}
+      />
 
-              <SettingRow
-                edited={isEdited("tokenEconomizerMicroskills")}
-                label="Repository facts"
-                description={TE_MICROSKILLS_CONSEQUENCE[effective.tokenEconomizerMicroskills]}
-              >
-                <SegmentedControl
-                  options={TE_MICROSKILLS_OPTIONS}
-                  value={effective.tokenEconomizerMicroskills}
-                  onChange={(v) => patch({ tokenEconomizerMicroskills: v })}
-                  label="Repository facts"
-                />
-              </SettingRow>
+      <KnowledgeSection
+        knowledge={knowledge} knowledgeError={knowledgeError} effective={effective} patch={patch} isEdited={isEdited} workspaceMounts={workspaceMounts} skillBusy={skillBusy} skillError={skillError} onToggleSkill={toggleSkill}
+      />
 
-              <SettingRow
-                edited={isEdited("tokenEconomizerLoopguard")}
-                label="Stuck turns"
-                description={TE_LOOPGUARD_CONSEQUENCE[effective.tokenEconomizerLoopguard]}
-              >
-                <SegmentedControl
-                  options={TE_LOOPGUARD_OPTIONS}
-                  value={effective.tokenEconomizerLoopguard}
-                  onChange={(v) => patch({ tokenEconomizerLoopguard: v })}
-                  label="Stuck turns"
-                />
-              </SettingRow>
-            </>
-          )}
+      <DreamingSection
+        effective={effective} patch={patch} isEdited={isEdited} knowledge={knowledge}
+      />
 
-          <SettingRow
-            htmlFor="readguard"
-            edited={isEdited("readGuard")}
-            label="Refuse a file the agent has already read"
-            description="Only an identical re-read of an unchanged file, which would be paid for again on every later turn. Reading part of a file is never refused"
-          >
-            <Switch
-              id="readguard"
-              checked={effective.readGuard}
-              onChange={(v) => patch({ readGuard: v })}
-            />
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="readcap"
-            edited={isEdited("readGuardMaxTokens")}
-            label="Largest file an agent may read whole"
-            description={
-              <>
-                Past this, the agent is told to search the file or read part of
-                it. Needs the setting above, and only a value under about{" "}
-                {CLI_MAX_READ_TOKENS / 1000}k does anything: Claude Code refuses
-                larger whole reads itself. Blank keeps only the repeat check
-              </>
-            }
-          >
-            <div className="w-36">
-              <Input
-                id="readcap"
-                type="number"
-                min={500}
-                max={CLI_MAX_READ_TOKENS - 1}
-                className="tabular-nums"
-                unit="tokens"
-                placeholder="No limit"
-                value={effective.readGuardMaxTokens ?? ""}
-                onChange={(e) =>
-                  patch({
-                    readGuardMaxTokens: e.target.value
-                      ? Number(e.target.value)
-                      : null,
-                  })
-                }
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="freshstart"
-            edited={isEdited("freshStartContextTokens")}
-            label="Start a work cycle over once the conversation gets this long"
-            description="The next cycle gets a new conversation holding the task and a pointer to the work on disk. It stops paying for the old conversation, at the cost of the agent re-deciding what it had just decided, and this app cannot tell you which is bigger. Blank never starts over"
-          >
-            <div className="w-36">
-              <Input
-                id="freshstart"
-                type="number"
-                min={20000}
-                step={10000}
-                className="tabular-nums"
-                unit="tokens"
-                placeholder="Never"
-                value={effective.freshStartContextTokens ?? ""}
-                onChange={(e) =>
-                  patch({
-                    freshStartContextTokens: e.target.value
-                      ? Number(e.target.value)
-                      : null,
-                  })
-                }
-              />
-            </div>
-          </SettingRow>
-        </ListGroup>
-      </Section>
-
-      <Section
-        id="plugins"
-        title="Plugins"
-        lede="Switching one on adds it to every work cycle from the next one, including runs already in flight. Saved as you press it, not on Save."
-      >
-        {pluginsError && (
-          <Notice tone="danger" className="mb-4">
-            {pluginsError}
-          </Notice>
-        )}
-
-        {plugins && plugins.problems.length > 0 && (
-          <Notice tone="warn" className="mb-4">
-            <ul className="list-disc space-y-1.5 pl-4">
-              {plugins.problems.map(({ message, enabledPath }) => (
-                <li key={message}>
-                  {/* `anywhere` rather than `break-all`: a
-                      message is prose around a path, and `break-all` splits
-                      the prose mid-word too. `anywhere` still counts the
-                      path's break points in the min-content width, which is
-                      the half `break-words` misses. */}
-                  <span className="[overflow-wrap:anywhere]">{message}</span>
-                  {/* An enabled plugin the list cannot show has no row, so
-                      without this it has no switch at all. */}
-                  {enabledPath !== null && (
-                    <Button
-                      variant="secondary"
-                      size="compact"
-                      className="ml-2"
-                      busy={pluginBusy === enabledPath}
-                      onClick={() => void togglePlugin(enabledPath, false)}
-                    >
-                      Switch off
-                    </Button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </Notice>
-        )}
-
-        {plugins === null && !pluginsError ? (
-          <Empty>Looking for plugins in the mounted folders…</Empty>
-        ) : plugins && plugins.plugins.length === 0 ? (
-          <Empty>
-            No plugins in the mounted folders. Any directory holding a{" "}
-            <code>.claude-plugin/plugin.json</code> is one.
-          </Empty>
-        ) : (
-          <ListGroup
-            label="Found in your mounts"
-            footnote="A plugin's hooks run inside the container with the same access an agent has. Enable ones you would run yourself"
-          >
-            {plugins?.plugins.map((p) => (
-              <SettingRow
-                key={p.path}
-                htmlFor={`plugin-${p.path}`}
-                label={
-                  <span className="flex flex-wrap items-baseline gap-x-2">
-                    {p.name}
-                    {p.version && <Badge tone="neutral">{p.version}</Badge>}
-                    {p.components.map((c) => (
-                      <Badge key={c} tone="neutral">
-                        {c}
-                      </Badge>
-                    ))}
-                  </span>
-                }
-                description={
-                  <>
-                    {p.description && <span className="block">{p.description}</span>}
-                    <span className="block font-mono text-2xs text-ink-muted">
-                      {p.mountLabel} / {p.relPath}
-                    </span>
-                    <PluginMcpStatus plugin={p} />
-                  </>
-                }
-              >
-                <Switch
-                  id={`plugin-${p.path}`}
-                  checked={p.enabled}
-                  disabled={pluginBusy === p.path}
-                  onChange={(v) => void togglePlugin(p.path, v)}
-                />
-              </SettingRow>
-            ))}
-          </ListGroup>
-        )}
-      </Section>
-
-      <Section
-        id="tools"
-        title="Tools"
-        lede={
-          <>
-            What agents can run beyond the image. <em>Installed</em> means
-            declared, installed, on a run&rsquo;s PATH and actually invoked.
-            {tools?.observedWindowDays != null && (
-              <>
-                {" "}
-                Invocations are counted over the last {tools.observedWindowDays}{" "}
-                days, and for a stack only since the boot that installed it.
-              </>
-            )}
-          </>
-        }
-      >
-        <ToolFigures report={tools} error={toolsError} onAnswered={loadTools} />
-      </Section>
-
-      <Section
-        id="knowledge"
-        title="Knowledge base"
-        lede="A folder of markdown notes, read as a graph of their links. Only Dreaming, below, writes to it."
-      >
-        <KnowledgeFigures report={knowledge} error={knowledgeError} />
-
-        <ListGroup
-          className="mt-4"
-          label="Where the vault is"
-          footnote="Mounted folders come from your .env and are fixed when the container starts"
-        >
-          <SettingRow
-            htmlFor="kbmount"
-            edited={isEdited("knowledgeBaseMountId")}
-            label="Folder"
-          >
-            <div className="w-64">
-              <Select
-                id="kbmount"
-                value={effective.knowledgeBaseMountId ?? ""}
-                onChange={(e) =>
-                  patch({ knowledgeBaseMountId: e.target.value || null })
-                }
-              >
-                <option value="">No knowledge base</option>
-                {workspaceMounts.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-                {/* A mount that has gone since this was saved. Kept as an
-                    option rather than reverting the picker to "No knowledge
-                    base", which would read as a setting nobody ever made —
-                    and Save then refuses it by id. */}
-                {effective.knowledgeBaseMountId !== null &&
-                  !workspaceMounts.some((m) => m.id === effective.knowledgeBaseMountId) && (
-                    <option value={effective.knowledgeBaseMountId}>
-                      Folder no longer mounted
-                    </option>
-                  )}
-              </Select>
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="kbsub"
-            edited={isEdited("knowledgeBaseSubpath")}
-            label="Folder inside it"
-            description="Blank is the whole folder, which counts every unrelated note beside the vault as an orphan"
-          >
-            <div className="w-64">
-              <Input
-                id="kbsub"
-                placeholder="Knowledge Vault"
-                value={effective.knowledgeBaseSubpath}
-                onChange={(e) => patch({ knowledgeBaseSubpath: e.target.value })}
-              />
-            </div>
-          </SettingRow>
-        </ListGroup>
-
-        {skillError && (
-          <Notice tone="danger" className="mt-4">
-            {skillError}
-          </Notice>
-        )}
-
-        <ListGroup
-          className="mt-4"
-          label="What runs may do with it"
-          footnote="Reaches runs already in flight from their next work cycle. Saved as you press it, not on Save"
-        >
-          <SettingRow
-            htmlFor="kbskill"
-            label="Vault lookup skill"
-            description={
-              <>
-                <span className="block">
-                  Every run can search these notes instead of answering from its own
-                  knowledge, citing each claim&rsquo;s note and confidence grade. It
-                  grants no write access.
-                </span>
-                <span className="block text-2xs text-ink-muted">
-                  {!knowledge?.configured
-                    ? "Pick a folder above first"
-                    : knowledge.skillSearchScript
-                      ? `Ranked search: ${knowledge.skillSearchScript}`
-                      : "No ranked search in this vault, so the skill greps and says so"}
-                </span>
-              </>
-            }
-          >
-            <Switch
-              id="kbskill"
-              checked={knowledge?.skillEnabled ?? false}
-              // Refused at the door as well as here: a switch reading as on
-              // with no vault behind it would hand every cycle nothing at all,
-              // silently.
-              disabled={skillBusy || knowledge === null || !knowledge.configured}
-              onChange={(v) => void toggleSkill(v)}
-            />
-          </SettingRow>
-        </ListGroup>
-      </Section>
-
-      <Section
-        id="dreaming"
-        title="Dreaming"
-        lede="Once a night, writes the failures seen on more than one day into the vault above."
-      >
-        <Notice tone="warn" quiet>
-          Nothing in a note marks it as machine-written. Where the vault is a git repository
-          this app can branch, a night&rsquo;s notes are committed on a branch whose commits
-          say <code>UF-Night: &lt;date&gt;</code>, so <code>git log --grep</code> finds them
-          and a revert undoes them. Anywhere else the only way to find a wrong note to
-          retract is the list of what this app wrote, on <a href="/dreaming">Dreaming</a>.
-          Read that page before turning this on.
-        </Notice>
-
-        <ListGroup
-          className="mt-4"
-          label="The nightly pass"
-          footnote="The Dreaming page's readout needs none of this, and writes nothing"
-        >
-          <SettingRow
-            htmlFor="dreamon"
-            edited={isEdited("dreamingEnabled")}
-            label="Write notes into the vault"
-            description="Starts one run a night in the vault folder, told to read the vault's own conventions before writing"
-          >
-            <Switch
-              id="dreamon"
-              checked={effective.dreamingEnabled}
-              // Refused at the door too: a switch reading as on with no vault
-              // behind it would fire nightly and refuse every time, silently.
-              disabled={!knowledge?.configured}
-              onChange={(v) => patch({ dreamingEnabled: v })}
-            />
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="dreamtime"
-            edited={isEdited("dreamingMinutes")}
-            label="Run at"
-            description="Minutes past local midnight, in the zone below. A boot never catches up on a time that passed while the server was down"
-          >
-            <div className="w-32">
-              <Input
-                id="dreamtime"
-                type="number"
-                min={0}
-                max={1439}
-                className="tabular-nums"
-                unit="min"
-                value={String(effective.dreamingMinutes)}
-                onChange={(e) => patch({ dreamingMinutes: Number(e.target.value) })}
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="dreamtz"
-            edited={isEdited("dreamingTimeZone")}
-            label="Time zone"
-            description="Sets when the pass fires and where a day begins, so a failure either side of midnight counts on two days"
-          >
-            <div className="w-64">
-              <Input
-                id="dreamtz"
-                value={effective.dreamingTimeZone}
-                onChange={(e) => patch({ dreamingTimeZone: e.target.value })}
-              />
-            </div>
-          </SettingRow>
-        </ListGroup>
-
-        <ListGroup
-          className="mt-4"
-          label="What it may write"
-          footnote="Measured on this install's own corpus: writing every failure the first time it is seen makes 93.5% of the notes about something that never happened again"
-        >
-          <SettingRow
-            htmlFor="dreamdays"
-            edited={isEdited("dreamingMinDays")}
-            label="Write a failure after"
-            description="Separate days it must have occurred on. At 2 it waits a median of three days, and writes only what is a standing property rather than an incident"
-          >
-            <div className="w-32">
-              <Input
-                id="dreamdays"
-                type="number"
-                min={1}
-                max={30}
-                className="tabular-nums"
-                unit="days"
-                value={String(effective.dreamingMinDays)}
-                onChange={(e) => patch({ dreamingMinDays: Number(e.target.value) })}
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="dreammax"
-            edited={isEdited("dreamingMaxPerNight")}
-            label="Notes per night"
-            description="Each is a note plus edits to what links to it, so dozens would be a long run inside a store you have open"
-          >
-            <div className="w-32">
-              <Input
-                id="dreammax"
-                type="number"
-                min={1}
-                max={50}
-                className="tabular-nums"
-                value={String(effective.dreamingMaxPerNight)}
-                onChange={(e) => patch({ dreamingMaxPerNight: Number(e.target.value) })}
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="dreamcost"
-            edited={isEdited("dreamingMaxCostUSD")}
-            label="Spend limit"
-            description="Cannot be blank: this run starts with nobody there to see what the last one cost"
-          >
-            <div className="w-32">
-              <Input
-                id="dreamcost"
-                type="number"
-                min={0.01}
-                step={0.5}
-                className="tabular-nums"
-                unit="USD"
-                value={String(effective.dreamingMaxCostUSD)}
-                onChange={(e) => patch({ dreamingMaxCostUSD: Number(e.target.value) })}
-              />
-            </div>
-          </SettingRow>
-        </ListGroup>
-      </Section>
-
-      <Section
-        id="storage"
-        title="Storage"
-      >
-        <StorageFigures report={storage} error={storageError} />
-
-        <ListGroup
-          className="mt-4"
-          label="Retention"
-          footnote="Blank keeps everything for ever. A run that has not finished is never swept, whatever the horizon says"
-        >
-          <SettingRow
-            htmlFor="evret"
-            edited={isEdited("eventRetentionDays")}
-            label="Keep a finished run's log for"
-            description="Every tool call, reply and line of build output. The run stays on the list with its spend and stop reason"
-          >
-            <div className="w-32">
-              <Input
-                id="evret"
-                type="number"
-                min={1}
-                className="tabular-nums"
-                unit="days"
-                value={numOrEmpty(effective.eventRetentionDays)}
-                onChange={(e) =>
-                  patch({
-                    eventRetentionDays:
-                      e.target.value === "" ? null : Number(e.target.value),
-                  })
-                }
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="coret"
-            edited={isEdited("checkoutRetentionDays")}
-            label="Reclaim an idle checkout after"
-            description="A finished run's worktree, once its branch is landed or has no commits of its own. The branch stays; the directory and its installed dependencies go, and git rebuilds it in seconds"
-          >
-            <div className="w-32">
-              <Input
-                id="coret"
-                type="number"
-                min={1}
-                className="tabular-nums"
-                unit="days"
-                value={numOrEmpty(effective.checkoutRetentionDays)}
-                onChange={(e) =>
-                  patch({
-                    checkoutRetentionDays:
-                      e.target.value === "" ? null : Number(e.target.value),
-                  })
-                }
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="trret"
-            edited={isEdited("transcriptRetentionDays")}
-            label="Keep session transcripts for"
-            description="Nothing else prunes the ones Claude Code writes to your home directory. Pruning one ends any chance of resuming it, and shortens the calendar history on the Usage page. The last 7 days are always kept, because the weekly window is counted from them"
-          >
-            <div className="w-32">
-              <Input
-                id="trret"
-                type="number"
-                min={1}
-                className="tabular-nums"
-                unit="days"
-                value={numOrEmpty(effective.transcriptRetentionDays)}
-                onChange={(e) =>
-                  patch({
-                    transcriptRetentionDays:
-                      e.target.value === "" ? null : Number(e.target.value),
-                  })
-                }
-              />
-            </div>
-          </SettingRow>
-        </ListGroup>
-      </Section>
+      <StorageSection
+        storage={storage} storageError={storageError} effective={effective} patch={patch} isEdited={isEdited}
+      />
 
       <Section
         id="prompts"
