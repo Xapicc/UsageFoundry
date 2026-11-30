@@ -147,6 +147,8 @@ src/lib/
                    *null* count and never a zero, because `landState.ts` reads the
                    merged content of only the first `MAX_CONTENT_FILES`
   review.ts        the on-demand reviewer (a third, deliberate child process)
+  reviewCoverage.ts  which changed lines a reviewer not shown them read itself,
+                   out of its own stream; pure, and what Land asks of an approval
   land.ts          the landing claim and the four exits that take one — Land,
                    Commit, Purge and Deliver — and the re-exports that keep
                    `./land`'s pre-split surface unchanged; what they read

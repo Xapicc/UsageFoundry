@@ -6,6 +6,7 @@ import type { RunDTO, RunReviewDTO, RunReviewListDTO } from "@/lib/apiTypes";
 import { fmtDateTime, fmtUSD, pollFailureMessage } from "@/lib/format";
 import { actionFailureMessage, jsonRequest } from "@/lib/jsonRequest";
 import { startPoll } from "@/lib/poll";
+import { unreadClause } from "@/lib/reviewCoverage";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardTitle, Empty } from "@/components/ui/Card";
@@ -33,6 +34,10 @@ import { Markdown } from "@/components/Markdown";
  */
 
 function ReviewBody({ review }: { review: RunReviewDTO }) {
+  // The land gate's own clause, so the badge cannot promise a landing Land
+  // refuses. Asked of a verdict alone: a review that was not asked for one
+  // recorded no coverage and gates nothing.
+  const unread = review.verdict ? unreadClause(review) : null;
   return (
     <div className="border-t border-line pt-3 first:border-t-0 first:pt-0">
       <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
@@ -48,7 +53,12 @@ function ReviewBody({ review }: { review: RunReviewDTO }) {
         )}
         {/* Only a review of a local model's branch asks for one, and it is what
             opens Land — so it is drawn where the reader looks first. */}
-        {review.verdict === "approve" && <Badge tone="ok">approved for landing</Badge>}
+        {review.verdict === "approve" &&
+          (unread ? (
+            <Badge tone="warn">approved, but not read whole</Badge>
+          ) : (
+            <Badge tone="ok">approved for landing</Badge>
+          ))}
         {review.verdict === "reject" && <Badge tone="danger">rejected</Badge>}
         {review.verdict === "escalate" && <Badge tone="warn">needs your decision</Badge>}
         {/* A command's rejection costs nothing and no model wrote it; the
@@ -65,8 +75,11 @@ function ReviewBody({ review }: { review: RunReviewDTO }) {
           <strong>
             {review.diffShown} of {review.diffFiles} changed files were shown to it.
           </strong>{" "}
-          The rest were named but not included, so this review says nothing about
-          them.
+          {unread
+            ? `It ${unread}.`
+            : review.unread
+              ? "It read every changed line of the rest."
+              : "The rest were named only."}
         </Notice>
       )}
 

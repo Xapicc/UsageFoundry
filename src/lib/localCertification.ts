@@ -1,5 +1,6 @@
 import type { CertificationReadingDTO } from "./apiTypes";
 import { resolvePrice } from "./pricing";
+import { unreadClause } from "./reviewCoverage";
 
 /**
  * Whether a branch a local model wrote may leave its run, and in whose words.
@@ -49,6 +50,10 @@ export interface CertifyingReview {
    * the work.
    */
   checkedBy: "model" | "command";
+  /** Whether its prompt left any of the change out. */
+  truncated: boolean;
+  /** What it left out and the reviewer did not read; null when that was not recorded. */
+  unread: readonly string[] | null;
 }
 
 export type CertificationState =
@@ -80,8 +85,8 @@ export const CERTIFICATION_PROMPT_LINES: readonly string[] = [
   "This work was written by a local model and cannot be merged until you approve it.",
   "Approve only if you would merge it yourself as it stands: it does what the task",
   "asked, nothing in the diff is wrong or unsafe, and nothing it needs is missing.",
-  "If the diff above was cut short, read the files it left out before approving;",
-  "if you could not, REJECT. ESCALATE only when no fix to the code could earn an",
+  "If the diff above was cut short, read the files it left out, every changed line,",
+  "before approving; if you could not, REJECT. ESCALATE only when no fix to the code could earn an",
   "approval because the decision is the operator's: the task contradicts itself,",
   "or it leaves open a choice the work cannot make on its own. Name that decision",
   "under Risks. Anything else short of an approval is REJECT, with the reason",
@@ -216,6 +221,10 @@ export function certificationRefusal(
   if (verdict !== "approve") {
     return "The frontier review did not end in a clear APPROVE or REJECT, so nothing is certified. Review it again.";
   }
+  const unread = unreadClause(review);
+  if (unread) {
+    return `The frontier review approved this branch but ${unread}, so nothing is certified. Review it again.`;
+  }
   return null;
 }
 
@@ -297,7 +306,9 @@ export function certificationReading(state: CertificationState): CertificationRe
   if (verdict === "escalate") return "escalated";
   if (verdict === "reject") return "rejected";
   if (verdict !== "approve") return "no-verdict";
-  return "approved";
+  // "Not reviewed" for the reason a non-frontier model's review is: it certifies
+  // nothing, and the next move is the same.
+  return unreadClause(review) ? "unreviewed" : "approved";
 }
 
 /**

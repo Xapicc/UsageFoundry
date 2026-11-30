@@ -95,7 +95,31 @@
   stub's. That a vault's evicted iCloud files make `status` or `checkout` pass
   20 s is the nightly failure's likely cause and is not measured.
 
+- **A review's prompt on stdin, and what a `Read` reports, claude 2.1.319,
+  2026-11-30.** In a throwaway container of this image with no network and a
+  loopback stub for the API, `-p` with the review's flags, `plan` and a 410,000
+  character prompt on stdin: the request carried both ends of it. A `Read`
+  gave `tool_use_result.file` with `startLine` and `numLines`; a missing file
+  and one over 256 KB gave a string. Stock settings and one pass each.
+
+- **Which git commands that reviewer may run, same harness and day.** Ran:
+  `git diff A B -- f`, `A...B`, `--stat`, `git show A:f`, that piped to
+  `sed -n`, `head` or `wc -l`, `git log`, and `cd <checkout> &&` before a diff.
+  Refused for approval: `git -C <dir> diff` and `git grep -n -A3`.
+
+- **A real review through stdin under the managed sandbox, 2026-11-30**, claude
+  2.1.319, run `cea25345` of a local model: a 36,929 character prompt carrying
+  the run's last message, 4 of 4 files shown, `truncated` 0, `unread_paths`
+  `[]`, APPROVE, $0.52, and Land's certification read it as valid for the tip.
+  Caveat: below the old cap, so nothing was left out and the gate had nothing to
+  refuse.
+
 ## Not yet verified by hand
+
+- **A real review of a change larger than 400,000 bytes.** The prompt's size,
+  the reads it makes and what it costs are unmeasured against a model. To settle it, press
+  Review on a local branch whose diff is that large and read its `run_reviews`
+  row: `diff_shown`, `unread_paths`, `cost_usd`.
 
 - **That an evicted iCloud checkout is what outlasted 20 s.** Reported from a
   read-only look at the failed run's slot, not repeated here: `git status

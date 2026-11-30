@@ -28,6 +28,7 @@ import {
   reviewBlockSummary,
   statusVerdict,
 } from "./reviewBlock";
+import { parseUnreadPaths } from "./reviewCoverage";
 import { addTaskComment } from "./taskComments";
 import { noteHandOver, reopenChainTasks, restoreClaims } from "./certifyingReview";
 import { installBudgetRefusal } from "./installBudget";
@@ -7219,7 +7220,13 @@ async function driveReviewItem(
     if (!open()) return;
 
     const step = nextReviewStep(
-      { status: review.status === "completed" ? "completed" : "failed", text: review.text, error: review.error },
+      {
+        status: review.status === "completed" ? "completed" : "failed",
+        text: review.text,
+        error: review.error,
+        truncated: review.truncated === 1,
+        unread: parseUnreadPaths(review.unread_paths),
+      },
       current.round,
       fixRounds,
     );

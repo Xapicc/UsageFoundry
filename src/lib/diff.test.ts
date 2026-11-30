@@ -7,6 +7,7 @@ import { after, before, describe, it } from "node:test";
 
 import {
   diffAsText,
+  newSideRanges,
   diffRange,
   parseLsTreeSizes,
   parseMerges,
@@ -499,6 +500,21 @@ describe("truncatePatch", () => {
 /* What the reviewer is shown                                          */
 /* ------------------------------------------------------------------ */
 
+describe("newSideRanges", () => {
+  it("reads each hunk's new side, with git's count left off for one line", () => {
+    const patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,0 +2,3 @@ fn\n+a\n+b\n+c\n@@ -9 +12 @@\n-o\n+n\n";
+    assert.deepEqual(newSideRanges(patch), [
+      { start: 2, end: 4 },
+      { start: 12, end: 12 },
+    ]);
+  });
+
+  it("asks for no line of a pure deletion, and reads no hunk out of content", () => {
+    assert.deepEqual(newSideRanges("@@ -5,4 +4,0 @@\n-gone\n"), []);
+    assert.deepEqual(newSideRanges("@@ -1 +1 @@\n-x\n+@@ -1 +90,9 @@\n"), [{ start: 1, end: 1 }]);
+  });
+});
+
 describe("diffAsText", () => {
   const diff = (files: RunDiff["files"]): RunDiff => ({
     kind: "range",
@@ -536,6 +552,15 @@ describe("diffAsText", () => {
     assert.equal(out.shown, 1);
     assert.match(out.text, /TRUNCATED: 1 of 2/);
     assert.match(out.text, /\bb\b/);
+  });
+
+  it("hides every file after one that does not fit, unless told to pack past it", () => {
+    const files = [file("a", "+one"), file("long", "+".repeat(200)), file("z", "+two")];
+    assert.deepEqual(diffAsText(diff(files), 60).missing.map((f) => f.path), ["long", "z"]);
+    const packed = diffAsText(diff(files), 60, { packPastOversized: true });
+    assert.deepEqual(packed.missing.map((f) => f.path), ["long"]);
+    assert.equal(packed.shown, 2);
+    assert.match(packed.text, /--- z ---/);
   });
 
   it("counts a file whose patch was already withheld as missing", () => {

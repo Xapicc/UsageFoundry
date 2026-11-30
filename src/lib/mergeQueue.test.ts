@@ -144,7 +144,7 @@ describe("planItem", () => {
           required: true,
           localRuns: ["local123-run"],
           tip: "abc",
-          review: { id: "v1", status: "completed", verdict: "approve", headSha: "abc", model: null, checkedBy: "model" },
+          review: { id: "v1", status: "completed", verdict: "approve", headSha: "abc", model: null, checkedBy: "model", truncated: false, unread: [] },
         },
       },
       open,

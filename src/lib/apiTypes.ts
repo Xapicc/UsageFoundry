@@ -3144,6 +3144,11 @@ export interface RunReviewDTO {
   diffFiles: number;
   diffShown: number;
   truncated: boolean;
+  /**
+   * Of the files a review asked for a verdict was not shown, the ones it did
+   * not read either. Null when that was not recorded.
+   */
+  unread: string[] | null;
   /** The files a resolution was handed. Empty for a review. */
   paths: string[];
   /**

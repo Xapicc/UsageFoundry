@@ -24,6 +24,7 @@ import { certificationRefusal, NOT_REQUIRED, type CertificationState } from "./l
 import { localRunsOnBranch } from "./localProvider";
 import { OPERATION_ENDED_BY } from "./landView";
 import { assistRunning, latestAssist } from "./review";
+import { parseUnreadPaths } from "./reviewCoverage";
 import { TERMINAL_STATUSES, copyGlobsFor, describeFolder, getRun, isSlotBorrowed, matchesCopyGlobs, ranWorkCycle, refundedCyclesOf, refundedCyclesSql, resolveWorkspaceFolder, runsOnBranch, slotHolder, type RunRow } from "./orchestrator";
 
 /**
@@ -853,6 +854,8 @@ export function certificationOf(run: RunRow, tip: string): CertificationState {
       headSha: review.head_sha,
       model: review.model,
       checkedBy: review.checked_by === "command" ? "command" : "model",
+      truncated: review.truncated === 1,
+      unread: parseUnreadPaths(review.unread_paths),
     },
   };
 }

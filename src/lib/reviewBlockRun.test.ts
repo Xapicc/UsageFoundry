@@ -127,7 +127,8 @@ function writeStub(dir: string): string {
     stub,
     `#!/usr/bin/env node
 const args = process.argv.slice(2);
-const prompt = args[args.indexOf("--") + 1] || "";
+// A review's prompt is on stdin: see AssistRequest.promptOnStdin.
+const prompt = args.includes("--") ? args[args.indexOf("--") + 1] : require("node:fs").readFileSync(0, "utf8");
 const verdict = prompt.includes("APPROVE-ME") ? "APPROVE" : "REJECT";
 const asksForVerdict = prompt.includes("## Verdict");
 const result = "## Summary\\nRead it.\\n\\n## Look at this first\\nsrc\\n\\n## Risks\\nnone\\n" +

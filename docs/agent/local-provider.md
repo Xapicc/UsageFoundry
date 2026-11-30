@@ -1,6 +1,6 @@
 # The local provider
 
-> **Read before editing `localProvider.ts`, `piCycle.ts`, `buildPiArgs` and `PI_TOOLS` in `cycleInvocation.ts`, `PI_ADAPTER` and `handlePiStreamLine` in `orchestrator.ts`, `localCertification.ts`, `certifyingReview.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
+> **Read before editing `localProvider.ts`, `piCycle.ts`, `buildPiArgs` and `PI_TOOLS` in `cycleInvocation.ts`, `PI_ADAPTER` and `handlePiStreamLine` in `orchestrator.ts`, `localCertification.ts`, `certifyingReview.ts`, `reviewCoverage.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
 
 A third value of `runs.provider`: a model behind an OpenAI-compatible API on a machine the operator runs, signed into from Settings > Local model, whose work cycles run in Pi inside a bubblewrap this app builds. Every rule below fails silently — nothing throws, and a local run that broke one looks like a local run that worked.
 
@@ -52,4 +52,6 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - A rejection is sent back from the review card, at most `localFixRounds` times per branch.
 - A rejection is sent back automatically for the first `localAutoFixRounds` rounds, and the rest wait for a press.
 - The branches page says where each local branch stands, in the gate's own words.
+- An approval certifies nothing while changed lines the prompt left out went unread.
+- The reviewer is given the run's last message, as a claim.
 - What this does not stop.
