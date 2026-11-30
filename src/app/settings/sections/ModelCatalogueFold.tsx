@@ -1,6 +1,14 @@
 "use client";
 
-import type { ModelDiscoveryDTO, ModelCatalogueEntryDTO } from "@/lib/apiTypes";
+import type {
+  ModelCatalogueEntryDTO,
+  ModelDiscoveryDTO,
+  SettingsDTO,
+} from "@/lib/apiTypes";
+// Safe from a client file: `modelCatalogue.ts` imports only `pricing.ts`, which
+// imports nothing — no route back to `node:fs`.
+import { SEEDED_MODEL_CATALOGUE } from "@/lib/modelCatalogue";
+import { isKnownModel } from "@/lib/pricing";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Disclosure } from "@/components/ui/Disclosure";
@@ -9,11 +17,7 @@ import { Hint } from "@/components/ui/Hint";
 import { ListGroup, ListRow } from "@/components/ui/List";
 import { FOLD_BODY, FOLD_SUMMARY, FLUSH, EditedRail, SettingName } from "../_components/FormPrimitives";
 import { ModelDiscoveryPanel, claudeDiscoveryView } from "../_components/ModelDiscoveryPanel";
-// Safe from a client file: `modelCatalogue.ts` imports only `pricing.ts`, which
-// imports nothing — no route back to `node:fs`.
-import { SEEDED_MODEL_CATALOGUE } from "@/lib/modelCatalogue";
-import { isKnownModel } from "@/lib/pricing";
-import type { SettingsDTO } from "@/lib/apiTypes";
+
 export function ModelCatalogueFold({ patch, isEdited, movedCount, discovery, discoveryError, discoveryBusy, catalogueEdited, catalogue, enabledModels, modelDraft, setModelDraft, onAdd, onCheck }: {
   patch: (p: Partial<SettingsDTO>) => void;
   isEdited: (p: string) => boolean;
