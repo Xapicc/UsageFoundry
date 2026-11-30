@@ -243,8 +243,9 @@ function toolsFor(subject: CapabilitySubject) {
 /**
  * The enabled model ids onto the schema of every tool that takes one.
  *
- * Injected at `tools/list` rather than written into the static schemas above,
- * because the list is the operator's and moves without a deploy. It is an
+ * Injected at `tools/list` rather than written into the static schemas in
+ * `src/lib/mcpTools`, because the list is the operator's and moves without a
+ * deploy. It is an
  * `enum` rather than a longer sentence for the reason the sentence failed: a
  * `model` described only in prose left the orchestrator picking an id out of
  * memory, and an id this machine does not have is a run that dies at its first
