@@ -215,6 +215,14 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+/**
+ * What this caller may see and call. See the note at the top of the file.
+ *
+ * A work cycle gets `RUN_TOOLS` and **not** `SHARED_TOOLS`, which is the one
+ * asymmetry here: the two orchestrator subjects are deciding what work to start
+ * and need to see the install to do it, where a run is already doing one piece
+ * of work in one folder. `RUN_TOOLS`' docblock carries what that leaves out.
+ */
 function toolsFor(subject: CapabilitySubject) {
   if (subject.kind === "run") {
     const checked = getSettings().validateTaskCompletion;

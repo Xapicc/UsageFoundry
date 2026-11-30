@@ -428,14 +428,6 @@ export const RUN_TOOLS = [
 ];
 
 /**
- * What this caller may see and call. See the note at the top of the file.
- *
- * A work cycle gets `RUN_TOOLS` and **not** `SHARED_TOOLS`, which is the one
- * asymmetry here: the two orchestrator subjects are deciding what work to start
- * and need to see the install to do it, where a run is already doing one piece
- * of work in one folder. `RUN_TOOLS`' docblock carries what that leaves out.
- */
-/**
  * What `complete_task` says when a claim is checked before it is honoured.
  *
  * Swapped in rather than appended to the constant, so an install with the check
