@@ -68,6 +68,17 @@ workflows.ts    saved graphs of run blocks — form input, never a run; one pres
                 each predecessor's branch onto the target that branch's own run
                 recorded, through mergeQueue.enqueue, with an optional
                 per-graph authorisation to pay for a conflict resolution
+workflowGraph.ts  what a workflow graph is on the wire, and
+                normalizeWorkflowInput, the one authority on whether a saved
+                graph could ever be started — the half of workflows.ts with no
+                state in it, every refusal in it decidable without the disk.
+                workflows.ts re-exports what the routes use
+                (normalizeWorkflowInput, currentKnowledge, folderRefusal, …);
+                schedules.ts, workflowSpec.ts, workflowPlans.ts and
+                workflowReading.ts import it directly. The file also holds
+                currentKnowledge (reads templates, agents and settings) and
+                folderRefusal with resolveBoardFolder (the filesystem checks,
+                run at save and at instantiation)
 schedules.ts    when a saved workflow presses its own Run — the recurrence, the
                 one timer, and decideSchedule: fire, skip, missed or nothing
 canvasGraph.ts  the workflow canvas's own model — client-safe and pure: where
