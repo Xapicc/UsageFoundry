@@ -177,6 +177,7 @@ function ago(ms: number): string {
 export const numOrEmpty = (v: number | null) => (v === null ? "" : String(v));
 
 export {
+  FIVE_HOURS_MS,
   ago,
   effectiveCeilings,
   formatGlobsByRepo,
@@ -188,3 +189,6 @@ export {
   permissionNote,
   toLocalInput,
 };
+
+/** Mirrors the ceiling `PUT /api/settings` refuses a reset override past. */
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
