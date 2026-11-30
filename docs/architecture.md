@@ -29,9 +29,12 @@ src/lib/
                    list reads the additions as its default and stays unpinned
   adminApi.ts      Admin API client (rate limits, usage, cost) w/ pagination
   budget.ts        policy evaluation
-  orchestrator.ts  run loop, process spawn; re-exports every name it used to
-                   own, lifted into the modules that follow, so nothing that
-                   imports it moved
+  orchestrator.ts  the run loop as named phases: `RunState` is hydrated once and
+                   is the shared mutable every phase reads and writes; per cycle,
+                   prepare → guards → rescan → build → spawn → settle → decide, and
+                   `startRun` is the loop over them with `closeRun` in its
+                   `finally`. Re-exports every name it used to own, lifted into the
+                   modules that follow, so nothing that imports it moved
   runEvents.ts     the run's event vocabulary and its one write path: the
                    `RunStatus`/`RunEvent` types, the SSE bus, persist-then-
                    publish, the ops projection `logLifecycle` performs on the
