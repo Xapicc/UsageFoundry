@@ -96,8 +96,10 @@ and distinguishes "no billable turn yet" from a wrongly pointed `CLAUDE_HOME`.
 ## What this survey could not do
 
 - **Open a browser.** At any viewport. Nothing here is a judgement about how
-  anything looks, and the 390px reading that `docs/verification.md:1113-1250`
-  prescribes remains exactly as open as that file says.
+  anything looks, and the 390px reading that
+  `docs/verification/interface-narrow-viewports.md` prescribes
+  (`docs/verification.md:1113-1250` at `b1acfec93`, before the 2026-09-27 split)
+  remains exactly as open as that file says.
 - **Use a screen reader.** Attribute coverage was counted; nothing was heard.
   Which is [08-option-g](08-option-g-document-outline.md)'s whole problem.
 - **See real data.** `DATA_DIR` is unreadable from a work cycle, so no page was

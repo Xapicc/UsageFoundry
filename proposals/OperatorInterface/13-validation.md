@@ -55,9 +55,11 @@ The `env -u` is `CLAUDE.md`'s documented trap, not decoration: a shell that
 inherited `__NEXT_PRIVATE_STANDALONE_CONFIG` from a UsageFoundry container makes
 `next build` die with `TypeError: generate is not a function`.
 
-And use `grep -F`. `docs/verification.md:1113-1250` records, measured, that the
-unescaped form of a Tailwind class grep "returns **0 on a build where the class
-is present**". A negative result from the wrong grep is exactly how this check
+And use `grep -F`. `docs/verification/interface-narrow-viewports.md`'s *Stacked
+tables* entry (`docs/verification.md:1113-1250` at `b1acfec93`, before the
+2026-09-27 split) records, measured, that the unescaped form of a Tailwind class
+grep "returns **0 on a build where the class is present**". A negative result
+from the wrong grep is exactly how this check
 would produce a false alarm.
 
 ## 3. Manual, at the desk, with a browser: the four judgements arithmetic cannot make
@@ -87,8 +89,9 @@ rejected:**
    `aria-current`, so the distinction should still be obvious at a glance.
 
 **And while a browser is open, three readings that are not this proposal's but
-are on the same screen.** `docs/verification.md:1113-1250` prescribes them and
-`C6` records that nobody has ever taken them:
+are on the same screen.** `docs/verification/interface-narrow-viewports.md`
+(`docs/verification.md:1113-1250` at `b1acfec93`, before the 2026-09-27 split)
+prescribes them and `C6` records that nobody has ever taken them:
 
 - 390x844. The seventeen tables with `Table stack`, the branches selection bar's
   left edge, the `max-md:h-80` spacer, and the workflow instance page as the

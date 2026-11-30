@@ -62,8 +62,7 @@ six things reading could not, including every table in the app drawing its fixed
 columns at roughly a third of their declared width (§9.3 item 1, `:2650-2659` at that pin). It also
 records what it could not do: the browser refused to resize below the host
 window and reported `innerWidth: 2560` at a 1519px window, so **no reading at
-390px has ever been taken** (§9.1's *Still not verified* paragraph, `:2624-2628` at that pin, and `docs/verification.md:1139-1146`
-keeps the entry).
+390px has ever been taken** (§9.1's *Still not verified* paragraph, `:2624-2628` at that pin, and `docs/verification/interface-narrow-viewports.md`'s *No stacked table has been opened in a browser* entry, `docs/verification.md:1139-1146` at `b1acfec93`, before the 2026-09-27 split, keeps it).
 
 ---
 
@@ -453,8 +452,9 @@ short, specific punch list on a well-built interface, not a rescue.
 ## What was not inspected
 
 - **No browser, at any width.** Nothing here is a visual judgement, and the
-  390px column of `docs/verification.md:1113-1250` stays exactly as unverified
-  as that file says it is.
+  390px column of `docs/verification/interface-narrow-viewports.md`
+  (`docs/verification.md:1113-1250` at `b1acfec93`, before the 2026-09-27 split)
+  stays exactly as unverified as that file says it is.
 - **No screen reader.** Attribute coverage was counted; nothing was heard.
 - **No real data.** `DATA_DIR` is unreadable from a work cycle, so no page was
   seen holding a hundred runs, a long log or a large diff. Every density claim

@@ -107,17 +107,19 @@ rather than one.
 
 ## C6. There is no browser here, and the one that ran could not narrow
 
-`docs/agent/ui-density-audit/completion-pass.md` §9.1's *Still not verified* paragraph (`ui-density-audit.md:2624-2628` at `06e3ada7`, before the 2026-11-13 split) and `docs/verification.md:1139-1146`:
+`docs/agent/ui-density-audit/completion-pass.md` §9.1's *Still not verified* paragraph (`ui-density-audit.md:2624-2628` at `06e3ada7`, before the 2026-11-13 split) and `docs/verification/interface-narrow-viewports.md`'s *No stacked table has been opened in a browser* entry (`docs/verification.md:1139-1146` at `b1acfec93`, before the 2026-09-27 split):
 the browser driven at this app "refused to resize below the host window and
 reported `innerWidth: 2560` at a 1519px window". So the `md` breakpoint was
 never crossed and no reading at 390px exists.
 
-`docs/verification.md:1113-1250` already owns that gap, already prescribes the
-reading (390x844, the branches selection bar's left edge, the `max-md:h-80`
-spacer, the instance page as the cross-component `stack` proof), and already
-records the two escaped greps that work and the unescaped one that returns 0 on
-a build where the class is present. **A narrow-viewport option in this survey
-would be re-deciding a question that has an owner and a written procedure.**
+`docs/verification/interface-narrow-viewports.md` — `docs/verification.md:1113-1250`
+at `b1acfec93`, before the 2026-09-27 split — already owns that gap, already
+prescribes the reading (390x844, the branches selection bar's left edge, the
+`max-md:h-80` spacer, the instance page as the cross-component `stack` proof),
+and already records the two escaped greps that work and the unescaped one that
+returns 0 on a build where the class is present. **A narrow-viewport option in
+this survey would be re-deciding a question that has an owner and a written
+procedure.**
 
 ## C7. The legal argument is unavailable, so every option pays for itself in the operator's own terms
 
