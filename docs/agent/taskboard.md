@@ -3,7 +3,7 @@
 > Each paragraph records a correctness or safety decision whose violation is
 > silent — nothing throws, nothing fails to typecheck, and the board looks right.
 > **Read before editing `src/lib/tasks.ts`, `src/app/api/tasks/`,
-> `src/app/tasks/page.tsx`, or the `tasks` table in `src/lib/db.ts`.**
+> `src/app/tasks/page.tsx`, `src/lib/mcpTools/`, or the `tasks` table in `src/lib/db.ts`.**
 > This is the storage, the server half, the board, and the three kinds of agent
 > that reach it over MCP — a chat turn, an orchestrator block, and a work cycle.
 > The last of those is the one that carries a credential and a switch of its own;

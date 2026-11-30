@@ -2,7 +2,7 @@
 
 [← agents-and-templates index](../agents-and-templates.md)
 
-Read before editing `src/lib/modelDecider.ts`, `emittedModelWork`/`recordEmittedModels`/`RunSpec.decidedModel` in `workflows.ts`, `proposalModelDecision` and the `emit_runs` case in `src/app/api/mcp/route.ts`, or `chat_proposals.model_note`.
+Read before editing `src/lib/modelDecider.ts`, `emittedModelWork`/`recordEmittedModels`/`RunSpec.decidedModel` in `workflows.ts`, `proposalModelDecision` in `src/lib/mcpTools/proposals.ts` and the `emit_runs` case in `src/app/api/mcp/route.ts`, or `chat_proposals.model_note`.
 
 **A model may now choose what a run costs with nobody in the loop, and the decider is the only one that may.** `RunSpec` used to keep the model off an emitted run because "a spec is written by a model, and a model choosing what it costs to run is a choice with nobody in the loop". The operator overruled that on 2026-10-05 for one author: the model decider, a separate local service (the LocalDecider project — a Tev1-4B classifier behind `llama-server`) that is handed a run's title and task plus this install's enabled catalogue and answers with one of those ids or abstains. The block's own turn still cannot name a model: `normalizeSpec` builds a spec field by field, so `decidedModel` is reachable only from `recordEmittedModels`. What made the overrule defensible is the ground `agents.model` already stood on — a model moves cost and never capability, every cost guard measures whatever it selects — plus one check of its own: `readDeciderReply` holds every answer to `modelRefusal` against the operator's list before it can become a run's model, so an id switched off between the request and the answer is refused there.
 

@@ -2,7 +2,7 @@
 
 [← run-lifecycle index](../run-lifecycle.md)
 
-Read before editing `request_stack` in `src/app/api/mcp/route.ts`, `src/lib/stackRequests.ts`, the `waiting-for-stack` status, `releaseStackWaits` in `src/lib/orchestrator.ts`, or the boot call to it in `src/instrumentation.ts`. What a run may and may not do through the tool is in [`security/stacks.md`](../security/stacks.md).
+Read before editing `request_stack` in `src/lib/mcpTools/taskboard.ts`, `src/lib/stackRequests.ts`, the `waiting-for-stack` status, `releaseStackWaits` in `src/lib/orchestrator.ts`, or the boot call to it in `src/instrumentation.ts`. What a run may and may not do through the tool is in [`security/stacks.md`](../security/stacks.md).
 
 **A run has a third answer to a missing tool, and it is a question rather than an install.** Before this a run that needed `cargo` could fail inside a tool call or report it could not finish. `request_stack` lets it ask: it names a stack, the binaries it needs on `PATH`, a sentence of why and optionally a draft `stack.json`, and the run parks as `waiting-for-stack` at the end of that cycle. The operator reads the request on the run page or under Settings → Tools, writes the declaration under `./stacks/<name>/` on the host themselves and restarts, or presses Decline, and the run resumes in the same session either way, told which. Nothing in the app installs, writes a declaration or runs the applier, so `/etc/uf-stacks` stays a read-only bind and the applier stays boot-only — the decision that made this design and the one not to route around. A request answered by the receipts already — every binary linked by an `ok` stack, or an `ok` stack under the name — records nothing and says so.
 

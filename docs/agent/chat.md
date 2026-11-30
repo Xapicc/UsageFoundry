@@ -4,7 +4,8 @@
 > load into a session. Each paragraph records a correctness or safety decision
 > whose violation is silent — nothing throws, nothing fails to typecheck.
 > **Read before editing src/lib/chat.ts, src/lib/chatThread.ts,
-> src/components/ChatPanel.tsx's question surface, src/app/api/mcp/.**
+> src/components/ChatPanel.tsx's question surface, src/app/api/mcp/,
+> src/lib/mcpTools/.**
 
 The paragraphs themselves live in `docs/agent/chat/`, one topic file per heading below. Find the rule by its lead claim and open the file its heading links to.
 
