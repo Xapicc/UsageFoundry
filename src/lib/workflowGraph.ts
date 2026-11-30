@@ -51,17 +51,24 @@ import {
 import { worstCaseRuns } from "./canvasGraph";
 
 /**
- * What a workflow graph *is*, and every refusal that can be decided without
- * touching the disk.
+ * What a workflow graph *is*, and every refusal it decides.
  *
- * Split out of `workflows.ts` because it is the half with no state in it: the
- * shape a graph has on the wire, and `normalizeWorkflowInput`, which is the one
- * authority on whether a saved graph could ever be started. Nothing here reads
- * the database, spawns anything or writes a row, and nothing in here depends on
- * the execution half — which is what makes "refuse at save what instantiation
- * refuses" checkable by reading one file rather than six thousand lines.
+ * Split out of `workflows.ts` because that half has no state in it: the shape
+ * a graph has on the wire, and `normalizeWorkflowInput`, the one authority on
+ * whether a saved graph could ever be started, every refusal in it decidable
+ * without the disk. That half reads no database, and nothing in here spawns
+ * anything, writes a row or depends on the execution half — which is what makes
+ * "refuse at save what instantiation refuses" checkable by reading one file
+ * rather than `workflows.ts` whole.
  *
- * `workflows.ts` re-exports all of it, so this split is invisible to importers.
+ * The file also holds the two readers the split outgrew: `currentKnowledge`
+ * (the database — templates, agents, settings — plus the configured mounts) and
+ * the folder checks (`folderRefusal` with `resolveBoardFolder`, run at save and
+ * at instantiation, and `listedFolderRefusal`, at save).
+ *
+ * `workflows.ts` re-exports what its routes use, not all of it, and
+ * `schedules.ts`, `workflowSpec.ts`, `workflowPlans.ts` and `workflowReading.ts`
+ * import this file directly — so the split is visible to importers.
  */
 
 /* ------------------------------------------------------------------ */
