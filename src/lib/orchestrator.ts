@@ -118,6 +118,7 @@ import {
   unaskedTaskClaims,
   updateTask,
 } from "./tasks";
+import { piMgvault } from "./piMgvault";
 import { enabledPluginDirs, pluginDirArgs } from "./plugins";
 import {
   ensureTokenEconomizerCatalog,
@@ -8901,7 +8902,7 @@ async function prepareSegment(state: RunState): Promise<Segment> {
     log(
       id,
       signIn
-        ? `This run's work cycles run in Pi inside this install's sandbox and go to ${signIn.baseUrl} as ${run.model ?? signIn.model}, not to Anthropic. Their spend is unknown rather than $0, and the branch cannot land or be delivered until a frontier model's review approves it. Pi carries no Claude Code plugins, hooks or sub-agents. ${
+        ? `This run's work cycles run in Pi inside this install's sandbox and go to ${signIn.baseUrl} as ${run.model ?? signIn.model}, not to Anthropic. Their spend is unknown rather than $0, and the branch cannot land or be delivered until a frontier model's review approves it. Pi carries no Claude Code plugins, hooks or sub-agents, except mgvault's tools and records where its plugin is on. ${
             signIn.contextTokens === null
               ? `No context window was given at sign-in, so Pi assumes ${PI_DEFAULT_CONTEXT_TOKENS.toLocaleString("en-US")} tokens and compacts against that.`
               : `Pi is told the model's context window is ${signIn.contextTokens.toLocaleString("en-US")} tokens and compacts against that.`
@@ -10109,6 +10110,12 @@ async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards
       );
     }
     const sessionFile = standing?.kind === "resumable" ? standing.file : null;
+    // Off the plugin list read above, so Settings › Plugins' switch reaches a
+    // local run at its next cycle as it does a Claude one.
+    const mgvault = piMgvault(plugins.dirs);
+    if (mgvault.kind === "unavailable") {
+      log(id, `mgvault not loaded for this cycle — ${mgvault.reason}. This cycle has no knowledge base to search.`);
+    }
     piDir = preparePiCycleDir({
       runId: id,
       signIn: local.signIn,
@@ -10118,6 +10125,7 @@ async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards
       appendedPrompt: piSystemPrompt(argOptions, taskboard.kind === "pi"),
       gateRules: piGateRules(piCycleDenials(argOptions)),
       skippedRules: piSkippedRuleNames,
+      mgvault: mgvault.kind === "ready" ? { baseUrl: mgvault.baseUrl, resumed: sessionFile !== null } : null,
     });
     argOptions.pi = piCycleArgs({
       piDir,

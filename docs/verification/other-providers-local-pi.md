@@ -52,7 +52,17 @@ What was measured about the Pi harness local runs are spawned in (`docs/agent/lo
 
 - **A model id with `/` or `:` reaches the server as written, 2026-11-28.** `mlx-community/Qwen3-Coder-30B-4bit`, `qwen3-coder:30b` and `some-model:high` (with `--thinking low`) were each the request's `model`, the last with `reasoning_effort: low`; `off`, `xhigh` and `max` went out as `none`, `xhigh` and `max`.
 
+- **mgvault reaches a Pi cycle, tools and index, 2026-11-30.** Pi 1.7.0 in a throwaway container of `usagefoundry:latest`, against a stand-in OpenAI server and the real mgvault service, the directory and argv made by this app's compiled `preparePiCycleDir` and `buildPiArgs`, the URL by `piMgvault` from the real `plugin-container`. The first request declared `mcp__mgvault__search`, `read` and `project_brief` after Pi's tools (after its four read-only ones under `plan`) and carried the project's index after the prompt; a `search` call returned ranked notes; a resumed cycle kept the first index and gained records for its own prompt and no second one. Once as uid 1000 inside `piSandboxArgs`' bubblewrap under the compose seccomp profile. Caveat: outside the run loop, no read boundary, a stand-in model.
+
+- **A failed call gains mgvault's record, and a compaction gives the index again, 2026-11-30.** Same setup. `ModuleNotFoundError: No module named 'pytest'` from `bash` came back with the recorded failure after it. At a threshold compaction between two turns, `triggerTurn: false` put the message after the next reply and `deliverAs: "steer"` put it in the next request; after `agent_end`, `triggerTurn: false` stored it and no further request was made.
+
+- **A cycle without the service goes on, 2026-11-30.** Pointed at a port nothing answers on: exit 0 in 1.6 s, Pi's built-ins and no mgvault tool declared, the index replaced by `MGVAULT UNAVAILABLE`, and four lines on stderr. Caveat: a refused port; a host that drops packets is bounded by the 2 s timeouts and Pi's 10 s wait for a `direct` server, neither timed.
+
+- **mgvault through the app, 2026-11-30.** On the operator's install, rebuilt with the change, three isolated local runs of one task (`7d643d13` and its two automatic fix rounds) against Splash serving Qwen3.8-27B 4-bit. Each called `mcp__mgvault__search`; the first session holds the project's index and records as a `custom_message`, the project matched from a `.uf-worktrees` slot, and no log line said mgvault was missing. A `read` of a path without its `repo:` prefix was refused by the service and retried with it. Caveat: the prompt asked for the search, so this is not evidence a model reaches for it unasked; no cycle compacted, and no call earned a failure record.
+
 ## Not yet verified by hand
+
+- **Whether a local model uses mgvault unasked, and whether it helps.** To settle: the same task twice, the plugin on and off, with no mention of it in the prompt, compared on the review's verdict and the rounds it took.
 
 - **The session standing through the app.** Measured against Pi with this app's functions, outside the run loop. To settle: on a test instance, move a finished local run's worktree, reopen the run with a follow-up, and read its first log line.
 

@@ -16,6 +16,7 @@
 import path from "node:path";
 import { sessionAgentArgs, type AgentDefinition } from "./agents";
 import { MCP_SELF_SERVER } from "./config";
+import { PI_MGVAULT_TOOL_PREFIX } from "./piMgvault";
 import { pluginDirArgs } from "./plugins";
 import type { PermissionMode } from "./settings";
 import type { CodexEffortLevel, EffortLevel } from "./apiTypes";
@@ -2442,6 +2443,8 @@ export interface PiCycleArgs {
   gateFile: string | null;
   /** Whether `agentDir`'s `mcp.json` names this app's server. */
   mcp: boolean;
+  /** mgvault's extension in `agentDir`, or null when its plugin is off (`piMgvault.ts`). */
+  mgvaultFile?: string | null;
 }
 
 /**
@@ -2541,12 +2544,13 @@ export function piPromptArg(prompt: string): string {
  * - `--no-approve`: no project `.pi/` resource loads, extensions above all.
  * - `--provider` with the exact model: `PI_PROVIDER_ID`'s reason.
  * - `-ne`/`-ns`/`-np` with explicit `-e`/`--skill`: nothing is discovered,
- *   only what this argv names is loaded. `builtin:mcp` only with the board;
- *   `--no-mcp` otherwise, so no server is contacted at all.
+ *   only what this argv names is loaded. `builtin:mcp` only with the board or
+ *   mgvault; `--no-mcp` otherwise, so no server is contacted at all.
  * - `--tools` per `PI_TOOLS`, plus this app's MCP tools by pattern when the
- *   board is on: with an explicit list Pi declares an MCP tool only if an entry
- *   names it (Pi's cli.md), so without the pattern the board would be connected
- *   and never offered.
+ *   board is on and mgvault's when it is: with an explicit list Pi declares an
+ *   MCP tool only if an entry names it (Pi's cli.md), so without the pattern the
+ *   server would be connected and never offered. mgvault's go to every mode,
+ *   since all of them only read.
  * - `--session <file>`, never `--session-id` or `--continue`: `piSessionFileIn`.
  */
 export function buildPiArgs(opts: Parameters<typeof buildArgs>[0]): string[] {
@@ -2572,11 +2576,20 @@ export function buildPiArgs(opts: Parameters<typeof buildArgs>[0]): string[] {
   if (opts.effort) args.push("--thinking", opts.effort);
   args.push("-ne");
   if (pi.gateFile) args.push("-e", pi.gateFile);
-  args.push(...(pi.mcp ? ["-e", "builtin:mcp"] : ["--no-mcp"]));
+  const mgvaultFile = pi.mgvaultFile ?? null;
+  if (mgvaultFile) args.push("-e", mgvaultFile);
+  args.push(...(pi.mcp || mgvaultFile ? ["-e", "builtin:mcp"] : ["--no-mcp"]));
   args.push("-ns");
   if (opts.vaultSkill) args.push("--skill", path.join(opts.vaultSkill.pluginDir, "skills"));
   args.push("-np");
-  args.push("--tools", [...PI_TOOLS[opts.permissionMode], ...(pi.mcp ? [`mcp__${MCP_SELF_SERVER}__*`] : [])].join(","));
+  args.push(
+    "--tools",
+    [
+      ...PI_TOOLS[opts.permissionMode],
+      ...(pi.mcp ? [`mcp__${MCP_SELF_SERVER}__*`] : []),
+      ...(mgvaultFile ? [`${PI_MGVAULT_TOOL_PREFIX}*`] : []),
+    ].join(","),
+  );
   if (pi.appendFile) args.push("--append-system-prompt", pi.appendFile);
   if (pi.sessionFile) args.push("--session", pi.sessionFile);
   args.push("--", piPromptArg(opts.prompt));

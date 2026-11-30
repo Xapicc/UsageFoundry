@@ -81,6 +81,8 @@ src/lib/
                    per-cycle config directory (`models.json`, `settings.json`,
                    `mcp.json`, the operator's rules), the bubblewrap around the
                    whole process, its environment, and where its sessions are
+  piMgvault.ts     mgvault in that cycle: the service the enabled plugin names,
+                   and the extension that does its hooks' work inside the sandbox
   runTasks.ts      the background tasks a run started, reduced from the
                    `system:task_*` events the loop above already stores — the
                    log feed drops every `system:` line on purpose, so this is

@@ -108,6 +108,21 @@ describe("piSettingsJson and piMcpJson", () => {
   });
 });
 
+describe("piMcpJson with mgvault", () => {
+  const servers = (token: string | null, url: string | null) =>
+    (mod.piMcpJson(token, url) as { mcpServers: Record<string, any> }).mcpServers;
+
+  it("declares it directly beside the board, and alone when the board is off", () => {
+    const both = servers("cap-token", "http://host.docker.internal:7745");
+    assert.deepEqual(Object.keys(both), ["uf", "mgvault"]);
+    assert.deepEqual(both.mgvault, { url: "http://host.docker.internal:7745/mcp", exposure: "direct" });
+    // The run's capability is for this app's server and no other.
+    assert.doesNotMatch(JSON.stringify(both.mgvault), /cap-token/);
+    assert.deepEqual(Object.keys(servers(null, "http://h:1")), ["mgvault"]);
+    assert.deepEqual(Object.keys(servers("cap-token", null)), ["uf"]);
+  });
+});
+
 describe("piInstructions", () => {
   it("puts the operator's CLAUDE.md first and every rule after it, in name order", () => {
     const text = mod.piInstructions("Memory.", [
@@ -661,6 +676,34 @@ describe("preparePiCycleDir", () => {
       assert.match(fs.readFileSync(first.gateFile!, "utf8"), /const BOARD_TOOL_PREFIX = "mcp__uf__";/);
     } finally {
       for (const made of [first, second, without]) mod.releasePiCycleDir(made.dir);
+    }
+  });
+
+  it("writes mgvault's server and extension when its plugin is on, the board off or on", () => {
+    for (const mcpToken of [null, "cap-token"]) {
+      const made = mod.preparePiCycleDir({
+        runId: "run-prepare",
+        signIn,
+        model: "qwen3",
+        placeholderToken: "local-provider",
+        mcpToken,
+        appendedPrompt: "Notices.",
+        gateRules: [],
+        skippedRules: [],
+        mgvault: { baseUrl: "http://h:7745", resumed: false },
+      });
+      try {
+        assert.equal(made.mgvaultFile, path.join(made.dir, "uf-mgvault.js"));
+        assert.equal(fs.statSync(made.mgvaultFile!).mode & 0o777, 0o644);
+        assert.equal(made.mcp, mcpToken !== null);
+        const mcp = JSON.parse(fs.readFileSync(path.join(made.dir, "mcp.json"), "utf8"));
+        assert.equal(mcp.mcpServers.mgvault.url, "http://h:7745/mcp");
+        // Nothing of the service's reaches the appended prompt, which has to be
+        // the same bytes every cycle.
+        assert.doesNotMatch(fs.readFileSync(made.appendFile!, "utf8"), /mgvault/);
+      } finally {
+        mod.releasePiCycleDir(made.dir);
+      }
     }
   });
 

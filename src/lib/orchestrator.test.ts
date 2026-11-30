@@ -10336,6 +10336,20 @@ describe("buildPiArgs", () => {
     assert.equal(off.some((a) => a.includes("mcp__")), false);
   });
 
+  it("offers mgvault's tools in every mode while its plugin is on, with the board off as well", () => {
+    const file = "/p/cycles/abc/uf-mgvault.js";
+    for (const mode of ["plan", "default", "acceptEdits", "bypassPermissions"] as const) {
+      const args = buildPiArgs({ ...base, permissionMode: mode, pi: { ...pi, mcp: false, mgvaultFile: file } });
+      const tools = args[args.indexOf("--tools") + 1]!;
+      assert.equal(tools, [...PI_TOOLS[mode], "mcp__mgvault__*"].join(","));
+      assert.equal(args[args.indexOf(file) - 1], "-e");
+      assert.ok(args.includes("builtin:mcp"), "an extension whose tools no server declares");
+      assert.equal(args.includes("--no-mcp"), false);
+    }
+    const both = buildPiArgs({ ...base, pi: { ...pi, mgvaultFile: file } });
+    assert.match(both[both.indexOf("--tools") + 1]!, /,mcp__uf__\*,mcp__mgvault__\*$/);
+  });
+
   it("resumes by the session's file, and by nothing Pi could read as a new session", () => {
     const file = "/p/sessions/2026-11-28T13-03-36-109Z_01a22241.jsonl";
     const args = buildPiArgs({ ...base, resumeSessionId: "01a22241", pi: { ...pi, sessionFile: file } });

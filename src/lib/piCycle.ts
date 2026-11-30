@@ -5,6 +5,7 @@ import path from "node:path";
 import { CLAUDE_CONFIG_DIR, MCP_SELF_SERVER, MCP_SELF_URL, PI_BIN, PI_HOME, spawnCommand } from "./config";
 import type { PiCycleArgs } from "./cycleInvocation";
 import type { LocalSignIn } from "./localProvider";
+import { MGVAULT_SERVER, piMgvaultExtensionSource, piMgvaultServer } from "./piMgvault";
 import { childCredentials, chownForChild } from "./privsep";
 import type { ManagedConfinement } from "./sandbox";
 
@@ -163,7 +164,7 @@ export function piSettingsJson(contextTokens: number | null): object {
 
 /**
  * `mcp.json` for one cycle: this app's server, with the run's capability as a
- * literal header and `direct` exposure.
+ * literal header and `direct` exposure, and mgvault's when its plugin is on.
  *
  * `direct` because Pi's default (`codemode`) declares none of the tools to the
  * model, so the board would be connected and never called — the silent shape
@@ -173,14 +174,19 @@ export function piSettingsJson(contextTokens: number | null): object {
  * `piModelsJson`'s reason: `${VAR}` would put it in every shell command's
  * environment, which is why `writeMcpHeaders` refused the environment for Codex.
  */
-export function piMcpJson(token: string): object {
+export function piMcpJson(token: string | null, mgvaultUrl: string | null = null): object {
   return {
     mcpServers: {
-      [MCP_SELF_SERVER]: {
-        url: MCP_SELF_URL,
-        headers: { Authorization: `Bearer ${token}` },
-        exposure: "direct",
-      },
+      ...(token === null
+        ? {}
+        : {
+            [MCP_SELF_SERVER]: {
+              url: MCP_SELF_URL,
+              headers: { Authorization: `Bearer ${token}` },
+              exposure: "direct",
+            },
+          }),
+      ...(mgvaultUrl === null ? {} : { [MGVAULT_SERVER]: piMgvaultServer(mgvaultUrl) }),
     },
   };
 }
@@ -837,6 +843,7 @@ export function piCycleArgs(o: {
     appendFile: o.piDir.appendFile,
     gateFile: o.piDir.gateFile,
     mcp: o.piDir.mcp,
+    mgvaultFile: o.piDir.mgvaultFile,
   };
 }
 
@@ -1204,6 +1211,8 @@ export interface PiCycleDir {
   gateFile: string | null;
   /** Whether `mcp.json` names this app's server. */
   mcp: boolean;
+  /** mgvault's extension, or null when its plugin is off; `mcp.json` names its server exactly when this is set. */
+  mgvaultFile: string | null;
 }
 
 /**
@@ -1232,6 +1241,8 @@ export function preparePiCycleDir(o: {
   gateRules: readonly PiGateRule[];
   /** `runs.pi_skipped_rules`: the path-scoped rules this run's repository has no file for. */
   skippedRules: readonly string[];
+  /** mgvault's service and whether this cycle resumes a session, or null when it is off. */
+  mgvault?: { baseUrl: string; resumed: boolean } | null;
 }): PiCycleDir {
   // Read before anything is written: a rule that cannot be read refuses the
   // cycle, and must not leave a directory holding the run's capability behind.
@@ -1248,7 +1259,11 @@ export function preparePiCycleDir(o: {
   try {
     put("models.json", JSON.stringify(piModelsJson(o.signIn, o.model, o.placeholderToken), null, 2));
     put("settings.json", JSON.stringify(piSettingsJson(o.signIn.contextTokens), null, 2));
-    if (o.mcpToken !== null) put("mcp.json", JSON.stringify(piMcpJson(o.mcpToken), null, 2));
+    const mgvault = o.mgvault ?? null;
+    if (o.mcpToken !== null || mgvault !== null) {
+      put("mcp.json", JSON.stringify(piMcpJson(o.mcpToken, mgvault?.baseUrl ?? null), null, 2));
+    }
+    const mgvaultFile = mgvault === null ? null : put("uf-mgvault.js", piMgvaultExtensionSource(mgvault));
     const appendFile = appended ? put("append-system-prompt.md", appended) : null;
     const gateFile =
       o.gateRules.length > 0 || o.mcpToken !== null
@@ -1257,7 +1272,7 @@ export function preparePiCycleDir(o: {
     // Opened to the agent only once every root-owned file is in place, so there
     // is no moment at which a cycle could have created one of those names first.
     fs.chmodSync(dir, 0o1777);
-    return { dir, sessionDir, appendFile, gateFile, mcp: o.mcpToken !== null };
+    return { dir, sessionDir, appendFile, gateFile, mcp: o.mcpToken !== null, mgvaultFile };
   } catch (err) {
     // The caller has no directory to release yet, and `mcp.json` may be in it.
     fs.rmSync(dir, { recursive: true, force: true });

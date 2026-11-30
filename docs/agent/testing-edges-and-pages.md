@@ -45,6 +45,12 @@ Units that are about no test file in the tree:
 | `sendBackTasks.test.ts` |  |
 | `src/app/api/runs/[id]/agent-cost/route.test.ts` |  |
 
+## [mgvault in a local cycle](testing/local-mgvault.md)
+
+| Test file | Also in |
+|---|---|
+| `piMgvault.test.ts` |  |
+
 ## [Auth, credentials, config and the request log](testing/auth-config-and-status-routes.md)
 
 | Test file | Also in |

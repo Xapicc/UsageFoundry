@@ -1,6 +1,6 @@
 # The local provider
 
-> **Read before editing `localProvider.ts`, `piCycle.ts`, `buildPiArgs` and `PI_TOOLS` in `cycleInvocation.ts`, `PI_ADAPTER` and `handlePiStreamLine` in `orchestrator.ts`, `localCertification.ts`, `certifyingReview.ts`, `reviewCoverage.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
+> **Read before editing `localProvider.ts`, `piCycle.ts`, `piMgvault.ts`, `buildPiArgs` and `PI_TOOLS` in `cycleInvocation.ts`, `PI_ADAPTER` and `handlePiStreamLine` in `orchestrator.ts`, `localCertification.ts`, `certifyingReview.ts`, `reviewCoverage.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
 
 A third value of `runs.provider`: a model behind an OpenAI-compatible API on a machine the operator runs, signed into from Settings > Local model, whose work cycles run in Pi inside a bubblewrap this app builds. Every rule below fails silently — nothing throws, and a local run that broke one looks like a local run that worked.
 
@@ -20,6 +20,17 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - A session is resumed by its file, never by an id Pi could read as a new one.
 - The parser reads Pi's own words for an ending, which are not its exit code.
 - A prompt that opens with `@` would be a file include.
+
+## [mgvault in a local cycle](local-provider/mgvault.md)
+
+- A local cycle gets mgvault from the plugin Settings › Plugins switched on, and never as a plugin.
+- Nothing in the plugin directory is executed.
+- `MGVAULT_URL` is the one variable expanded, and what is left may hold no reference.
+- The tools are declared `direct` and by pattern, in every permission mode.
+- The information is a message in the conversation, never the appended prompt.
+- The hooks are four, at Pi's events, and none can fail a cycle or hold it.
+- After a compaction the message steers only between two turns.
+- What this costs and does not cover.
 
 ## [A local cycle's environment, meters and credentials](local-provider/cycle-environment.md)
 
