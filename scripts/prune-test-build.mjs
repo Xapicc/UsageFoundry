@@ -24,11 +24,17 @@
  *   instead of the rm -rf.
  *
  * Everything else in `.test-build` is left alone: the build info (tsc's, at
- * the outDir root), the `--outDir .test-build/<tag>` spike trees the docs'
- * verification recipes leave behind — their sources are alive, so nothing in
- * them is stale — and empty directories. A manual `rm -rf .test-build` still
- * means "reset": with the directory gone there is no build info, so the next
- * build is a full one, exactly as it was before.
+ * the outDir root), the rest of the `--outDir .test-build/<tag>` spike trees
+ * the docs' verification recipes leave behind, and empty directories. The
+ * one exception inside a spike tree is its `*.test.js` copies: the
+ * `*.test.js` glob reaches into every subdirectory of `.test-build`, so a
+ * spike left by an earlier verification run would run the whole suite a
+ * second time (the old rm -rf hid this by wiping the spike first). They are
+ * pruned even while their sources are alive; the spike recipe's own
+ * `tsc --outDir` step re-emits them in seconds if it is run again, and the
+ * spike's non-test outputs are left for it. A manual `rm -rf .test-build`
+ * still means "reset": with the directory gone there is no build info, so
+ * the next build is a full one, exactly as it was before.
  *
  * The output-to-source mapping is derived from tsc's own program view
  * (`--listFilesOnly`) rather than re-implementing its `include` expansion and
@@ -78,7 +84,8 @@ outer: for (; ; depth++) {
 }
 const rootDir = segments[0].slice(0, depth).join(path.sep) || path.sep;
 
-let removed = 0;
+let stale = 0;
+let spikeCopies = 0;
 (function walk(dir) {
   let entries;
   try {
@@ -93,15 +100,42 @@ let removed = 0;
       continue;
     }
     if (!entry.name.endsWith(".js")) continue; // the build info, maps, anything else: untouched
-    // The source this output was written from, for whatever rootDir the
-    // build that wrote it used. Absent source, absent future: the file can
-    // only be the stale copy of a rename or a deletion.
-    const base = path.relative(outDir, file).replace(/\.js$/, "");
-    if (!existsSync(path.join(rootDir, `${base}.ts`)) && !existsSync(path.join(rootDir, `${base}.tsx`))) {
+    const rel = path.relative(outDir, file);
+    if (rel.includes(path.sep)) {
+      // The first path segment names the output root this file stands under.
+      // Main outputs stand under a directory that exists under rootDir; a
+      // tag that does not is a spike (or other foreign) subtree.
+      const first = rel.split(path.sep)[0];
+      if (!existsSync(path.join(rootDir, first))) {
+        if (entry.name.endsWith(".test.js")) {
+          rmSync(file);
+          spikeCopies++;
+        }
+        continue; // non-test .js in a foreign subtree is inert under the glob: left for the spike
+      }
+    }
+    // The source this output was written from, for whichever output root it
+    // stands under — the main build, or a spike directory inside it. It is
+    // stale only if no ancestor directory of its maps it to a source that
+    // still exists; an absent source, absent future, so the file can only be
+    // the stale copy of a rename or a deletion.
+    let up = path.dirname(file);
+    let live = false;
+    while (up !== path.dirname(outDir) && !live) {
+      const base = path.relative(up, file).replace(/\.js$/, "");
+      live = existsSync(path.join(rootDir, `${base}.ts`)) || existsSync(path.join(rootDir, `${base}.tsx`));
+      if (!live) up = path.dirname(up);
+    }
+    if (!live) {
       rmSync(file);
-      removed++;
+      stale++;
     }
   }
 })(outDir);
 
-if (removed > 0) console.log(`prune-test-build: removed ${removed} stale output${removed === 1 ? "" : "s"} whose source no longer exists`);
+if (stale > 0 || spikeCopies > 0) {
+  const parts = [];
+  if (stale > 0) parts.push(`${stale} stale output${stale === 1 ? "" : "s"} whose source no longer exists`);
+  if (spikeCopies > 0) parts.push(`${spikeCopies} spike .test.js cop${spikeCopies === 1 ? "y" : "ies"} the glob would run twice`);
+  console.log(`prune-test-build: removed ${parts.join(", and ")}`);
+}
