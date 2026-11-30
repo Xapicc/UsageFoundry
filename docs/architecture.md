@@ -113,11 +113,26 @@ src/lib/
                    /runs/[id]/conflicts: a pending merge's conflicted files as
                    a directory tree, sized by clash count and filled by git's
                    conflict type. A file the preview never opened carries a
-                   *null* count and never a zero, because `land.ts` reads the
+                   *null* count and never a zero, because `landState.ts` reads the
                    merged content of only the first `MAX_CONTENT_FILES`
   review.ts        the on-demand reviewer (a third, deliberate child process)
-  land.ts          merge preview, landing, branch deletion, branch inventory,
-                   and Deliver, the exit a run's branch leaves the machine by
+  land.ts          the landing claim and the four exits that take one — Land,
+                   Commit, Purge and Deliver — and the re-exports that keep
+                   `./land`'s pre-split surface unchanged; what they read
+                   before acting is in landState.ts, the merge into the
+                   checkout and its resolution in landResolve.ts, the push in
+                   landDelivery.ts and the branches page in landBranches.ts —
+                   split on 2026-11-29 so each part is its own file
+  landState.ts     what a land, a resolution or a delivery reads before it acts:
+                   the branch's state, its squashes, the preview and the conflicts,
+                   and the shared refusals all three exits ask
+  landResolve.ts   conflict resolution on the run's branch: the throwaway resolve
+                   checkout, the merge opened into it, and the agent that settles
+                   the text
+  landDelivery.ts  Deliver's outward half: the verify-gated push, the pull
+                   request, and the state the card reads from it
+  landBranches.ts  the branches page and the deletion doors: the inventory, the
+                   careful Delete and the branch-deletion reads they share
   projects.ts      the operator's own checkouts across the mounts — branch,
                    upstream, ahead/behind as of the last fetch, unmerged
                    branches — and a press each to push the current branch to
