@@ -51,6 +51,7 @@ const TE_LOOPGUARD_CONSEQUENCE: Record<TokenEconomizerLoopguard, string> = {
   off: "No turn is judged",
   nudge: "Asks Haiku whether a turn that looks stuck is, and redirects it once; billed to your plan outside every meter here",
 };
+
 export function TokensSection({ effective, patch, isEdited, env }: {
   effective: SettingsDTO;
   patch: (p: Partial<SettingsDTO>) => void;
