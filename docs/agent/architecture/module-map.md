@@ -79,6 +79,25 @@ workflowGraph.ts  what a workflow graph is on the wire, and
                 currentKnowledge (reads templates, agents and settings) and
                 folderRefusal with resolveBoardFolder (the filesystem checks,
                 run at save and at instantiation)
+workflowSpec.ts the pure half of an instance — the normalised spec, and what
+                its next step is, from the spec and the runs it already holds;
+                nothing reads the database; re-exported by workflows.ts
+workflowBlockTurn.ts
+                the half of a block turn that works the block's own row — a
+                turn's spend and verdict, and the shape of each block kind's
+                outcome; the state between turns stays in workflows.ts;
+                re-exported by workflows.ts
+workflowPlans.ts the plans — what a proposed workflow would run, and what one
+                node's run would be, with every refusal the disk never gets to
+                see; re-exported by workflows.ts in full
+workflowHalt.ts what a halt does to one instance, from rows alone — which
+                members a cause reaches, in what order, with what action; the
+                writes that carry the plan out stay in workflows.ts;
+                re-exported by workflows.ts
+workflowReading.ts
+                instance rows as the page and the boot read them — the member
+                tally, the block rows, the one board reading; reads only;
+                re-exported by workflows.ts
 schedules.ts    when a saved workflow presses its own Run — the recurrence, the
                 one timer, and decideSchedule: fire, skip, missed or nothing
 canvasGraph.ts  the workflow canvas's own model — client-safe and pure: where
