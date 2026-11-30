@@ -135,6 +135,64 @@ describe("derived 5-hour blocks", () => {
     assert.equal(snap.session.endsAt, now + FIVE_HOURS_MS);
     assert.equal(snap.session.costUSD, 0);
   });
+
+  // The block's `agg`, `models` and `projects` feed the session window the
+  // guard measures and the two cards on the dashboard, and the aggregate is
+  // accumulated per entry as the block is built. An off-by-one in the running
+  // totals or a reset that drops or doubles the boundary entry would move the
+  // guard's fraction with nothing on the page to show why, so the figures are
+  // pinned against hand values.
+  it("carries a block's tokens, costs and attribution as the entries arrived", () => {
+    const first = Date.UTC(2026, 7, 10, 14, 47, 30);
+    const rich = (ts: number, over: Partial<UsageEntry>): UsageEntry => ({
+      ...entry(first),
+      ts,
+      ...over,
+    });
+    const blocks = buildSessionBlocks(
+      [
+        rich(first, { tokens: { ...ZERO_TOKENS, input: 100, output: 10 }, costUSD: 1, costGuardUSD: 1.5 }),
+        rich(first + 10 * 60_000, { model: "claude-sonnet-5", project: "", tokens: { ...ZERO_TOKENS, input: 200, cacheRead: 300 }, costUSD: 2, costGuardUSD: 3 }),
+        rich(first + 20 * 60_000, { tokens: { ...ZERO_TOKENS, cacheWrite5m: 5, cacheWrite1h: 6, cacheWriteUnattributed: 7 }, costUSD: 0.5, costGuardUSD: 0.5 }),
+      ],
+      first + 30 * 60_000,
+    );
+    const [block] = blocks;
+    assert.equal(block.agg.entryCount, 3);
+    assert.deepEqual(block.agg.tokens, {
+      input: 300,
+      output: 10,
+      cacheRead: 300,
+      cacheWrite5m: 5,
+      cacheWrite1h: 6,
+      cacheWriteUnattributed: 7,
+    });
+    assert.equal(block.agg.costUSD, 3.5);
+    assert.equal(block.agg.costGuardUSD, 5);
+    // First-seen order, and an empty project is not a project.
+    assert.deepEqual(block.models, ["claude-opus-5", "claude-sonnet-5"]);
+    assert.deepEqual(block.projects, ["p"]);
+  });
+
+  it("counts a boundary entry in exactly one block", () => {
+    const first = Date.UTC(2026, 7, 10, 14, 47, 30);
+    const at = (offsetMs: number, costUSD: number) => entry(first + offsetMs, costUSD);
+    // `entry` prices the guard figure the same as the display one and gives
+    // 100 input tokens, so both sums are whole numbers to assert exactly.
+    const blocks = buildSessionBlocks(
+      [at(0, 1), at(10 * 60_000, 2), at(FIVE_HOURS_MS, 4)],
+      first + FIVE_HOURS_MS + 60_000,
+    );
+    assert.equal(blocks.length, 2);
+    assert.equal(blocks[0].agg.entryCount, 2);
+    assert.equal(blocks[0].agg.costUSD, 3);
+    assert.equal(blocks[1].agg.entryCount, 1);
+    assert.equal(blocks[1].agg.costUSD, 4);
+    // The entry at the boundary is the new block's first: counted once, not in
+    // both blocks and not in neither.
+    assert.equal(blocks.reduce((s, b) => s + b.agg.costUSD, 0), 7);
+    assert.equal(blocks.reduce((s, b) => s + b.agg.tokens.input, 0), 300);
+  });
 });
 
 describe("session reset override", () => {
@@ -1415,6 +1473,40 @@ describe("agent attribution", () => {
     assert.equal(spend.costUSD, 0);
     assert.equal(spend.entryCount, 0);
     assert.deepEqual(spend.rows, []);
+  });
+
+  // The by-model and by-project columns roll the same trailing week up, and an
+  // entry that belongs to the previous week must reach neither of them nor the
+  // week total. Hand values, most-expensive-first order and all.
+  it("rolls the trailing week up by model and project, not the history", () => {
+    const lastWeek = { ...entry(now - 10 * 24 * HOUR, 5), model: "claude-opus-5" };
+    const entries = [
+      lastWeek,
+      { ...entry(now - 2 * HOUR, 1), model: "claude-sonnet-5" },
+      { ...entry(now - 2 * HOUR + 1, 3), model: "claude-opus-5" },
+      { ...entry(now - 2 * HOUR + 2, 1), model: "claude-sonnet-5", project: "" },
+    ];
+    const snap = buildSnapshot(entries, NO_LIMITS, now);
+
+    assert.equal(snap.weekly.costUSD, 5);
+    assert.equal(snap.weekly.agg.entryCount, 3);
+    assert.equal(snap.totalCostUSD, 10);
+    assert.deepEqual(
+      snap.byModel.map((r) => [r.model, r.agg.costUSD, r.agg.entryCount]),
+      [
+        ["claude-opus-5", 3, 1],
+        ["claude-sonnet-5", 2, 2],
+      ],
+    );
+    // An empty project lands in the named gap rather than being dropped, and
+    // the rows still add up to the week.
+    assert.deepEqual(
+      snap.byProject.map((r) => [r.project, r.agg.costUSD]),
+      [
+        ["p", 4],
+        ["(unknown)", 1],
+      ],
+    );
   });
 });
 

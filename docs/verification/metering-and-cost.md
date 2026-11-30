@@ -139,6 +139,8 @@
   `utilization` 1 in this state is inferred from `fractionOfPercent` not
   capping.
 
+- **The snapshot's rollups are one pass per span, measured 2026-11-30 on the compiled build of this branch.** A synthetic store under `$TMPDIR` (84,000 entries, 1,200 transcript files, 124 MB of JSONL across 180 days) drove warm `buildSnapshot`, best of 100 calls: **13.7 ms down to 7.3 ms (−47%)**. Before, each call re-folded every 5-hour block from its entry array with an allocation per entry, allocated a filtered copy of the trailing week and walked it five times (the total, three breakdowns, the since-fetch residue), and allocated a second filtered copy of the trailing hour; now it is one pass in `buildSessionBlocks`, one cursor over the week, one cursor over the trailing hour, and the one full reduce the total still needs. The rewrite is bit-identical to the committed implementation across 404 cases — the whole fixture plus randomised boundary, reset and weekly-rollover sets, with and without a provider reading — and `windows.test.ts` pins the block's aggregate and its attribution lists by hand values. **Caveats:** the fixture is not the operator's real store, and the route-level `/api/usage` median moved less (32.9 to 23.6–31.3 ms across three interleaved-bench runs), because what remains there is `scanUsage`'s warm walk, the three unchanged `buildPeriods` calls and the response gzip; the larger poll cost this run measured, the `/api/runs` queue band at 204 ms, sits in `orchestrator.ts` and went to the board task instead.
+
 ## Not yet verified by hand
 
 - **The instant Sonnet 5.5's cache read price fell is a choice, not a reading.**
