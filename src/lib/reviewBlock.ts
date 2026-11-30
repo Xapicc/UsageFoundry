@@ -1,4 +1,5 @@
 import { parseCertificationVerdict } from "./localCertification";
+import { unreadClause } from "./reviewCoverage";
 
 /**
  * What a workflow's review block does with one branch, decided one step at a
@@ -42,6 +43,8 @@ export interface SettledReview {
   /** The review's markdown, which carries the verdict. */
   text: string | null;
   error: string | null;
+  truncated: boolean;
+  unread: readonly string[] | null;
 }
 
 export function nextReviewStep(
@@ -57,7 +60,15 @@ export function nextReviewStep(
     };
   }
   const verdict = parseCertificationVerdict(review.text);
-  if (verdict === "approve") return { kind: "approve" };
+  if (verdict === "approve") {
+    // The land gate's own test, so a block cannot hand its merge a branch Land
+    // would refuse. Unmarked and no fix round: the work was not turned down,
+    // the review just did not read all of it.
+    const unread = unreadClause(review);
+    return unread
+      ? { kind: "set-aside", reason: `the frontier review approved it but ${unread}`, needsFrontier: false }
+      : { kind: "approve" };
+  }
   // Before the fix round: an escalation is the reviewer saying no fix can earn
   // an approval, so a round would be a billed run answering a question that is
   // the operator's. Unmarked, because it is no judgement on the model.

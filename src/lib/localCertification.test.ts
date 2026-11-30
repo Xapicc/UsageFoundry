@@ -41,6 +41,8 @@ const approved: CertifyingReview = {
   headSha: TIP,
   model: null,
   checkedBy: "model",
+  truncated: false,
+  unread: [],
 };
 
 const needing = (review: CertifyingReview | null, tip: string | null = TIP): CertificationState => ({
@@ -147,6 +149,19 @@ describe("certificationRefusal", () => {
       /not a frontier model/,
     );
   });
+
+  it("holds an approval of a cut diff whose left-out files were not all read", () => {
+    const cut = { ...approved, truncated: true };
+    assert.match(
+      certificationRefusal(needing({ ...cut, unread: ["a.ts", "b.ts", "c.ts", "d.ts"] }), "land") ?? "",
+      /approved this branch but did not read every changed line of 4 files .*\(a\.ts, b\.ts, c\.ts and 1 more\)/,
+    );
+    // A row from before coverage was recorded is not taken on its word.
+    assert.match(certificationRefusal(needing({ ...cut, unread: null }), "deliver") ?? "", /was not recorded/);
+    assert.equal(certificationRefusal(needing({ ...cut, unread: [] }), "land"), null);
+    // One shown everything had nothing to read for itself, whatever it recorded.
+    assert.equal(certificationRefusal(needing({ ...approved, unread: null }), "land"), null);
+  });
 });
 
 describe("the ESCALATE verdict", () => {
@@ -212,6 +227,9 @@ describe("certificationReading", () => {
     ["escalate", needing({ ...approved, verdict: "escalate" })],
     ["reject", needing({ ...approved, verdict: "reject" })],
     ["hedged", needing({ ...approved, verdict: null })],
+    ["cut, read whole", needing({ ...approved, truncated: true, unread: [] })],
+    ["cut, left unread", needing({ ...approved, truncated: true, unread: ["a.ts"] })],
+    ["cut, not recorded", needing({ ...approved, truncated: true, unread: null })],
   ];
 
   it("says approved for exactly the states Land lets through", () => {
@@ -235,6 +253,9 @@ describe("certificationReading", () => {
         failed: "failed",
         "tip unreadable": "unknown",
         "branch moved": "outdated",
+        "cut, read whole": "approved",
+        "cut, left unread": "unreviewed",
+        "cut, not recorded": "unreviewed",
         "command rejection": "rejected",
         "command approve": "unreviewed",
         "not frontier": "unreviewed",

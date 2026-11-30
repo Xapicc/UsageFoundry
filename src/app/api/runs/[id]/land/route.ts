@@ -71,6 +71,7 @@ export async function GET(_req: Request, ctx: Ctx) {
           diffFiles: row.diff_files,
           diffShown: row.diff_shown,
           truncated: row.truncated === 1,
+          unread: null,
           paths: reviewPaths(row),
           changed: await resolutionChange(row),
           verdict: row.verdict,

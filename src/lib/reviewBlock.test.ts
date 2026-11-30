@@ -25,6 +25,8 @@ const review = (verdict: string) => ({
   status: "completed" as const,
   text: `## Summary\nIt does the task.\n\n## Verdict\n${verdict}\n`,
   error: null,
+  truncated: false,
+  unread: [],
 });
 
 describe("nextReviewStep", () => {
@@ -70,8 +72,17 @@ describe("nextReviewStep", () => {
     assert.match(last.kind === "set-aside" ? last.reason : "", /no clear APPROVE or REJECT/);
   });
 
+  it("sets aside, unmarked and with no fix round, an approval that left changed lines unread", () => {
+    const step = nextReviewStep({ ...review("APPROVE"), truncated: true, unread: ["src/a.ts"] }, 0, 2);
+    assert.equal(step.kind, "set-aside");
+    assert.equal(step.kind === "set-aside" && step.needsFrontier, false);
+    assert.match(step.kind === "set-aside" ? step.reason : "", /did not read every changed line of 1 file .*src\/a\.ts/);
+    // Read whole by the reviewer itself, the same cut prompt passes.
+    assert.deepEqual(nextReviewStep({ ...review("APPROVE"), truncated: true, unread: [] }, 0, 2), { kind: "approve" });
+  });
+
   it("sets aside a review that could not run without blaming the model", () => {
-    const step = nextReviewStep({ status: "failed", text: null, error: "timed out" }, 0, 2);
+    const step = nextReviewStep({ status: "failed", text: null, error: "timed out", truncated: false, unread: [] }, 0, 2);
     assert.deepEqual(step, {
       kind: "set-aside",
       reason: "the review could not finish: timed out",

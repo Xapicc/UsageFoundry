@@ -24,7 +24,7 @@ Nineteen are renderings rather than functions — every `*.test.tsx` in the tree
 |---|---|
 | `branchRival.test.ts` |  |
 | `budget.test.ts` | [harnesses] |
-| `diff.test.ts` |  |
+| `diff.test.ts` | [review-coverage] |
 | `land.test.ts` | [landing], [merge-queue], [harnesses], [contention] |
 | `orchestrator.test.ts` | [cycle], [edges], [argv], [grants], [functions], [samples], [parsers], [codex-cycle], [budgets], [pricing], [merge-queue], [sandbox], [harnesses], [token-economizer], [slots] |
 | `patch.test.ts` |  |
@@ -337,6 +337,13 @@ The git this app runs and the filter probe in front of it, landing, delivery and
 | `assistCredentialSpawn.test.ts` |  |
 | `review.test.ts` | [parsers], [pricing], [sandbox] |
 
+## [What a certifying review is handed and held to](testing/review-coverage.md)
+
+| Test file | Also in |
+|---|---|
+| `reviewCoverage.test.ts` |  |
+| `reviewPrompt.test.ts` |  |
+
 ## [The MCP servers a judge never starts](testing/assist-mcp-args.md)
 
 | Test file | Also in |
@@ -450,6 +457,7 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [run-form]: testing/run-form-limits.md
 [token-economizer]: testing/token-economizer.md
 [local]: testing/local-provider.md
+[review-coverage]: testing/review-coverage.md
 [bodies]: testing/request-bodies-settings-and-run-streams.md
 [gates]: testing/workflow-gates.md
 [land-verify]: testing/land-verify-gate.md

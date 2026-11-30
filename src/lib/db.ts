@@ -1319,6 +1319,11 @@ function migrate(db: Database.Database) {
   // or counted, as a frontier model's.
   addColumn(db, "run_reviews", "checked_by", "TEXT");
 
+  // Which of the files a certifying review was not shown it did not read
+  // either, as a JSON array. Null is "not measured", as every row before this
+  // column is, and the land gate does not take it for "none".
+  addColumn(db, "run_reviews", "unread_paths", "TEXT");
+
   // A run's `complete_task` claims waiting for that run's check in flight to
   // settle, oldest first. A run is checked one task at a time, and a second
   // claim used to be closed unchecked; queued instead, it is checked when the

@@ -135,6 +135,22 @@ const PATCH_LIMITS = {
   maxBytes: MAX_PATCH_BYTES,
 };
 
+export type PatchLimits = typeof PATCH_LIMITS;
+
+/**
+ * What a review reads. The limits above are a page's: they keep a card
+ * readable, and they cut a patch at 600 lines and a change at 4,000. A reviewer
+ * given those was shown the head of a file and told it had the file, so a
+ * review takes every patch one read can hold and is bounded by what its prompt
+ * may carry instead (`REVIEW_DIFF_BYTES`).
+ */
+export const REVIEW_PATCH_LIMITS: PatchLimits = {
+  maxFiles: MAX_SIZED_FILES,
+  maxLines: Number.POSITIVE_INFINITY,
+  maxFileLines: Number.POSITIVE_INFINITY,
+  maxBytes: MAX_PATCH_BYTES,
+};
+
 /* ------------------------------------------------------------------ */
 /* Parsing — pure, and tested                                          */
 /* ------------------------------------------------------------------ */
@@ -482,18 +498,18 @@ const nothing = (reason: string): RunDiff => ({
  */
 const DIFF_FLAGS = ["--no-ext-diff", "--no-textconv", "--no-color", "-M"];
 
-export async function runDiff(runId: string): Promise<RunDiff> {
+export async function runDiff(runId: string, limits: PatchLimits = PATCH_LIMITS): Promise<RunDiff> {
   const run = getRun(runId);
   if (!run) return nothing("No such run.");
 
   if (run.isolation === "worktree" && run.worktree_branch && run.repo_root) {
-    return rangeDiff(run);
+    return rangeDiff(run, limits);
   }
   return worktreeDiff(run);
 }
 
 /** An isolated run: `<base>...<branch>`, which is exactly its own work. */
-async function rangeDiff(run: RunRow): Promise<RunDiff> {
+async function rangeDiff(run: RunRow, limits: PatchLimits): Promise<RunDiff> {
   const repoRoot = repoPathFor(run.repo_root!);
   if (!repoRoot) {
     return nothing("This run's repository is no longer inside a workspace mount.");
@@ -561,7 +577,7 @@ async function rangeDiff(run: RunRow): Promise<RunDiff> {
   ]);
   const statuses = parseNameStatus(nameStatus.stdout);
   const contents = mergeBase.ok
-    ? await filesWithPatches(repoRoot, range, { from: mergeBase.stdout, to: head }, entries, statuses)
+    ? await filesWithPatches(repoRoot, range, { from: mergeBase.stdout, to: head }, entries, statuses, limits)
     : unreadContents(entries, statuses, `git found no common commit for ${range}: ${mergeBase.stderr || "unknown error"}`);
 
   return {
@@ -836,16 +852,17 @@ async function filesWithPatches(
   sides: { from: string; to: string },
   entries: readonly NumstatEntry[],
   statuses: Map<string, DiffFileStatus>,
+  limits: PatchLimits = PATCH_LIMITS,
 ): Promise<FileContents> {
   const sized = await sizeEntries(repoRoot, sides, entries);
   if (!sized.ok) return unreadContents(entries, statuses, sized.reason);
 
-  const { selected, omitted } = selectForPatch(sized.value);
+  const { selected, omitted } = selectForPatch(sized.value, limits);
   const patches = await patchesFor(repoRoot, range, selected);
   if (!patches.ok) return unreadContents(entries, statuses, patches.reason);
 
   return {
-    files: buildFiles(entries, statuses, selected, patches.value),
+    files: buildFiles(entries, statuses, selected, patches.value, limits.maxFileLines),
     omittedPatches: omitted.length,
     patchFailure: null,
   };
@@ -917,6 +934,67 @@ async function sizeEntries(
 }
 
 /**
+ * The lines of each path's new side a diff adds or changes, or null when git
+ * could not say.
+ *
+ * What a reviewer not shown a file has to have read of it. The new side only,
+ * because that is what stands in the checkout to be read: a deletion, a binary
+ * file and a mode change leave no line there, so their entry is empty. Null is
+ * "unknown", and a caller holding an approval to this must read it as nothing
+ * having been covered.
+ */
+export async function changedLines(
+  diff: RunDiff,
+  repoRoot: string,
+  paths: readonly string[],
+): Promise<Map<string, LineRange[]> | null> {
+  if (paths.length === 0) return new Map();
+  if (!diff.base || !diff.head) return null;
+  const { range } = diffRange(diff.base, diff.head, diff.measuredFrom);
+  // Without rename detection, as `--no-renames` outranks the `-M` beside it: a
+  // renamed file's new side then stands as its own entry, all of it changed,
+  // and the pathspec needs no old name beside it.
+  const res = await git(
+    repoRoot,
+    ["diff", ...DIFF_FLAGS, "--no-renames", "-U0", range, "--", ...paths.map(literalPath)],
+    { maxBytes: MAX_DIFF_BYTES, timeoutMs: 60_000 },
+  );
+  if (!res.ok || res.overflowed) return null;
+  // Positional, and only while the counts agree: `patchesFor`'s rule. git
+  // prints its patches in path order, which is not always the caller's.
+  const chunks = splitPatches(res.stdout);
+  const names = await git(
+    repoRoot,
+    ["diff", ...DIFF_FLAGS, "--no-renames", "--name-only", "-z", range, "--", ...paths.map(literalPath)],
+    { maxBytes: MAX_DIFF_BYTES },
+  );
+  if (!names.ok) return null;
+  const listed = names.stdout.split("\0").filter((p) => p !== "");
+  if (listed.length !== chunks.length) return null;
+  const ranges = new Map(listed.map((p, i) => [p, newSideRanges(chunks[i]!)]));
+  return paths.every((p) => ranges.has(p)) ? ranges : null;
+}
+
+/** An inclusive range of 1-based lines. */
+export interface LineRange {
+  start: number;
+  end: number;
+}
+
+/** The new side of each hunk in one file's `-U0` patch. A pure deletion adds no line. */
+export function newSideRanges(patch: string): LineRange[] {
+  const ranges: LineRange[] = [];
+  // A hunk header is the only line that can start with `@@`: every content
+  // line carries its own marker first.
+  for (const m of patch.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const start = Number(m[1]);
+    const count = m[2] === undefined ? 1 : Number(m[2]);
+    if (count > 0) ranges.push({ start, end: start + count - 1 });
+  }
+  return ranges;
+}
+
+/**
  * Patch bodies for the selected files, in one call.
  *
  * Paths come back from git and go straight out again as pathspecs, so each is
@@ -973,13 +1051,14 @@ function buildFiles(
   statuses: Map<string, DiffFileStatus>,
   selected: readonly NumstatEntry[],
   patches: readonly string[],
+  maxFileLines = MAX_FILE_PATCH_LINES,
 ): DiffFile[] {
   const patchByPath = new Map<string, string>();
   selected.forEach((e, i) => patchByPath.set(e.path, patches[i] ?? ""));
 
   return entries.map((e) => {
     const raw = patchByPath.get(e.path);
-    const cut = raw === undefined ? null : truncatePatch(raw);
+    const cut = raw === undefined ? null : truncatePatch(raw, maxFileLines);
     return {
       path: e.path,
       oldPath: e.oldPath,
@@ -1001,10 +1080,24 @@ function buildFiles(
  * reviewer that silently receives a third of a change writes a confident review
  * of the wrong thing.
  */
-export function diffAsText(diff: RunDiff, maxBytes: number): {
+export function diffAsText(
+  diff: RunDiff,
+  maxBytes: number,
+  opts: {
+    /**
+     * Carry on past a file that does not fit and include the later ones that
+     * do. A review passes it: one long file sorted early otherwise hides every
+     * file after it. A validation and the board's read keep the cut where it
+     * was, which is what their prompts were measured with.
+     */
+    packPastOversized?: boolean;
+  } = {},
+): {
   text: string;
   shown: number;
   truncated: boolean;
+  /** The files not included whole, in the diff's order. */
+  missing: DiffFile[];
 } {
   const parts: string[] = [];
   const missing: DiffFile[] = [];
@@ -1018,7 +1111,7 @@ export function diffAsText(diff: RunDiff, maxBytes: number): {
     // Once the budget is spent every later file is missing, patch or not — and
     // a file whose patch was already withheld for size is missing too.
     if (!full || block === null || used + block.length > maxBytes) {
-      if (block !== null && used + block.length > maxBytes) full = false;
+      if (block !== null && used + block.length > maxBytes && !opts.packPastOversized) full = false;
       missing.push(f);
       continue;
     }
@@ -1039,5 +1132,5 @@ export function diffAsText(diff: RunDiff, maxBytes: number): {
     );
   }
 
-  return { text: parts.join(""), shown, truncated: missing.length > 0 };
+  return { text: parts.join(""), shown, truncated: missing.length > 0, missing };
 }

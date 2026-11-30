@@ -3,6 +3,7 @@ import type { RunReviewDTO, RunReviewListDTO } from "@/lib/apiTypes";
 import { certificationRequired, preReviewState, pressReview, sendBackOffer } from "@/lib/certifyingReview";
 import { getRun } from "@/lib/orchestrator";
 import { listReviews, startReview } from "@/lib/review";
+import { parseUnreadPaths } from "@/lib/reviewCoverage";
 import { auditMutation } from "../../../../../lib/requestLog";
 import { jsonMaybeGzipped } from "../../../../../lib/http";
 
@@ -31,6 +32,7 @@ export async function GET(req: Request, ctx: Ctx) {
     diffFiles: r.diff_files,
     diffShown: r.diff_shown,
     truncated: r.truncated === 1,
+    unread: parseUnreadPaths(r.unread_paths),
     // Both belong to a conflict resolution. This route serves reviews only,
     // and a review changes nothing by construction.
     paths: [],
