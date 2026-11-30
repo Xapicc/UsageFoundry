@@ -71,7 +71,9 @@ repository's own verdict: "the egress allowlist has never been exercised"
 (`docs/security.md:217`).
 
 **Whether that sandbox wraps an MCP server the CLI starts is unmeasured.**
-`docs/verification.md:4127`: "Q3 — is the sandbox around the session or only
+`docs/verification/security-and-sandboxing-cli-sandbox.md`'s *No work cycle has
+run in a started sandbox* entry (`docs/verification.md:4127` at `c8c3b5d87`,
+before the 2026-09-27 split): "Q3 — is the sandbox around the session or only
 around Bash? *(unmeasured — narrowed on one side: `Bash` is wrapped,
 `Edit`/`Write` unknown)*"; `src/lib/orchestrator.ts:5520`: "so this asserts
 neither". The Sandboxing survey's working position is that "the CLI process and

@@ -265,9 +265,11 @@ readings unless an operator switched them out.
 **Not settled, and this is the hole: on the 134 runs with a ceiling, the only
 in-cycle bound is `--max-budget-usd`, and nothing here shows it has ever
 fired.** `docs/verification.md:1264`, inside the "Not yet verified by hand"
-section opening at `:638`, says a work cycle actually stopping at that ceiling
-has not been observed, and that two things about it are reasoned rather than
-measured.
+section that opened at `:638` at `8bc0c482a`, before the 2026-09-27 split,
+condensed since into `docs/verification/budgets-and-guards.md`'s *A billed work
+cycle stopping at its `--max-budget-usd` ceiling* entry, says a work cycle
+actually stopping at that ceiling has not been observed, and that two things
+about it are reasoned rather than measured.
 The ledger is consistent with the flag working and with nothing ever testing it:
 four of 71 capped runs created before 2026-08-15 overshot their cap, none of 63
 created after — and `--max-budget-usd` landed at `3be876c`, 2026-08-14. The two
@@ -369,8 +371,9 @@ is what keeps the DONE contract honest under more delegation.
 **It earns no test under `CLAUDE.md`'s bar** — no pure function is added, and
 `docs/agent/testing.md` is explicit that the existing list is the bar rather than
 a convention to extend. What it owes instead is one line in
-`docs/verification.md`'s "Not yet verified by hand" section (`:638`): whether a
-cycle's `--max-budget-usd` bounds its delegated turns.
+`docs/verification/budgets-and-guards.md`'s "Not yet verified by hand" section
+(the one that opened at `:638` at `8bc0c482a`, before the 2026-09-27 split):
+whether a cycle's `--max-budget-usd` bounds its delegated turns.
 
 ## What would have to be true
 
@@ -391,7 +394,9 @@ distinguishes that outcome from the good one on any page this app renders.
 **That `--max-budget-usd` bounds a cycle's delegated turns.** The between-cycles
 guard and the live guard both count them, measured above. The in-cycle ceiling is
 unestablished on 134 runs and $2,250.57 of this install's spend, and
-`docs/verification.md:1264` says the ceiling has never been watched firing at
+`docs/verification/budgets-and-guards.md`'s *A billed work cycle stopping at its
+`--max-budget-usd` ceiling* entry (`docs/verification.md:1264` at `8bc0c482a`,
+before the 2026-09-27 split) says the ceiling has never been watched firing at
 all. That experiment is small, billed, and settles a hole that exists today.
 
 **And the fact that would overturn the case against it:** a billed pair of runs

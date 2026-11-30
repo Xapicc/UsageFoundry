@@ -447,7 +447,9 @@ failure available"* — and uses `VACUUM INTO` through a **read-only** connectio
 passes (`:206-225`).
 
 **And the half of that which can be checked here has been checked, by somebody
-else, and recorded.** `docs/verification.md:409-437` records it driven end to end
+else, and recorded.** `docs/verification.md:409-437` at `66fdbab`, before the
+2026-09-27 split, condensed since into `docs/verification/container-and-environment-deployment.md`'s
+*Backup and restore against a live writer* entry, records it driven end to end
 against a live writer: a `cp` and a `backup-db.mjs` snapshot taken at the same
 instant against a database committing a row every 20ms gave **25 runs** and **386
 runs** respectively, *"and both files passed `integrity_check`, which is the whole
@@ -566,8 +568,10 @@ failed pass**: this is an axis about a running install, surveyed without one.
    carries `scripts/`, resolves `better-sqlite3` out of the standalone bundle,
    has `sqlite3` on the PATH, and that `/backups` is writable by the uid compose
    runs as. `deployment.test.ts:367-388` pins the Dockerfile's text and
-   `docs/verification.md:4100-4113` names this same gap and lists the four
-   commands that close it. Docker is unavailable here, so this pass adds nothing
+   `docs/verification/container-and-environment-deployment.md`'s *Backup and restore
+   inside Docker* entry (`docs/verification.md:4100-4113` at `66fdbab`, before
+   the 2026-09-27 split) names this same gap and lists the four commands that
+   close it. Docker is unavailable here, so this pass adds nothing
    to it and does not refile it.
 3. **Whether `HEALTHCHECK --start-period=180s` is long enough for a real boot on
    a large database.** `migrate()` ends with an unconditional `ANALYZE`

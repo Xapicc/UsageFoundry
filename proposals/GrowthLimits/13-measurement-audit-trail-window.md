@@ -102,13 +102,17 @@ in the argv (`src/lib/chat.ts:2410-2509`); the only ceilings are money —
 `--max-budget-usd` from `chatTurnBudgetUSD`, default **2** at
 `src/lib/settings.ts:903` — and `CHAT_TIMEOUT_MS`. The budget is a real bound,
 just a loose one: the one chat turn ever measured end to end cost **$0.22**
-(`docs/verification.md:303-304`), so the guard allows roughly nine times a
-real turn's spend before it stops one.
+(`docs/verification/orchestrator-chat.md`'s *Orchestrator chat end to end, real
+CLI 2.1.226* entry, `docs/verification.md:303-304` at `be5bbd211`, before the
+2026-09-27 split), so the guard allows roughly nine times a real turn's spend
+before it stops one.
 
 Two things keep this term small today. The block half has **never executed** —
-"no `claude` child has been spawned by `startBlockTurn`, no `emit_runs` call has
-reached `/api/mcp`" (`docs/verification.md:3908-3909`) — so it contributes zero
-until it does. And the chat half needs volume: **110 chat turns a day at ten
+`docs/verification.md:3908-3909` at `be5bbd211`, before the 2026-09-27 split,
+condensed since into `docs/verification/workflows-and-schedules-general.md`'s
+*An orchestrator block, end to end* entry, records "no `claude` child has been
+spawned by `startBlockTurn`, no `emit_runs` call has reached `/api/mcp`" — so it
+contributes zero until it does. And the chat half needs volume: **110 chat turns a day at ten
 tool calls each** is 110 × 13 = 1,430 rows/day, which is exactly the fortnight
 threshold and would dominate everything else here. Whether the install
 does anything like that is **not measured** — see the commands below. It is the

@@ -7,7 +7,9 @@ second copy of a live document.
 
 ## The state of it
 
-`docs/verification.md:1113-1250` carries two narrow-viewport entries. They record:
+`docs/verification.md:1113-1250` at `b1acfec93`, before the 2026-09-27 split,
+condensed since into `docs/verification/interface-narrow-viewports.md`, carries
+two narrow-viewport entries. They record:
 
 - `Table`'s `stack` prop covers **seventeen of twenty** tables; three are
   deliberately flat, named there.
