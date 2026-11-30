@@ -4,6 +4,23 @@
 
 ## Verified
 
+- **The workflow split into five modules, 2026-11-30** (worktree off `main`
+  at b37be70b, `tsc --noEmit`, full `npm test`): spec normalisation and step
+  planning moved to `workflowSpec.ts`, a block turn's plan and settlement to
+  `workflowBlockTurn.ts`, the plans to `workflowPlans.ts`, the halt walk to
+  `workflowHalt.ts`, the instance-row readings to `workflowReading.ts`, and
+  `workflows.ts` came down from 11,259 lines to 8,173; the eleven moved names
+  that the rest of the file still calls gained `export`, and all 58 of the
+  file's former exports are re-exported from it, so no importer changes. The
+  moved bodies are a byte-for-byte copy of the pre-split lines, checked
+  mechanically against the pre-split file. Typecheck is green, and the suite
+  is exactly the pre-split baseline — 5,945 pass, 2 fail (the known
+  `docClaims` drift, present before the split), 17 skipped — with
+  `workflows.test.ts` untouched. Caveat: no run was driven through the split
+  and the smoke page did not run; what moved are function bodies unchanged,
+  so the exposed surface is import wiring, which is what the typecheck and the
+  suite cover.
+
 - **A loop as a region, 2026-09-21** (production standalone build from this
   branch, scratch `DATA_DIR`, one-repo vault, Chromium): a graph whose section
   holds a run block, an orchestrator block capped at 2 and a merge block at its

@@ -145,6 +145,23 @@ src/lib/
                    the blocks that decide what to run, which are not
   workflowGraph.ts what a graph is on the wire, and every refusal decidable
                    without the disk; re-exported by workflows.ts in full
+  workflowSpec.ts  the pure half of an instance — the normalised spec, and what
+                   its next step is, from the spec and the runs it already
+                   holds; re-exported by workflows.ts in full
+  workflowBlockTurn.ts
+                   the half of a block turn that works the block's own row — a
+                   turn's spend and verdict, and the shape of each block kind's
+                   outcome; the state between turns stays in workflows.ts;
+                   re-exported in full
+  workflowPlans.ts what a press of Run or a proposal would run, with every
+                   refusal the disk never gets to see; re-exported in full
+  workflowHalt.ts  what a halt does to one instance, from rows alone; the
+                   transaction that walks it stays in workflows.ts;
+                   re-exported in full
+  workflowReading.ts
+                   instance rows as the page and the boot read them — tallies,
+                   block rows, the one board reading; reads only; re-exported
+                   in full
   schedules.ts     when a saved workflow presses its own Run — the one place
                    an agent starts with nobody present
   workspace.ts     the folder walk, shared by the picker and the chat's tools
