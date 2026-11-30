@@ -90,12 +90,12 @@ The paragraphs themselves live in `docs/agent/taskboard/`, one topic file per he
 - A run that came off the board carries the link, and the link is a record rather than a trigger.
 - One run may be for several tasks, and it is linked to every one.
 - A brief tells the run how to read a task, and the reader it names must be one the run has: `get_my_task` on the full id, never `get_task`.
-- `POST /api/runs` takes `taskIds` and `relatedTaskIds`, and reads them only when the body names one.
 - A brief that names a board task its run is not linked to is refused, and that is what keeps the list from being optional.
 - The links have to be written before the run can be promoted, and that is the one ordering here whose violation is silent.
 - An unknown task id is refused by name, and a *closed* one is not.
 - The board is read whole to answer "is this id there", and the runs behind a page are read in one query.
 - A run whose task has been deleted still names it, and that is a third answer rather than a missing one.
+- `POST /api/runs` takes `taskIds` and `relatedTaskIds`, and reads them only when the body names one.
 
 ## [The board page](taskboard/board-page.md)
 
