@@ -208,7 +208,6 @@ function findFields(query: string): FieldHit[] {
   return hits;
 }
 
-
 type LandStrategy = "merge" | "squash";
 
 const LAND_OPTIONS: readonly SegmentedOption<LandStrategy>[] = [
@@ -398,7 +397,6 @@ function at(obj: unknown, path: string): unknown {
       obj,
     );
 }
-
 
 export default function SettingsPage() {
   const [s, setS] = useState<SettingsDTO | null>(null);
@@ -932,7 +930,6 @@ export default function SettingsPage() {
   const workspaceMounts = Array.isArray(env.workspaceMounts)
     ? (env.workspaceMounts as Array<{ id: string; label: string; path: string }>)
     : [];
-
 
   const applySuggestion = () => {
     if (!cal?.suggestion) return;
