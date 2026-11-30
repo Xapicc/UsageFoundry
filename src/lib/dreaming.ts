@@ -13,6 +13,10 @@ import { listTranscriptFiles } from "./transcripts";
  * yet. `dreamingRun.ts` is what turns the second answer into a run; nothing
  * here writes anything anywhere.
  *
+ * One class of the slice is in it but not counted: a `Read` the host's REPL
+ * tool issued as `file().exists()` — `isReplExistsProbe`, whose rule is in
+ * `docs/agent/dreaming/the-scan.md`.
+ *
  * ## Why this slice and not the day
  *
  * The Dreaming proposal
@@ -292,12 +296,16 @@ interface FileMemo {
  * the two hold different shapes with different lifetimes, and reusing a key
  * whose shape changed is the trap `orchestrator.ts:373` records. `V2` because
  * the observations stopped carrying a day and started carrying an instant.
+ * `V3` for content rather than shape: the probe drop made the pre-drop parse
+ * of an unchanged file stale, and `??=` would keep counting its probes for the
+ * life of a process that started before the change — one cold walk is the
+ * price the codebase already pays for a stale `globalThis` value.
  */
 const globalMemo = globalThis as unknown as {
-  __ufDreamingMemoV2?: Map<string, FileMemo>;
+  __ufDreamingMemoV3?: Map<string, FileMemo>;
 };
-globalMemo.__ufDreamingMemoV2 ??= new Map<string, FileMemo>();
-const memo = globalMemo.__ufDreamingMemoV2;
+globalMemo.__ufDreamingMemoV3 ??= new Map<string, FileMemo>();
+const memo = globalMemo.__ufDreamingMemoV3;
 
 async function mapWithLimit<T, R>(
   items: readonly T[],
@@ -318,7 +326,54 @@ async function mapWithLimit<T, R>(
 }
 
 /**
- * Every `is_error` tool result in one transcript line, appended to `out`.
+ * One `tool_use` record, held as far as the probe filter needs it: what the
+ * call was, and what it was given. The probe's shape lives on the call, not on
+ * the result that answers it, and the observations this module makes come from
+ * the results alone.
+ */
+interface UseRef {
+  name: string;
+  input: unknown;
+}
+
+/**
+ * Whether the failed `Read` answering `toolUseId` is the host's REPL tool
+ * asking `file().exists()`, which is a probe and not a failure.
+ *
+ * Board task 444d4779's 2026-11-30 recount: the nightly inventory's 528-event
+ * "File does not exist" item is the macOS host's REPL tool (Claude Code
+ * 2.1.332) polling `file().exists()` as a `Read` of the first line only — 518
+ * of the 528 in that shape, 511 of them one session, the ten others not the
+ * probe's shape. A recount run over the real corpus in the fix round reproduced
+ * all three figures exactly.
+ *
+ * The shape it reads is the standard transcript one `toolComposition.ts`
+ * captures from this install's pinned build: the call is a `message.content`
+ * block and the result is written after it in the same file, a resumed session
+ * copying both forward. The recount's own finding that its results *carry* an
+ * input shows the calls were in the transcripts it read, because the input
+ * lives on the call.
+ *
+ * The prefix is not the mark: a real miss issued by the same tool carries it
+ * too, so the probe's input shape is required beside it — a `Read`, `limit: 1`,
+ * `offset` 0 or absent. Anything else still counts, and so does a result whose
+ * call record its file did not carry: the direction that over-counts rather
+ * than dropping a real failure.
+ */
+export function isReplExistsProbe(toolUseId: string, use: UseRef | undefined): boolean {
+  if (!toolUseId.startsWith("repl_")) return false;
+  if (use?.name !== "Read") return false;
+  if (typeof use.input !== "object" || use.input === null) return false;
+  const input = use.input as Record<string, unknown>;
+  if (typeof input.file_path !== "string") return false;
+  if (input.limit !== 1) return false;
+  return input.offset === undefined || input.offset === 0;
+}
+
+/**
+ * Every `is_error` tool result in one transcript line, appended to `out` —
+ * except a `Read` the host's REPL tool issued as `file().exists()`, which is a
+ * probe answering "File does not exist" by design.
  *
  * Tolerant: a partially flushed or corrupt line is skipped rather than aborting
  * the file, which is `parseLine`'s rule in `transcripts.ts` and for its reason —
@@ -328,8 +383,16 @@ async function mapWithLimit<T, R>(
  * key below is the observation's index *within its file*: a per-line function
  * that started its own array would hand every identifier-less record the key
  * `file:0` and collapse the lot of them into one.
+ *
+ * `uses` is threaded the same way: a result is judged against the call it
+ * answers, which sits on an earlier line of the same file — the pairing
+ * `toolComposition.ts` reads from the same records — with the same fallback
+ * for a call its file did not carry. Only `repl_` ids are kept — the prefix the
+ * filter looks for — because every other call is provably not a probe, and a
+ * map of all of them would be a second `transcripts.ts`-sized table in a reader
+ * that is not it.
  */
-function parseLine(line: string, file: string, out: ParsedObservation[]): void {
+function parseLine(line: string, file: string, out: ParsedObservation[], uses: Map<string, UseRef>): void {
   if (!line.startsWith("{")) return;
   let rec: Record<string, unknown>;
   try {
@@ -346,12 +409,29 @@ function parseLine(line: string, file: string, out: ParsedObservation[]): void {
   const sessionId = typeof rec.sessionId === "string" ? rec.sessionId : "";
   const uuid = typeof rec.uuid === "string" ? rec.uuid : "";
   for (const block of content as Record<string, unknown>[]) {
+    if (block?.type === "tool_use") {
+      const id = typeof block.id === "string" ? block.id : "";
+      if (id.startsWith("repl_")) {
+        uses.set(id, {
+          name: typeof block.name === "string" ? block.name : "",
+          input: block.input,
+        });
+      }
+      continue;
+    }
     if (block?.type !== "tool_result" || !block.is_error) continue;
+    const toolUseId = typeof block.tool_use_id === "string" ? block.tool_use_id : "";
+    // Judged before a signature is taken, on the call the result answers: a
+    // `Read` the host's REPL issued as `file().exists()` is a probe, not a
+    // failure, and the same error text from any call that is not one of those
+    // still counts. A result whose call record this file does not carry cannot
+    // be told apart from a real miss, so it counts: the change degrades to a
+    // no-op rather than dropping a real failure.
+    if (isReplExistsProbe(toolUseId, uses.get(toolUseId))) continue;
     const body =
       typeof block.content === "string" ? block.content : JSON.stringify(block.content ?? "");
     const signature = signatureOf(body);
     if (!signature) continue;
-    const toolUseId = typeof block.tool_use_id === "string" ? block.tool_use_id : "";
     out.push({
       signature,
       sample: body.slice(0, SAMPLE_BYTES),
@@ -394,6 +474,9 @@ function parseLine(line: string, file: string, out: ParsedObservation[]): void {
  */
 async function readLines(file: string): Promise<ParsedObservation[]> {
   const out: ParsedObservation[] = [];
+  // The probe filter's view of the calls this file records, held for the parse
+  // and dropped with it: the memo holds the observations, never the calls.
+  const uses = new Map<string, UseRef>();
   const decoder = new StringDecoder("utf8");
   let tail = "";
   for await (const chunk of createReadStream(file)) {
@@ -403,7 +486,7 @@ async function readLines(file: string): Promise<ParsedObservation[]> {
     // would trade the memory this change saves for time it never had to spend.
     let start = 0;
     for (let nl = tail.indexOf("\n"); nl !== -1; nl = tail.indexOf("\n", start)) {
-      parseLine(tail.slice(start, nl), file, out);
+      parseLine(tail.slice(start, nl), file, out, uses);
       start = nl + 1;
     }
     if (start > 0) tail = tail.slice(start);
@@ -411,7 +494,7 @@ async function readLines(file: string): Promise<ParsedObservation[]> {
   tail += decoder.end();
   // A file not ending in a newline: `split` handed that last stretch over as a
   // line, and the newest file in the corpus is one being written to right now.
-  if (tail) parseLine(tail, file, out);
+  if (tail) parseLine(tail, file, out, uses);
   return out;
 }
 

@@ -3,7 +3,14 @@ import fsMod from "node:fs";
 import osMod from "node:os";
 import pathMod from "node:path";
 import { describe, it } from "node:test";
-import { dayKey, rollUp, selectWritable, signatureOf, type ErrorObservation } from "./dreaming";
+import {
+  dayKey,
+  isReplExistsProbe,
+  rollUp,
+  selectWritable,
+  signatureOf,
+  type ErrorObservation,
+} from "./dreaming";
 import {
   buildProjectSection,
   citedTaskIds,
@@ -98,6 +105,64 @@ describe("dayKey", () => {
     // A blank page is worse than a boundary that is off by an hour.
     const at = Date.parse("2026-07-01T10:00:00Z");
     assert.equal(dayKey(at, "Not/AZone"), "2026-07-01");
+  });
+});
+
+/**
+ * The probe filter, on its boundary.
+ *
+ * The one thing a wrong answer costs here is a real failure dropped from the
+ * inventory — a `Read` the model genuinely wanted, counted as a host-side
+ * `exists()` poll. So every way to vary one part of the shape is asserted to
+ * not be a probe, and the two first-line-only spellings the filter accepts
+ * (offset written, offset left at its default) are the only two that are.
+ */
+describe("isReplExistsProbe", () => {
+  const probe = { file_path: "/tmp/benchmark.csv", offset: 0, limit: 1 };
+
+  it("marks a repl_ Read of the first line only", () => {
+    assert.equal(isReplExistsProbe("repl_abc123", { name: "Read", input: probe }), true);
+  });
+
+  it("marks a probe whose offset is left at its default rather than written", () => {
+    assert.equal(
+      isReplExistsProbe("repl_abc123", { name: "Read", input: { file_path: "/x", limit: 1 } }),
+      true,
+    );
+  });
+
+  it("does not mark a wider read of the same file", () => {
+    assert.equal(
+      isReplExistsProbe("repl_abc123", { name: "Read", input: { file_path: "/x", offset: 0, limit: 2 } }),
+      false,
+    );
+  });
+
+  it("does not mark a one-line read from the middle of a file", () => {
+    assert.equal(
+      isReplExistsProbe("repl_abc123", { name: "Read", input: { file_path: "/x", offset: 40, limit: 1 } }),
+      false,
+    );
+  });
+
+  it("does not mark a one-line read issued outside the repl_ prefix", () => {
+    assert.equal(isReplExistsProbe("toolu_abc123", { name: "Read", input: probe }), false);
+  });
+
+  it("does not mark another tool's repl_ call at the same shape", () => {
+    assert.equal(isReplExistsProbe("repl_abc123", { name: "Grep", input: probe }), false);
+  });
+
+  it("does not mark a repl_ result whose call record its file did not carry", () => {
+    assert.equal(isReplExistsProbe("repl_abc123", undefined), false);
+  });
+
+  it("does not mark a repl_ Read whose input is not the probe's", () => {
+    assert.equal(isReplExistsProbe("repl_abc123", { name: "Read", input: {} }), false);
+    assert.equal(
+      isReplExistsProbe("repl_abc123", { name: "Read", input: { file_path: 42, offset: 0, limit: 1 } }),
+      false,
+    );
   });
 });
 

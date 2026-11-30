@@ -37,7 +37,12 @@ the stamp is deliberate — a zone change then costs no cold walk. The memo move
 to `__ufDreamingMemoV2` when its shape changed, on `CLAUDE.md`'s rule about a
 `globalThis` key whose shape changed, and `dreamingScan.test.ts` scans in UTC
 and then in `Europe/Berlin` with the memo warm and asserts one day and nothing
-writable.
+writable. It moved to `__ufDreamingMemoV3` when the probe drop landed, for
+content rather than shape: the shape did not change, so that rule does not
+require it, but the memo holds parsed observations, and `??=` would keep the
+pre-drop parse of every unchanged file — the probes still counted — for the
+life of a long-running process, and one cold walk on the key's first use is the
+price the codebase already pays for a stale `globalThis` value.
 
 **There is no eviction bound on the scan memo and that is deliberate**, which is
 the one place this feature does not follow `transcripts.ts`. That cache holds
@@ -59,3 +64,21 @@ recurrence into one sighting and stop writing notes at all, which is why
 `dreamingScan.test.ts` asserts the day span as well as the instance count. This
 was found by the first note the feature ever wrote — the agent re-derived the
 counts from the corpus rather than trusting the ones it was handed.
+
+**The scan drops the host's REPL `exists()` probes before it counts them, on
+board task 444d4779's 2026-11-30 recount.** The macOS host's REPL tool (Claude
+Code 2.1.332) asks `file().exists()` as a `Read` of the first line only — a
+`tool_use` id beginning `repl_` with input `{file_path, offset: 0, limit: 1}` —
+and a file that is not there yet answers with an `is_error` "File does not
+exist", which is the slice this module reads. The recount the task reported
+found the nightly inventory's 528-event item to be 518 of these, 511 of them
+one session, and a recount run over the same corpus in the fix round reproduced
+all three figures and checked the rule against them: the ten events of the item
+that are not in the probe shape still count, and as of that recount the item's
+two-day span was the poll's, so the family no longer recurs. The prefix is not
+the mark — a real miss issued by the same tool carries it too — so the drop
+requires the probe's input shape beside it: a `Read`, `limit: 1`, `offset` 0 or
+absent. `parseLine` keeps the `repl_` calls it saw, per file, and judges each
+`is_error` result against them before a signature is taken. A `Read` of any
+other shape still counts, and so does a result whose call record its file did
+not carry: the direction that over-counts rather than dropping a real failure.

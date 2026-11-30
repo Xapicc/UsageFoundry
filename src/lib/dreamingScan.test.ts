@@ -76,6 +76,18 @@ function record(opts: { at: string; toolUseId: string; body: string; uuid?: stri
   });
 }
 
+/** The `tool_use` record a result answers, on the line before it. */
+function use(opts: { at: string; id: string; name: string; input: unknown }) {
+  return JSON.stringify({
+    timestamp: opts.at,
+    uuid: `c-${opts.id}`,
+    sessionId: "sess-1",
+    message: {
+      content: [{ type: "tool_use", id: opts.id, name: opts.name, input: opts.input }],
+    },
+  });
+}
+
 function write(name: string, lines: string[]) {
   const file = path.join(PROJECTS, name);
   fs.writeFileSync(file, lines.join("\n") + "\n");
@@ -300,5 +312,61 @@ describe("scanDreaming reads a transcript a chunk at a time", () => {
     const again = await mod.scanDreaming({ timeZone: "UTC" });
     assert.equal(again.filesRead, 1, "only the recovered file is re-read");
     assert.equal(again.totalInstances, 2);
+  });
+});
+
+/**
+ * The drop that keeps the host's REPL `file().exists()` polls out of the
+ * inventory. Board task 444d4779's 2026-11-30 recount: the nightly inventory's
+ * 528-event item was 518 of these — a `Read` of the first line only, id
+ * beginning `repl_` — the ten others not the probe shape, so still counted.
+ * The probe's shape lives on the `tool_use` record, which the error slice never
+ * counted, so the scan keeps the calls it saw to judge the results.
+ *
+ * The fixtures are built from the shapes the recount recorded, not from the
+ * corpus: the operator's transcripts are not readable from most work cycles, and
+ * a recount run over the real corpus in the fix round found them exactly as the
+ * fixtures spell them.
+ */
+describe("scanDreaming and the host's REPL exists() probes", () => {
+  const miss =
+    "File does not exist. Note: your current working directory is /Users/x/Documents/GIT/UsageFoundry.";
+
+  it("drops the probe and keeps every real miss of the same family", async () => {
+    write("poll.jsonl", [
+      use({ at: "2026-11-30T09:00:00Z", id: "repl_1", name: "Read", input: { file_path: "/tmp/out.csv", offset: 0, limit: 1 } }),
+      record({ at: "2026-11-30T09:00:01Z", toolUseId: "repl_1", body: miss }),
+      // The same probe with the offset left at its default rather than written.
+      use({ at: "2026-11-30T09:00:10Z", id: "repl_2", name: "Read", input: { file_path: "/tmp/out.csv", limit: 1 } }),
+      record({ at: "2026-11-30T09:00:11Z", toolUseId: "repl_2", body: miss }),
+      // A `repl_` call reading more than a probe does: a real miss, still a failure.
+      use({ at: "2026-11-30T09:01:00Z", id: "repl_3", name: "Read", input: { file_path: "/tmp/out.csv", offset: 0, limit: 20 } }),
+      record({ at: "2026-11-30T09:01:01Z", toolUseId: "repl_3", body: miss }),
+      // A one-line read issued by the model rather than the host's REPL: still a failure.
+      use({ at: "2026-11-30T09:02:00Z", id: "toolu_4", name: "Read", input: { file_path: "/tmp/out.csv", offset: 0, limit: 1 } }),
+      record({ at: "2026-11-30T09:02:01Z", toolUseId: "toolu_4", body: miss }),
+      // A `repl_` result whose call record its file does not carry: it cannot be
+      // identified as a probe, so it counts — the direction that over-counts.
+      record({ at: "2026-11-30T09:03:00Z", toolUseId: "repl_5", body: miss }),
+    ]);
+
+    const out = await mod.scanDreaming({ timeZone: "UTC" });
+    assert.equal(out.totalInstances, 3, "the two probes drop; the wide read, the non-repl read and the call-less result count");
+    assert.equal(out.duplicates, 0);
+    assert.equal(out.totalSignatures, 1, "the family survives on the real misses");
+    assert.equal(out.recurring.length, 0, "one day in the fixture: nothing qualifies for a note yet");
+  });
+
+  it("drops the copy of a probe in a resumed session without inflating the duplicate count", async () => {
+    const lines = [
+      use({ at: "2026-11-30T09:00:00Z", id: "repl_1", name: "Read", input: { file_path: "/tmp/out.csv", offset: 0, limit: 1 } }),
+      record({ at: "2026-11-30T09:00:01Z", toolUseId: "repl_1", body: miss }),
+    ];
+    write("original.jsonl", lines);
+    write("resumed.jsonl", lines);
+
+    const out = await mod.scanDreaming({ timeZone: "UTC" });
+    assert.equal(out.totalInstances, 0, "a probe dropped in one file is dropped in its copy");
+    assert.equal(out.duplicates, 0, "the drop is at the parse, so the copy reports as nothing rather than a duplicate");
   });
 });

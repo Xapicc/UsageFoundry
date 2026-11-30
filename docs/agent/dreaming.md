@@ -24,6 +24,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - The scan memo holds each observation's instant, never its day.
 - There is no eviction bound on the scan memo and that is deliberate.
 - The scan deduplicates on the record, never on the signature, and the distinction is load-bearing.
+- The scan drops the host's REPL `exists()` probes before it counts them, on board task 444d4779's 2026-11-30 recount.
 
 ## [The ledger: claiming, reconciling and retracting notes](dreaming/the-ledger.md)
 
