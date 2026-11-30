@@ -10,13 +10,12 @@ import type { UsageSnapshot } from "./windows";
  * that.
  *
  * `scanUsage` coalesces the *file reads* and nothing coalesced what comes after
- * them, which is the expensive half on a large history: a filter and a full
- * allocation per caller, then `buildSessionBlocks` plus two more filters plus
- * three `groupBy` rollups over every entry the process has ever parsed. The
- * pre-cycle guard is the path every run takes, so N runs reaching a cycle
- * boundary together did N full-history aggregations back to back on the one
- * event loop — `liveGuardTick` states that exact property one function over and
- * works around it for its own callers.
+ * them, which is the expensive half on a large history: `buildSessionBlocks`
+ * over every entry the process has ever parsed, plus the week's rollups and the
+ * trailing-hour burn over their spans. The pre-cycle guard is the path every
+ * run takes, so N runs reaching a cycle boundary together did N full-history
+ * aggregations back to back on the one event loop — `liveGuardTick` states that
+ * exact property one function over and works around it for its own callers.
  *
  * What is pinned is a *count*, deliberately, and never a wall clock: the whole
  * defect is invisible from any value the app produces — every one of those N
