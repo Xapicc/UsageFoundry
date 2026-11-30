@@ -37,10 +37,12 @@ import {
 } from "@/components/ui/SegmentedControl";
 import { Table, TableWrap, TBody, Td, Th, THead, Tr } from "@/components/ui/Table";
 import { isPlainCommandChord } from "@/components/shell/shortcuts";
-import { effectiveCeilings, formatGlobsByRepo, formatVerifyByRepo, numOrEmpty, parseGlobs, parseGlobsByRepo, parseVerifyByRepo, permissionNote, toLocalInput } from "./_components/text";
+import { effectiveCeilings, formatGlobsByRepo, formatVerifyByRepo, numOrEmpty, parseGlobs, parseGlobsByRepo, parseVerifyByRepo, toLocalInput } from "./_components/text";
 import { useSectionData } from "./_components/useSectionData";
 import { EnvBlock, EnvRow } from "./_components/EnvBlock";
 import { ModelDiscoveryPanel, claudeDiscoveryView, codexDiscoveryView } from "./_components/ModelDiscoveryPanel";
+import { GuardsSection } from "./sections/GuardsSection";
+import { PromptsSection } from "./sections/PromptsSection";
 import { UnattendedSection } from "./sections/UnattendedSection";
 import { TokensSection } from "./sections/TokensSection";
 import { PluginsSection } from "./sections/PluginsSection";
@@ -206,20 +208,6 @@ function findFields(query: string): FieldHit[] {
   return hits;
 }
 
-/** Where an isolated run writes, in the run form's own words. */
-type IsolationChoice = "worktree" | "direct";
-
-const ISOLATION_OPTIONS: readonly SegmentedOption<IsolationChoice>[] = [
-  { value: "worktree", label: "Own branch" },
-  { value: "direct", label: "This folder" },
-];
-
-const ISOLATION_CONSEQUENCE: Record<IsolationChoice, string> = {
-  worktree:
-    "A separate checkout, so another run can use the same project meanwhile; you land it from Branches",
-  direct:
-    "Edits the folder in place, and no other run may touch that tree until it finishes",
-};
 
 type LandStrategy = "merge" | "squash";
 
@@ -411,26 +399,6 @@ function at(obj: unknown, path: string): unknown {
     );
 }
 
-/**
- * What a run's own spending limit can overshoot by. Every mode now carries the
- * remainder into the cycle as a cap of its own, so what the mode still decides
- * is when a *fresh* reading is taken — which is why these three differ only in
- * their first clause. "Cap" and not "ceiling", here and in the three strings:
- * a ceiling is a number set further up this same page that a *window*
- * percentage is measured against, and this is a limit on one run. Everything
- * else on this page that says "ceiling" means the windows, which is exactly why
- * the word may not also mean this one — the run form settled on "cap" for the
- * same sentence. Rendered from the stored mode rather than hardcoded: nothing
- * on this page can set it, but a guard set written by another build could carry
- * `live`, and a sentence describing the wrong mode is worse than no sentence.
- */
-const SPEND_READ_AT: Record<BudgetPolicyDTO["enforcement"], string> = {
-  "between-cycles":
-    "Checked before each work cycle and passed into it as a cap, so a run stops near it.",
-  live: "Checked on a ticker during a cycle and passed into it as a cap, so a run stops near it.",
-  "live-resume":
-    "Checked on a ticker during a cycle and passed into it as a cap, so a run stops near it.",
-};
 
 export default function SettingsPage() {
   const [s, setS] = useState<SettingsDTO | null>(null);
@@ -961,16 +929,10 @@ export default function SettingsPage() {
   const openAtLoad = (paths: readonly string[]) =>
     paths.some((p) => movedAtLoad?.includes(p) ?? false);
   const anyEdited = (paths: readonly string[]) => paths.some(isEdited);
-  const guards = effective.chatDefaultGuards;
-  const patchGuards = (p: Partial<RunGuardsDTO>) =>
-    patch({ chatDefaultGuards: { ...guards, ...p } });
-  const patchGuardBudget = (p: Partial<BudgetPolicyDTO>) =>
-    patchGuards({ budget: { ...guards.budget, ...p } });
   const workspaceMounts = Array.isArray(env.workspaceMounts)
     ? (env.workspaceMounts as Array<{ id: string; label: string; path: string }>)
     : [];
 
-  const modeNote = permissionNote(guards.permissionMode, guards.isolate);
 
   const applySuggestion = () => {
     if (!cal?.suggestion) return;
@@ -2507,200 +2469,9 @@ export default function SettingsPage() {
         </Disclosure>
       </Section>
 
-      <Section
-        id="guards"
-        title="Default guard set"
-        lede="For work the orchestrator chat proposes without a template, and for templates the chat saves. The chat cannot change it; runs you start use the new-run form's."
-      >
-        <ListGroup>
-          <SettingRow
-            edited={isEdited("chatDefaultGuards.permissionMode")}
-            label="What it may do without asking"
-            description={<Toned tone={modeNote.tone}>{modeNote.text}</Toned>}
-          >
-            <SegmentedControl
-              options={PERMISSION_OPTIONS}
-              value={guards.permissionMode}
-              onChange={(v) => patchGuards({ permissionMode: v })}
-              label="What the chat's runs may do without asking"
-            />
-          </SettingRow>
-
-          <SettingRow
-            edited={isEdited("chatDefaultGuards.isolate")}
-            label="Where Claude writes"
-            description={
-              <Toned tone={guards.isolate ? "neutral" : "warn"}>
-                {ISOLATION_CONSEQUENCE[guards.isolate ? "worktree" : "direct"]}
-              </Toned>
-            }
-          >
-            <SegmentedControl
-              options={ISOLATION_OPTIONS}
-              value={guards.isolate ? "worktree" : "direct"}
-              onChange={(v) => patchGuards({ isolate: v === "worktree" })}
-              label="Where Claude writes"
-            />
-          </SettingRow>
-        </ListGroup>
-
-        <ListGroup className="mt-4" label="Stop conditions">
-          <SettingRow
-            htmlFor="cgcost"
-            edited={isEdited("chatDefaultGuards.budget.maxRunCostUSD")}
-            label="Spend limit"
-            description={
-              <>
-                {SPEND_READ_AT[guards.budget.enforcement] ??
-                  SPEND_READ_AT["between-cycles"]}{" "}
-                Per run, so three at once can spend three times it
-              </>
-            }
-          >
-            <div className="w-36">
-              <Input
-                id="cgcost"
-                type="number"
-                min={0}
-                step="0.5"
-                className="tabular-nums"
-                unit="USD"
-                placeholder="No limit"
-                value={numOrEmpty(guards.budget.maxRunCostUSD)}
-                onChange={(e) =>
-                  patchGuardBudget({
-                    maxRunCostUSD:
-                      e.target.value === "" ? null : Number(e.target.value),
-                  })
-                }
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="cgcycles"
-            edited={isEdited("chatDefaultGuards.budget.maxIterations")}
-            label="Work cycles"
-            description={
-              <Toned tone={noTerminus ? "danger" : "neutral"}>
-                {noTerminus
-                  ? "Set this or a time limit — a run with neither would never have to end"
-                  : "Blank is allowed only alongside a time limit"}
-              </Toned>
-            }
-          >
-            <div className="w-36">
-              <Input
-                id="cgcycles"
-                type="number"
-                min={1}
-                className="tabular-nums"
-                unit="cycles"
-                placeholder="No limit"
-                aria-invalid={noTerminus || undefined}
-                value={numOrEmpty(guards.budget.maxIterations)}
-                onChange={(e) =>
-                  patchGuardBudget({
-                    maxIterations:
-                      e.target.value === "" ? null : Number(e.target.value),
-                  })
-                }
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="cgmins"
-            edited={isEdited("chatDefaultGuards.budget.maxDurationMinutes")}
-            label="Time limit"
-            description={
-              <Toned tone={noTerminus ? "danger" : "neutral"}>
-                {noTerminus
-                  ? "Set this or a work-cycle limit — a run with neither would never have to end"
-                  : "Minutes worked, not parked; the only limit that moves whether or not a cycle reports what it spent"}
-              </Toned>
-            }
-          >
-            <div className="w-40">
-              <Input
-                id="cgmins"
-                type="number"
-                min={1}
-                className="tabular-nums"
-                unit="minutes"
-                placeholder="No limit"
-                aria-invalid={noTerminus || undefined}
-                value={numOrEmpty(guards.budget.maxDurationMinutes)}
-                onChange={(e) =>
-                  patchGuardBudget({
-                    maxDurationMinutes:
-                      e.target.value === "" ? null : Number(e.target.value),
-                  })
-                }
-              />
-            </div>
-          </SettingRow>
-        </ListGroup>
-
-        {/* One group of two rather than two groups of one, each labelled with a
-            longer spelling of the row inside it. `limits` and not `ceilings`:
-            both rows are a dollar cap on a unit of work — a chat turn and this
-            install — which is what a limit is here, where a ceiling is an
-            estimate of a subscription window and a guard is a threshold on one. */}
-        <ListGroup className="mt-4" label="Spending limits">
-          <SettingRow
-            htmlFor="chatbudget"
-            edited={isEdited("chatTurnBudgetUSD")}
-            label="Orchestrator chat limit"
-            description="The only bound on one chat message: a turn runs as long as it keeps working and is stopped only after 15 minutes of producing nothing. Never added to a run's spend"
-          >
-            <div className="w-36">
-              <Input
-                id="chatbudget"
-                type="number"
-                min={0}
-                step="0.5"
-                className="tabular-nums"
-                unit="USD"
-                placeholder="No limit"
-                value={effective.chatTurnBudgetUSD ?? ""}
-                onChange={(e) =>
-                  patch({
-                    chatTurnBudgetUSD:
-                      e.target.value === "" ? null : Number(e.target.value),
-                  })
-                }
-              />
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            htmlFor="installbudget"
-            edited={isEdited("installDailyCostLimitUSD")}
-            label="Install limit, rolling 24 hours"
-            description="Once reached, no new run, workflow, orchestrator turn or chat message starts until spend ages out of the window. A run still going, or one that finished inside it, counts its whole spend"
-          >
-            <div className="w-36">
-              <Input
-                id="installbudget"
-                type="number"
-                min={0}
-                step="10"
-                className="tabular-nums"
-                unit="USD"
-                placeholder="No limit"
-                value={effective.installDailyCostLimitUSD ?? ""}
-                onChange={(e) =>
-                  patch({
-                    installDailyCostLimitUSD:
-                      e.target.value === "" ? null : Number(e.target.value),
-                  })
-                }
-              />
-            </div>
-          </SettingRow>
-        </ListGroup>
-      </Section>
+      <GuardsSection
+        effective={effective} patch={patch} isEdited={isEdited} noTerminus={noTerminus}
+      />
 
       <UnattendedSection
         effective={effective} patch={patch} isEdited={isEdited}
@@ -2733,84 +2504,9 @@ export default function SettingsPage() {
         storage={storage} storageError={storageError} effective={effective} patch={patch} isEdited={isEdited}
       />
 
-      <Section
-        id="prompts"
-        title="Prompts"
-        lede="Emptying one keeps the stored text rather than clearing it."
-      >
-        <PromptFold
-          label="Continuation prompt"
-          id="cont"
-          edited={isEdited("continuationPrompt")}
-          count={movedCount(["continuationPrompt"])}
-          defaultOpen={openAtLoad(["continuationPrompt"])}
-          className="min-h-[130px]"
-          value={effective.continuationPrompt}
-          onChange={(v) => patch({ continuationPrompt: v })}
-          hint={
-            <>
-              Sent at the start of every work cycle after the first. The run ends
-              when the reply contains <span className="mono">DONE</span> on its
-              own line, so keep that instruction
-            </>
-          }
-        />
-
-        <PromptFold
-          label="Carry-on prompt"
-          id="pushback"
-          edited={isEdited("donePushbackPrompt")}
-          count={movedCount(["donePushbackPrompt"])}
-          defaultOpen={openAtLoad(["donePushbackPrompt"])}
-          className="min-h-[130px]"
-          value={effective.donePushbackPrompt}
-          onChange={(v) => patch({ donePushbackPrompt: v })}
-          hint={
-            <>
-              Sent when the agent reports <span className="mono">DONE</span> on a
-              run set to carry on. It must not be the continuation prompt, which
-              asks for <span className="mono">DONE</span> — that buys an immediate
-              second one and a billed spin
-            </>
-          }
-        />
-
-        <PromptFold
-          label="Isolated-run preamble"
-          id="isopre"
-          edited={isEdited("isolationPreamble")}
-          count={movedCount(["isolationPreamble"])}
-          defaultOpen={openAtLoad(["isolationPreamble"])}
-          className="min-h-[110px]"
-          value={effective.isolationPreamble}
-          onChange={(v) => patch({ isolationPreamble: v })}
-          hint={
-            <>
-              Prepended to the first prompt of an isolated run. Keep the
-              instruction to commit: a worktree holds committed work only, so
-              anything left uncommitted never reaches your branch
-            </>
-          }
-        />
-
-        <PromptFold
-          label="Continued-branch preamble"
-          id="contwork"
-          edited={isEdited("continuedWorkPrompt")}
-          count={movedCount(["continuedWorkPrompt"])}
-          defaultOpen={openAtLoad(["continuedWorkPrompt"])}
-          className="min-h-[110px]"
-          value={effective.continuedWorkPrompt}
-          onChange={(v) => patch({ continuedWorkPrompt: v })}
-          hint={
-            <>
-              Sent when a run picks up the previous run&rsquo;s branch. The
-              branch, that run and how to read it are added around this, so write
-              only what to <em>do</em> with it
-            </>
-          }
-        />
-      </Section>
+      <PromptsSection
+        effective={effective} patch={patch} isEdited={isEdited} movedCount={movedCount} openAtLoad={openAtLoad}
+      />
 
       {/* The pane's footer, not a form's button row: the default action at the
           trailing edge with Discard to its left, which is where a Mac window
