@@ -100,8 +100,10 @@ the raw `mcp__<server>__<tool>` name (`src/lib/orchestrator.ts:7946`–`src/lib/
 **C12. A stdio server runs inside the run's sandbox, in the cycle's checkout.**
 Settled on the trial's first cycles: the local reader reached LM Studio from
 inside the sandbox, wrote its log and was rooted in the run's worktree
-(`docs/verification.md:3121` records it as the open question it was). A server
-started by the CLI dies with the cycle, so it is stopped with the run.
+(`docs/verification.md:3121` at `d09c7972d`, before the 2026-09-27 split,
+records it as the open question it was; it is now a *Verified* entry in
+`docs/verification/knowledge-and-plugins.md`). A server started by the CLI
+dies with the cycle, so it is stopped with the run.
 
 ## Part 2 — unknowns
 
