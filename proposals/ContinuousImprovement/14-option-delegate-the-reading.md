@@ -264,12 +264,12 @@ readings unless an operator switched them out.
 
 **Not settled, and this is the hole: on the 134 runs with a ceiling, the only
 in-cycle bound is `--max-budget-usd`, and nothing here shows it has ever
-fired.** `docs/verification/budgets-and-guards.md`'s *A billed work cycle
-stopping at its `--max-budget-usd` ceiling* entry, in the "Not yet verified by
-hand" section (`:1264`, and the section that opened at `:638`, at `8bc0c482a`
-before the 2026-09-27 split), says a work cycle actually stopping at that
-ceiling has not been observed, and that two things about it are reasoned rather
-than measured.
+fired.** `docs/verification.md:1264`, inside the "Not yet verified by hand"
+section that opened at `:638` at `8bc0c482a`, before the 2026-09-27 split,
+condensed since into `docs/verification/budgets-and-guards.md`'s *A billed work
+cycle stopping at its `--max-budget-usd` ceiling* entry, says a work cycle
+actually stopping at that ceiling has not been observed, and that two things
+about it are reasoned rather than measured.
 The ledger is consistent with the flag working and with nothing ever testing it:
 four of 71 capped runs created before 2026-08-15 overshot their cap, none of 63
 created after — and `--max-budget-usd` landed at `3be876c`, 2026-08-14. The two

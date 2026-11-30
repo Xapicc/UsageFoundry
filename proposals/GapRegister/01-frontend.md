@@ -379,9 +379,10 @@ hand" section (`:1865` at `66fdbab`, before the 2026-09-27 split; the list is
 now the *Not yet verified by hand* sections under `docs/verification/`) is
 **91 entries** at `66fdbab`, **ten** of which name a narrow viewport, including
 the stacked tables at 390px (`:3040`), the mobile form pass (`:3104`) and the
-note at `:3253` that *the browser refused to resize* — all three now in
-`docs/verification/interface-narrow-viewports.md`'s *Not yet verified by hand*
-section. That list was four narrow-viewport entries when this row was written.
+note at `:3253` that *the browser refused to resize* — the stacked tables and
+the mobile form pass now in `docs/verification/interface-narrow-viewports.md`'s
+*Not yet verified by hand* section, the resize note not surviving the split.
+That list was four narrow-viewport entries when this row was written.
 `docs/agent/conventions.md` makes stacking a hard invariant:
 a table stacks below `md` only with `Table stack` **and** a `label` on every
 `Td`, and one without the other is a column of unnamed figures. That invariant

@@ -447,9 +447,9 @@ failure available"* — and uses `VACUUM INTO` through a **read-only** connectio
 passes (`:206-225`).
 
 **And the half of that which can be checked here has been checked, by somebody
-else, and recorded.** `docs/verification/container-and-environment-deployment.md`'s
-*Backup and restore against a live writer* entry (`docs/verification.md:409-437`
-at `66fdbab`, before the 2026-09-27 split) records it driven end to end
+else, and recorded.** `docs/verification.md:409-437` at `66fdbab`, before the
+2026-09-27 split, condensed since into `docs/verification/container-and-environment-deployment.md`'s
+*Backup and restore against a live writer* entry, records it driven end to end
 against a live writer: a `cp` and a `backup-db.mjs` snapshot taken at the same
 instant against a database committing a row every 20ms gave **25 runs** and **386
 runs** respectively, *"and both files passed `integrity_check`, which is the whole

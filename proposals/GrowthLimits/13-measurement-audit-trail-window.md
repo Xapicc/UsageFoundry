@@ -108,9 +108,9 @@ CLI 2.1.226* entry, `docs/verification.md:303-304` at `be5bbd211`, before the
 before it stops one.
 
 Two things keep this term small today. The block half has **never executed** —
-the *An orchestrator block, end to end* entry in
-`docs/verification/workflows-and-schedules-general.md` (`docs/verification.md:3908-3909`
-at `be5bbd211`, before the 2026-09-27 split) records "no `claude` child has been
+`docs/verification.md:3908-3909` at `be5bbd211`, before the 2026-09-27 split,
+condensed since into `docs/verification/workflows-and-schedules-general.md`'s
+*An orchestrator block, end to end* entry, records "no `claude` child has been
 spawned by `startBlockTurn`, no `emit_runs` call has reached `/api/mcp`" — so it
 contributes zero until it does. And the chat half needs volume: **110 chat turns a day at ten
 tool calls each** is 110 × 13 = 1,430 rows/day, which is exactly the fortnight
