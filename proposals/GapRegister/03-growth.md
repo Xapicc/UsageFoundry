@@ -232,11 +232,12 @@ The gap is that **20,000 rows is the entire audit history and it is measured in
 requests, not in time**. A polling browser generates requests continuously; a
 fleet under load generates more. How many days 20,000 rows buys on a real
 install is unknown here, because `DATA_DIR` is unreadable — and
-`docs/verification/run-lifecycle.md`'s *The audit trail has not been read off a
-running install* entry, in `docs/verification.md`'s *Not yet verified by hand*
-section (`:1033+` at `a4d6ad963`, before the 2026-09-27 split), lists
-*"the audit trail on a real database"* among the things not yet verified by
-hand, so it is unknown to the project too.
+`docs/verification.md`'s *Not yet verified by hand* section (`:1033+` at
+`a4d6ad963`, before the 2026-09-27 split) lists the audit trail among the
+things not yet verified by hand — *The audit trail in a browser and in
+SQLite* at `:1274` there, now `docs/verification/run-lifecycle.md`'s *The
+audit trail has not been read off a running install* entry — so it is
+unknown to the project too.
 
 And what survives identifies no person. `requestLog.ts:28-31` is explicit and
 correct about why:
