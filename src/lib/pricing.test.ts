@@ -6,6 +6,7 @@ import {
   UNKNOWN_MODEL_PRICE,
   ZERO_TOKENS,
   addTokens,
+  addTokensInto,
   cacheReadMultiplierOf,
   costOf,
   costSplitOf,
@@ -32,6 +33,47 @@ import {
  * Opus 5.5 charges $0.20/MTok (0.05× a $4 one), and every other model 0.10× its
  * own input.
  */
+
+describe("the token sum is defined once", () => {
+  it("adds every field in place, and no field falls out of the total", () => {
+    // Hand values on all six, because a field left off is a silent
+    // undercount: nothing throws, and the window it feeds just reads lower.
+    const target: TokenCounts = {
+      input: 1,
+      output: 2,
+      cacheRead: 3,
+      cacheWrite5m: 4,
+      cacheWrite1h: 5,
+      cacheWriteUnattributed: 6,
+    };
+    const source: TokenCounts = {
+      input: 10,
+      output: 20,
+      cacheRead: 30,
+      cacheWrite5m: 40,
+      cacheWrite1h: 50,
+      cacheWriteUnattributed: 60,
+    };
+    addTokensInto(target, source);
+    assert.deepEqual(target, {
+      input: 11,
+      output: 22,
+      cacheRead: 33,
+      cacheWrite5m: 44,
+      cacheWrite1h: 55,
+      cacheWriteUnattributed: 66,
+    });
+  });
+
+  it("agrees with addTokens on a copy, so the two can never drift apart", () => {
+    const a: TokenCounts = { ...ZERO_TOKENS, input: 7, cacheRead: 1_000, cacheWriteUnattributed: 123 };
+    const b: TokenCounts = { ...ZERO_TOKENS, output: 3, cacheWrite5m: 44, cacheWrite1h: 55, cacheRead: 66 };
+    const fresh = { ...a };
+    addTokensInto(fresh, b);
+    assert.deepEqual(fresh, addTokens(a, b));
+  });
+});
+
 describe("the cache read rate is a property of the model", () => {
   const MTOK = { ...ZERO_TOKENS, cacheRead: 1_000_000 };
 

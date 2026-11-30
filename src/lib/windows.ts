@@ -3,6 +3,7 @@ import {
   type TokenCounts,
   ZERO_TOKENS,
   addTokens,
+  addTokensInto,
   totalTokens,
 } from "./pricing";
 import {
@@ -151,15 +152,52 @@ export function buildSessionBlocks(
 ): SessionBlock[] {
   const anchor = anchorOf(sessionResetAt);
   const blocks: SessionBlock[] = [];
-  let current: UsageEntry[] = [];
+  let count = 0;
   let blockStart = 0;
   let lastTs = 0;
+
+  // The open block's running totals, accumulated as entries arrive.
+  //
+  // `buildSnapshot` runs this over the whole history on every poll and before
+  // every work cycle, and the per-boundary fold it used to pay — a fresh object
+  // allocation per entry, then a `map` + `Set` + `aggregate` over each block —
+  // was its single largest cost. Entries arrive time-sorted and a block is a
+  // contiguous run of them, so accumulating per entry in arrival order returns
+  // the same figures `aggregate` of the block would, and the sets gain their
+  // members in first-seen order, which is the order the old `map` + `Set` gave
+  // them.
+  let tokens = { ...ZERO_TOKENS };
+  let costUSD = 0;
+  let costGuardUSD = 0;
+  let models = new Set<string>();
+  let projects = new Set<string>();
 
   const startFor = (ts: number) =>
     anchor !== null && ts >= anchor && ts < anchor + FIVE_HOURS_MS ? anchor : ts;
 
+  const reset = () => {
+    count = 0;
+    tokens = { ...ZERO_TOKENS };
+    costUSD = 0;
+    costGuardUSD = 0;
+    models = new Set();
+    projects = new Set();
+  };
+
+  const adopt = (e: UsageEntry) => {
+    // `addTokens` in place: a fresh object per entry is the allocation this
+    // rewrite exists to remove, and the helper is the one definition of the
+    // field list rather than a fourth copy of it.
+    addTokensInto(tokens, e.tokens);
+    costUSD += e.costUSD;
+    costGuardUSD += e.costGuardUSD;
+    models.add(e.model);
+    if (e.project) projects.add(e.project);
+    count += 1;
+  };
+
   const flush = () => {
-    if (current.length === 0) return;
+    if (count === 0) return;
     // A block that was still open when the provider reset the window ended
     // there, not five hours after its own first entry — so it also stops being
     // the active block, which is the whole point of the override.
@@ -174,34 +212,27 @@ export function buildSessionBlocks(
       endsAt,
       lastActivityAt: lastTs,
       isActive: now < endsAt,
-      agg: aggregate(current),
-      models: [...new Set(current.map((e) => e.model))],
-      projects: [...new Set(current.map((e) => e.project).filter(Boolean))],
+      agg: { tokens, costUSD, costGuardUSD, entryCount: count },
+      models: [...models],
+      projects: [...projects],
     });
-    current = [];
+    reset();
   };
 
   for (const e of entries) {
-    if (current.length === 0) {
-      blockStart = startFor(e.ts);
-      current = [e];
-      lastTs = e.ts;
-      continue;
-    }
     // No separate idle-gap rule: `blockStart <= lastTs` always holds, so a gap
     // of five hours has already carried `e` past the window. Reinstating one
     // would assert that going quiet ends a window early, which the provider
     // does not do — five hours elapse whether or not you spend them.
     const pastWindow = e.ts >= blockStart + FIVE_HOURS_MS;
     const crossedReset = anchor !== null && blockStart < anchor && e.ts >= anchor;
-    if (pastWindow || crossedReset) {
+    if (count === 0 || pastWindow || crossedReset) {
+      // No-op on the first entry, which opens a block rather than closing one.
       flush();
       blockStart = startFor(e.ts);
-      current = [e];
-    } else {
-      current.push(e);
     }
     lastTs = e.ts;
+    adopt(e);
   }
   flush();
 
@@ -567,10 +598,27 @@ export function agentOrigin(
   return index.get(agentKey(bucket)) ?? "unknown";
 }
 
+/** Roll entries up under an arbitrary label, most expensive first. */
+function groupBy(
+  entries: UsageEntry[],
+  key: (e: UsageEntry) => string,
+): Array<{ key: string; agg: Aggregate }> {
+  const map = new Map<string, UsageEntry[]>();
+  for (const e of entries) {
+    const k = key(e);
+    const bucket = map.get(k);
+    if (bucket) bucket.push(e);
+    else map.set(k, [e]);
+  }
+  return [...map.entries()]
+    .map(([k, es]) => ({ key: k, agg: aggregate(es) }))
+    .sort((a, b) => b.agg.costUSD - a.agg.costUSD);
+}
+
 /**
  * One run's own turns, split by who produced them.
  *
- * The same `groupBy` and the same buckets as the by-agent rows on `/usage`,
+ * The same buckets as the by-agent rows on `/usage`,
  * over the entries belonging to one session rather than to a window — so a
  * turn carrying an agent name lands in that agent's row, a turn carrying none
  * lands in `(main thread)`, and the rows add up to `costUSD` with nothing
@@ -655,21 +703,118 @@ export function agentSpend(
   };
 }
 
-/** Roll entries up under an arbitrary label, most expensive first. */
-function groupBy(
+/** One running group: a label plus the aggregate it is accumulating. */
+type GroupAcc = {
+  key: string;
+  tokens: TokenCounts;
+  costUSD: number;
+  costGuardUSD: number;
+  entryCount: number;
+};
+
+/**
+ * The trailing-week rollups in one pass over the week's entries.
+ *
+ * `buildSnapshot` used to pay for this span four times — `aggregate`, then a
+ * `groupBy` each for model, project and agent, and a fifth walk for the
+ * since-fetch residue when a provider reading is in play — on top of a
+ * filtered copy of the span itself. It runs before every work cycle as well as
+ * on every poll, so every pass was paid wherever a snapshot is built. One
+ * cursor over the time-sorted entries instead, and no per-group arrays of
+ * entries. Every figure is the same addition in the same order the old rollups
+ * made — entries arrive time-sorted and a group is a subsequence of that order
+ * — so every number is the one those rollups returned.
+ */
+function weeklyRollups(
   entries: UsageEntry[],
-  key: (e: UsageEntry) => string,
-): Array<{ key: string; agg: Aggregate }> {
-  const map = new Map<string, UsageEntry[]>();
-  for (const e of entries) {
-    const k = key(e);
-    const bucket = map.get(k);
-    if (bucket) bucket.push(e);
-    else map.set(k, [e]);
+  wkStart: number,
+  fetchedAt: number | null,
+  agentNames: AgentOriginIndex | null,
+): {
+  weeklyAgg: Aggregate;
+  weeklySinceFetch: number;
+  byModel: Array<{ model: string; agg: Aggregate }>;
+  byProject: Array<{ project: string; agg: Aggregate }>;
+  byAgent: Array<{ agent: string; origin: AgentOrigin | null; agg: Aggregate }>;
+} {
+  let tokens = { ...ZERO_TOKENS };
+  let costUSD = 0;
+  let costGuardUSD = 0;
+  let entryCount = 0;
+  let weeklySinceFetch = 0;
+
+  const modelGroups = new Map<string, GroupAcc>();
+  const projectGroups = new Map<string, GroupAcc>();
+  const agentGroups = new Map<string, GroupAcc>();
+
+  const addInto = (g: GroupAcc, e: UsageEntry) => {
+    addTokensInto(g.tokens, e.tokens);
+    g.costUSD += e.costUSD;
+    g.costGuardUSD += e.costGuardUSD;
+    g.entryCount += 1;
+  };
+
+  const groupInto = (groups: Map<string, GroupAcc>, key: string, e: UsageEntry) => {
+    let g = groups.get(key);
+    if (g === undefined) {
+      g = { key, tokens: { ...ZERO_TOKENS }, costUSD: 0, costGuardUSD: 0, entryCount: 0 };
+      groups.set(key, g);
+    }
+    addInto(g, e);
+  };
+
+  // The week's span is a suffix of the time-sorted entries, so a cursor reaches
+  // it without the filtered copy this used to take as its argument.
+  let i = 0;
+  while (i < entries.length && entries[i].ts < wkStart) i++;
+  for (; i < entries.length; i++) {
+    const e = entries[i];
+    addTokensInto(tokens, e.tokens);
+    costUSD += e.costUSD;
+    costGuardUSD += e.costGuardUSD;
+    entryCount += 1;
+    if (fetchedAt !== null && e.ts >= fetchedAt) weeklySinceFetch += e.costGuardUSD;
+    groupInto(modelGroups, e.model, e);
+    groupInto(projectGroups, e.project || "(unknown)", e);
+    groupInto(agentGroups, e.agent ?? MAIN_THREAD_BUCKET, e);
   }
-  return [...map.entries()]
-    .map(([k, es]) => ({ key: k, agg: aggregate(es) }))
-    .sort((a, b) => b.agg.costUSD - a.agg.costUSD);
+
+  const toAgg = (g: GroupAcc): Aggregate => ({
+    tokens: g.tokens,
+    costUSD: g.costUSD,
+    costGuardUSD: g.costGuardUSD,
+    entryCount: g.entryCount,
+  });
+  const byCost = <T extends { agg: Aggregate }>(rows: T[]): T[] =>
+    rows.sort((a, b) => b.agg.costUSD - a.agg.costUSD);
+
+  // Attribution Claude Code already records on every turn. Turns with no
+  // sub-agent get an explicit bucket rather than being dropped, so the rows
+  // still add up to the window total and a large "(main thread)" share reads
+  // as the fact it is instead of a gap in the data.
+  // The bucket key stays the name the CLI recorded, always. `origin` says where
+  // this install found a definition for that name, which is a fact about the
+  // registry rather than about the turn — renaming a saved agent moves no spend
+  // between rows, it only stops the annotation matching.
+  const byAgent = byCost(
+    [...agentGroups.values()].map((g) => ({
+      agent: g.key,
+      agg: toAgg(g),
+      origin: agentOrigin(g.key, agentNames),
+    })),
+  );
+
+  return {
+    weeklyAgg: { tokens, costUSD, costGuardUSD, entryCount },
+    weeklySinceFetch,
+    byModel: byCost(
+      [...modelGroups.values()].map((g) => ({ model: g.key, agg: toAgg(g) })),
+    ),
+    byProject: byCost(
+      [...projectGroups.values()].map((g) => ({ project: g.key, agg: toAgg(g) })),
+    ),
+    byAgent,
+  };
 }
 
 export interface UsageSnapshot {
@@ -925,6 +1070,23 @@ function makeWindow(
   };
 }
 
+/**
+ * The dashboard's two meters, their breakdowns and the projections that bound
+ * them, over the process's whole usage history.
+ *
+ * **`entries` must be sorted by `ts` ascending.** `scanUsage` sorts, and every
+ * caller passes its output or a filter of it — the guard path that runs this
+ * before every work cycle included — so the sort is the function's contract,
+ * not a detail of one source. The one-pass spans it requires are order-
+ * dependent in a way their predecessors were not: the trailing week and the
+ * trailing hour are reached by cursors over that order rather than the
+ * filtered copies they used to be, and a cursor on unsorted input counts turns
+ * from before the span's start into the week's total and its breakdowns and
+ * into the trailing-hour burn. The week is the figure the guard reads, and
+ * nothing on the page would show why it moved. Block building has always held
+ * the same precondition, `buildSessionBlocks`'s doc states it, and the rest of
+ * this function now does too.
+ */
 export function buildSnapshot(
   entries: UsageEntry[],
   limits: LimitConfig,
@@ -1004,7 +1166,6 @@ export function buildSnapshot(
   // ones fall out of the window, so there is no moment at which a projection
   // past it stops describing the window it was computed from.
   const weeklyResetsAt = weeklyReset;
-  const weekEntries = entries.filter((e) => e.ts >= wkStart);
 
   // The reset instant rolls forward across a rollover; the percentage beside it
   // does not (see `currentPlanReading`). The model-scoped walls have to be
@@ -1016,18 +1177,28 @@ export function buildSnapshot(
   const planWeekly = currentPlan?.weekly ?? null;
   const scopedWeekly = currentPlan?.scopedWeekly ?? [];
   const planSession = currentPlan?.session ?? null;
-  const weeklyAgg = aggregate(weekEntries);
 
-  // What each window has spent since the provider's reading was taken. Each
-  // sum has to run over the same entries as the total that
-  // `planFractionCarriedForward` subtracts it from, and the two windows are not
-  // drawn from the same set: `weeklyAgg` is the week slice, `sessionAgg` is the
-  // block `buildSessionBlocks` found over *all* entries.
+  // The week's total, its three breakdowns and the since-fetch residue in one
+  // pass — see `weeklyRollups` for why the span is not walked four times.
+  // `fetchedAt` is null when no provider reading is in play, which is also how
+  // the residue stays zero without a walk.
+  const { weeklyAgg, weeklySinceFetch, byModel, byProject, byAgent } = weeklyRollups(
+    entries,
+    wkStart,
+    plan ? plan.fetchedAt : null,
+    agentNames,
+  );
+
+  // What the session window has spent since the provider's reading was taken.
+  // The sum has to run over the same entries as the total that
+  // `planFractionCarriedForward` subtracts it from: `sessionAgg` is the block
+  // `buildSessionBlocks` found over *all* entries, and that block is not drawn
+  // from the week slice the total above uses.
   //
-  // Summing both from `weekEntries` used to be defended on `fetchedAt` and
-  // `wkStart` both being at or before `now`, which does not order them against
-  // each other. A reading taken before a weekly rollover is the ordinary case
-  // for the minutes after one — and for up to an hour while the provider is
+  // Summing the week slice used to be defended on `fetchedAt` and `wkStart`
+  // both being at or before `now`, which does not order them against each
+  // other. A reading taken before a weekly rollover is the ordinary case for
+  // the minutes after one — and for up to an hour while the provider is
   // refusing requests and the last good reading is re-served — and `wkStart` is
   // not aligned to a 5-hour block, so the open block routinely straddles it.
   // Every turn in `[fetchedAt, wkStart)` was then counted in the session's
@@ -1036,29 +1207,26 @@ export function buildSnapshot(
   // ceiling read 0.667 and passed a guard set at 0.8, and one at half read 20
   // and refused every review, resolution and chat turn while the meter beside
   // it still said 50%.
-  let weeklySinceFetch = 0;
   let sessionSinceFetch = 0;
-  if (plan) {
-    for (const e of weekEntries) {
-      if (e.ts < plan.fetchedAt) continue;
-      weeklySinceFetch += e.costGuardUSD;
-    }
+  if (plan && activeBlock) {
     // The block's own bounds rather than the meter's five hours, so this is a
     // sum over exactly the entries `sessionAgg` was built from — a block the
     // provider's reset cut short ends where it was cut. With no block open that
     // aggregate is zero and there is no total for a residue to be taken from.
     //
-    // A block that opened inside the week is entirely within the slice already
-    // filtered above, so the walk that matters on the pre-cycle guard path is
-    // the same length it has always been; only a block straddling a rollover
-    // pays for a pass over the whole history, and only while it is open.
-    if (activeBlock) {
-      const scope = activeBlock.startsAt >= wkStart ? weekEntries : entries;
-      for (const e of scope) {
-        if (e.ts < plan.fetchedAt) continue;
-        if (e.ts < activeBlock.startsAt || e.ts >= activeBlock.endsAt) continue;
-        sessionSinceFetch += e.costGuardUSD;
-      }
+    // A block that opened inside the week is entirely within the week's range,
+    // so the walk that matters on the pre-cycle guard path starts where the
+    // week starts; only a block straddling a rollover pays for a pass over the
+    // whole history, and only while it is open.
+    let i = 0;
+    if (activeBlock.startsAt >= wkStart) {
+      while (i < entries.length && entries[i].ts < wkStart) i++;
+    }
+    for (; i < entries.length; i++) {
+      const e = entries[i];
+      if (e.ts < plan.fetchedAt) continue;
+      if (e.ts < activeBlock.startsAt || e.ts >= activeBlock.endsAt) continue;
+      sessionSinceFetch += e.costGuardUSD;
     }
   }
 
@@ -1090,9 +1258,27 @@ export function buildSnapshot(
 
   // Burn rate over the trailing hour, which tracks a bursty agent workload far
   // better than averaging across the whole window.
+  //
+  // A cursor over the time-sorted entries rather than a filtered copy: the
+  // range is always a suffix of the array, and copying it — plus the object
+  // allocation `aggregate` made for every entry in it — is a pass this
+  // function can afford not to pay on every call.
   const hourAgo = now - 3_600_000;
-  const recent = entries.filter((e) => e.ts >= hourAgo);
-  const recentAgg = aggregate(recent);
+  let recentI = 0;
+  while (recentI < entries.length && entries[recentI].ts < hourAgo) recentI++;
+  const recentAgg = {
+    tokens: { ...ZERO_TOKENS },
+    costUSD: 0,
+    costGuardUSD: 0,
+    entryCount: 0,
+  };
+  for (; recentI < entries.length; recentI++) {
+    const e = entries[recentI];
+    addTokensInto(recentAgg.tokens, e.tokens);
+    recentAgg.costUSD += e.costUSD;
+    recentAgg.costGuardUSD += e.costGuardUSD;
+    recentAgg.entryCount += 1;
+  }
   const burnTokensPerHour = totalTokens(recentAgg.tokens);
   const burnCostPerHour = recentAgg.costUSD;
   // The rate a provider-backed window is projected at, in the units of the
@@ -1217,30 +1403,6 @@ export function buildSnapshot(
     session.projectedExhaustionAt,
     weekly.projectedExhaustionAt,
   ]);
-
-  const byModel = groupBy(weekEntries, (e) => e.model).map(({ key, agg }) => ({
-    model: key,
-    agg,
-  }));
-  const byProject = groupBy(weekEntries, (e) => e.project || "(unknown)").map(
-    ({ key, agg }) => ({ project: key, agg }),
-  );
-
-  // Attribution Claude Code already records on every turn. Turns with no
-  // sub-agent get an explicit bucket rather than being dropped, so the rows
-  // still add up to the window total and a large "(main thread)" share reads
-  // as the fact it is instead of a gap in the data.
-  // The bucket key stays the name the CLI recorded, always. `origin` says where
-  // this install found a definition for that name, which is a fact about the
-  // registry rather than about the turn — renaming a saved agent moves no spend
-  // between rows, it only stops the annotation matching.
-  const byAgent = groupBy(weekEntries, (e) => e.agent ?? MAIN_THREAD_BUCKET).map(
-    ({ key, agg }) => ({
-      agent: key,
-      agg,
-      origin: agentOrigin(key, agentNames),
-    }),
-  );
 
   return {
     now,

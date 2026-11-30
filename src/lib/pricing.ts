@@ -386,15 +386,29 @@ export const ZERO_TOKENS: TokenCounts = {
 };
 
 export function addTokens(a: TokenCounts, b: TokenCounts): TokenCounts {
-  return {
-    input: a.input + b.input,
-    output: a.output + b.output,
-    cacheRead: a.cacheRead + b.cacheRead,
-    cacheWrite5m: a.cacheWrite5m + b.cacheWrite5m,
-    cacheWrite1h: a.cacheWrite1h + b.cacheWrite1h,
-    cacheWriteUnattributed:
-      a.cacheWriteUnattributed + b.cacheWriteUnattributed,
-  };
+  const sum = { ...a };
+  addTokensInto(sum, b);
+  return sum;
+}
+
+/**
+ * The same sum, written into `target` in place, for a caller that accumulates
+ * across many entries rather than adding one.
+ *
+ * The field list lives here and nowhere else. `TokenCounts` gains fields over
+ * time — `cacheWriteUnattributed` is the most recent — and a caller that
+ * copied the addition field by field would compile cleanly while dropping the
+ * next one, silently undercounting whatever window it feeds. Callers make
+ * their own copy to hand in: this writes, and a shared object handed in is
+ * poisoned for every other reader of it.
+ */
+export function addTokensInto(target: TokenCounts, source: TokenCounts): void {
+  target.input += source.input;
+  target.output += source.output;
+  target.cacheRead += source.cacheRead;
+  target.cacheWrite5m += source.cacheWrite5m;
+  target.cacheWrite1h += source.cacheWrite1h;
+  target.cacheWriteUnattributed += source.cacheWriteUnattributed;
 }
 
 /**
