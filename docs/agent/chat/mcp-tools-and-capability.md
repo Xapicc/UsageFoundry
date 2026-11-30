@@ -2,7 +2,7 @@
 
 [← chat index](../chat.md)
 
-Read before editing `src/app/api/mcp/route.ts`, `mcpLimits.ts`, `findPastProposals` in `src/lib/chat.ts`, or `chatChildCredentials` in `src/lib/privsep.ts`.
+Read before editing `src/app/api/mcp/route.ts`, `src/lib/mcpTools/`, `mcpLimits.ts`, `findPastProposals` in `src/lib/chat.ts`, or `chatChildCredentials` in `src/lib/privsep.ts`.
 
 **Two read tools reach past this thread, and neither can move anything.** `list_past_proposals` (chat only) is every *other* conversation's proposals through `findPastProposals`, with the run each approval started read off the run row — `approved` only says a person agreed, and whether the work happened is `status` and `reported_done`. Replaced cards are left out because each is the same work as its replacement, and a rejection is reported as having no reason because `rejectProposal` records none. `list_recurring_failures` is on the **shared** list, since a block writes briefs too: it joins `scanDreaming`'s readout to the Dreaming ledger and hands over a note's absolute path only when `noteStillPresent` proves it is a file inside the vault now. It carries `docs/agent/dreaming.md`'s signature caveat in both its description and its payload.
 
