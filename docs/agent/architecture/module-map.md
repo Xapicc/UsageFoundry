@@ -84,6 +84,12 @@ mcpLimits.ts    the page sizes the /api/mcp tools clamp a numeric argument to:
                 default and range for list_runs and get_run's events, and for
                 list_recurring_failures — the numbers their schemas publish, in
                 src/lib/ because a route file may export only its HTTP methods
+mcpTools/       the /api/mcp tool surface: the four definition lists, by
+                subject, and the per-tool handlers the route's `callTool`
+                dispatches to, in eight files by subject (common, shared, run,
+                chat, block, reads, proposals, taskboard) — in src/lib/ for the
+                same reason `mcpLimits.ts` is, so `route.ts` keeps only the
+                JSON-RPC transport, the capability gate and the dispatch
 repoSpend.ts    what each repository cost, over a span — a rollup of
                 runs.spent_usd keyed by conflictKey's own mount identity.
                 Reporting and never a guard: it reaches no meter, no snapshot
