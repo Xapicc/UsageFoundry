@@ -66,21 +66,6 @@ import { nonStringArg, text } from "./common";
 const MAX_TASK_QUERY = 200;
 
 /**
- * Record what the chat wants to know, and tell it plainly that it is done.
- *
- * The tool result is the second place — after the description — where "this
- * turn is over" has to be unmissable, and it is the one the model reads
- * *after* deciding to call. It says what was recorded, that no answer is
- * coming here, and what to do instead, because a receipt that only confirms
- * the write reads as a step in a sequence rather than as the end of one.
- *
- * Nothing is appended to the thread. `save_template` does, because a template
- * write leaves nothing behind for the operator to act on; a question leaves a
- * row of its own that the chat payload carries, and the answer message quotes
- * the question back — so it survives even the replay a lost session falls back
- * to, without a system message saying twice what the row already says.
- */
-/**
  * The board, filtered and paginated, for either subject.
  *
  * `listTasks`' own page cap is what bounds this rather than a number of this
