@@ -137,6 +137,9 @@ src/lib/
                    node:child_process into a client bundle
   chat.ts          the orchestrator chat (a fourth, deliberate child process),
                    and the shared spawn a workflow's deciding block reuses
+  chatProposals.ts the chat's proposals and questions: the rows, the pure plans,
+                   and the approval decisions — re-exported by chat.ts in full,
+                   which keeps the turn this module reads around
   chatStream.ts    what a turn's output says while it is still being produced —
                    pure, so the durable half can be tested without a child, and
                    it counts an event type it has no branch for rather than
