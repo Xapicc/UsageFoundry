@@ -3,6 +3,7 @@ import {
   type TokenCounts,
   ZERO_TOKENS,
   addTokens,
+  addTokensInto,
   totalTokens,
 } from "./pricing";
 import {
@@ -185,13 +186,9 @@ export function buildSessionBlocks(
 
   const adopt = (e: UsageEntry) => {
     // `addTokens` in place: a fresh object per entry is the allocation this
-    // rewrite exists to remove.
-    tokens.input += e.tokens.input;
-    tokens.output += e.tokens.output;
-    tokens.cacheRead += e.tokens.cacheRead;
-    tokens.cacheWrite5m += e.tokens.cacheWrite5m;
-    tokens.cacheWrite1h += e.tokens.cacheWrite1h;
-    tokens.cacheWriteUnattributed += e.tokens.cacheWriteUnattributed;
+    // rewrite exists to remove, and the helper is the one definition of the
+    // field list rather than a fourth copy of it.
+    addTokensInto(tokens, e.tokens);
     costUSD += e.costUSD;
     costGuardUSD += e.costGuardUSD;
     models.add(e.model);
@@ -751,12 +748,7 @@ function weeklyRollups(
   const agentGroups = new Map<string, GroupAcc>();
 
   const addInto = (g: GroupAcc, e: UsageEntry) => {
-    g.tokens.input += e.tokens.input;
-    g.tokens.output += e.tokens.output;
-    g.tokens.cacheRead += e.tokens.cacheRead;
-    g.tokens.cacheWrite5m += e.tokens.cacheWrite5m;
-    g.tokens.cacheWrite1h += e.tokens.cacheWrite1h;
-    g.tokens.cacheWriteUnattributed += e.tokens.cacheWriteUnattributed;
+    addTokensInto(g.tokens, e.tokens);
     g.costUSD += e.costUSD;
     g.costGuardUSD += e.costGuardUSD;
     g.entryCount += 1;
@@ -777,12 +769,7 @@ function weeklyRollups(
   while (i < entries.length && entries[i].ts < wkStart) i++;
   for (; i < entries.length; i++) {
     const e = entries[i];
-    tokens.input += e.tokens.input;
-    tokens.output += e.tokens.output;
-    tokens.cacheRead += e.tokens.cacheRead;
-    tokens.cacheWrite5m += e.tokens.cacheWrite5m;
-    tokens.cacheWrite1h += e.tokens.cacheWrite1h;
-    tokens.cacheWriteUnattributed += e.tokens.cacheWriteUnattributed;
+    addTokensInto(tokens, e.tokens);
     costUSD += e.costUSD;
     costGuardUSD += e.costGuardUSD;
     entryCount += 1;
@@ -1083,6 +1070,23 @@ function makeWindow(
   };
 }
 
+/**
+ * The dashboard's two meters, their breakdowns and the projections that bound
+ * them, over the process's whole usage history.
+ *
+ * **`entries` must be sorted by `ts` ascending.** `scanUsage` sorts, and every
+ * caller passes its output or a filter of it — the guard path that runs this
+ * before every work cycle included — so the sort is the function's contract,
+ * not a detail of one source. The one-pass spans it requires are order-
+ * dependent in a way their predecessors were not: the trailing week and the
+ * trailing hour are reached by cursors over that order rather than the
+ * filtered copies they used to be, and a cursor on unsorted input counts turns
+ * from before the span's start into the week's total and its breakdowns and
+ * into the trailing-hour burn. The week is the figure the guard reads, and
+ * nothing on the page would show why it moved. Block building has always held
+ * the same precondition, `buildSessionBlocks`'s doc states it, and the rest of
+ * this function now does too.
+ */
 export function buildSnapshot(
   entries: UsageEntry[],
   limits: LimitConfig,
@@ -1270,12 +1274,7 @@ export function buildSnapshot(
   };
   for (; recentI < entries.length; recentI++) {
     const e = entries[recentI];
-    recentAgg.tokens.input += e.tokens.input;
-    recentAgg.tokens.output += e.tokens.output;
-    recentAgg.tokens.cacheRead += e.tokens.cacheRead;
-    recentAgg.tokens.cacheWrite5m += e.tokens.cacheWrite5m;
-    recentAgg.tokens.cacheWrite1h += e.tokens.cacheWrite1h;
-    recentAgg.tokens.cacheWriteUnattributed += e.tokens.cacheWriteUnattributed;
+    addTokensInto(recentAgg.tokens, e.tokens);
     recentAgg.costUSD += e.costUSD;
     recentAgg.costGuardUSD += e.costGuardUSD;
     recentAgg.entryCount += 1;

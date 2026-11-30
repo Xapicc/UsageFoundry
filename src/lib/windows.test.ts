@@ -1127,6 +1127,35 @@ describe("projected exhaustion", () => {
 });
 
 /**
+ * The trailing hour, which the rewrite reaches by a cursor over the time-
+ * sorted entries (`buildSnapshot`'s precondition) rather than the filtered
+ * copy it used to be.
+ *
+ * It feeds every exhaustion projection, so a span that admits an entry just
+ * outside it, or drops one on its boundary, moves the rate the dashboard
+ * projects at with nothing on the page to show why. Pinned on the boundary in
+ * both directions, hand values: an entry exactly an hour old is still in the
+ * hour, the one a millisecond older is not, and the sum is the hour's.
+ */
+describe("trailing-hour burn", () => {
+  it("counts the entries the hour contains, neither more nor fewer", () => {
+    const outside = entry(now - 3_600_000 - 1, 10);
+    const onTheBoundary = entry(now - 3_600_000, 20);
+    const inside = entry(now - 60_000, 30);
+    const snap = buildSnapshot([outside, onTheBoundary, inside], NO_LIMITS, now);
+    assert.equal(snap.burnCostPerHour, 50);
+    // 100 input tokens an entry.
+    assert.equal(snap.burnTokensPerHour, 200);
+  });
+
+  it("is zero when everything is an hour old", () => {
+    const snap = buildSnapshot([entry(now - 3_600_000 - 1, 10)], NO_LIMITS, now);
+    assert.equal(snap.burnCostPerHour, 0);
+    assert.equal(snap.burnTokensPerHour, 0);
+  });
+});
+
+/**
  * Calendar bucketing, which fails silently in three ways that all render as a
  * perfectly ordinary table.
  *
