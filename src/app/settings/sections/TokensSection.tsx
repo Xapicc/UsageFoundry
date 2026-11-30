@@ -9,12 +9,12 @@ import { Section, SettingRow } from "../_components/FormPrimitives";
 /**
  * Mirrors `readGuard.CLI_MAX_READ_TOKENS`, which the route clamps to.
  *
- * Copied rather than imported for the reason `FIVE_HOURS_MS` above is: this
- * file is `"use client"`, and `readGuard.ts` reaches `node:fs` and the
- * database. What it says is a fact about Claude Code rather than about this
- * app — the CLI's own file-reading limit, past which a whole read is refused
- * with the same advice — so the number moving is the CLI's business and the
- * route is where the two would be reconciled.
+ * Copied rather than imported for the reason `FIVE_HOURS_MS` in
+ * `_components/text.tsx` is: this file is `"use client"`, and `readGuard.ts`
+ * reaches `node:fs` and the database. What it says is a fact about Claude
+ * Code rather than about this app — the CLI's own file-reading limit, past
+ * which a whole read is refused with the same advice — so the number moving
+ * is the CLI's business and the route is where the two would be reconciled.
  */
 const CLI_MAX_READ_TOKENS = 25_000;
 

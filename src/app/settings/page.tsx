@@ -611,7 +611,7 @@ export default function SettingsPage() {
               // decides how much of the pane the map costs. The count is not
               // the argument, which is why this no longer states one: it said
               // "ten" while `SECTIONS` held eleven, the same drift
-              // `findFields` records above.
+              // `findFields` records in `_components/pageChrome.ts`.
               // `shadow-e1` is gone from here because `SEGMENT` carries it on
               // the selected state, which is the whole of what it is for.
               className={`uf-segment ui-transition inline-flex min-h-[var(--control-h)] max-md:min-h-11 items-center rounded-sm border px-2.5 text-xs font-medium no-underline hover:no-underline ${
