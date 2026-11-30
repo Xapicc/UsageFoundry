@@ -4,6 +4,7 @@
 import { NextResponse } from "next/server";
 import {
   DEPENDENCY_EDGES,
+  activeRuns,
   createRun,
   currentSnapshot,
   dependenciesOf,
@@ -14,6 +15,7 @@ import {
   queueBlockerOf,
   queueBlockers,
   queuePosition,
+  queuePositions,
   type DependencyEdge,
   type RunDependencyInput,
 } from "../../../lib/orchestrator";
@@ -117,10 +119,18 @@ export async function GET(req: Request) {
   });
   const rows = page.rows;
   const deps = dependenciesOf(rows.map((r) => r.id));
+  // The queue's one read, shared by the walk and the positions below: each
+  // used to take it on its own, and the positions used to take it once per row.
+  // `activeRuns` is synchronous, so holding the read widens nothing the
+  // no-`await` claim window already allows.
+  const live = activeRuns();
   // One walk for the page. It is over every active run whatever this page holds,
   // and it is the only thing that knows a queued run is short of a slot rather
   // than short of its folder.
-  const blockers = queueBlockers();
+  const blockers = queueBlockers(live);
+  // The same number for every queued run over the read above, rather than
+  // `queuePosition` once per row re-reading the queue a hundred times.
+  const positions = queuePositions(live);
   const runs: RunListItemDTO[] = rows.map((r) => {
     const { mountId, mountLabel, relPath } = describeFolder(r.folder);
     // Dropped rather than shipped and ignored. `budget` is the whole normalised
@@ -158,7 +168,7 @@ export async function GET(req: Request) {
       mountLabel,
       relPath,
       dependsOn: deps.get(r.id) ?? [],
-      queuePosition: r.status === "queued" ? queuePosition(r.id) : undefined,
+      queuePosition: r.status === "queued" ? (positions.get(r.id) ?? 0) : undefined,
       queueBlocker: r.status === "queued" ? blockers.get(r.id) : undefined,
     };
   });

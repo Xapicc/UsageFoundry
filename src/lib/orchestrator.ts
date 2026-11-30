@@ -5843,11 +5843,8 @@ export function walkQueue(
     return { promote: [], blocked };
   }
 
-  // One key per run, because the ahead-count below reads every other queued
-  // run's folder and `conflictKey` is a walk of the mount topology.
-  const keys = new Map<string, ConflictKey>(
-    runs.map((r) => [r.id, conflictKey(workDirOf(r))]),
-  );
+  // One key per run, for the reason `aheadKeys` states.
+  const keys = aheadKeys(runs);
 
   const reserved: ConflictKey[] = runs
     .filter((r) => r.status === "running")
@@ -5905,12 +5902,26 @@ export function walkQueue(
 }
 
 /**
+ * The one map `aheadForFolder` reads: every row's folder reduced to its
+ * conflict key.
+ *
+ * One place, because `conflictKey` is a walk of the mount topology and a map
+ * built twice is how the number a page shows could stop agreeing with the walk
+ * that promotes the queue.
+ */
+function aheadKeys(runs: readonly QueueMember[]): Map<string, ConflictKey> {
+  return new Map<string, ConflictKey>(
+    runs.map((r) => [r.id, conflictKey(workDirOf(r))]),
+  );
+}
+
+/**
  * How many queued runs are ahead of `self` **for its folder**.
  *
- * One definition, shared by the walk's `folder` blocker and by
- * `queuePosition`, so the reason and the number cannot disagree. Queued runs
- * only: the run currently holding the folder is not "ahead in line" — it is the
- * thing being waited on, which is what 0 means.
+ * One definition, shared by the walk's `folder` blocker, by `queuePosition`
+ * and by `queuePositions`, so the reason and the number cannot disagree.
+ * Queued runs only: the run currently holding the folder is not "ahead in
+ * line" — it is the thing being waited on, which is what 0 means.
  */
 function aheadForFolder(
   runs: readonly QueueMember[],
@@ -5985,17 +5996,41 @@ export function promoteQueued(): void {
  * that this number says nothing at all about a run the cap is holding, which is
  * what `queueBlockers` is for — read the blocker first, and this only under
  * `kind: "folder"`.
+ *
+ * One run at a time, for the callers that hold one row: the admission
+ * response and the run page. A list holds many of them, and `queuePositions`
+ * is this same count over one read rather than one per row.
  */
 export function queuePosition(id: string): number {
   const runs = activeRuns();
   const self = runs.find((r) => r.id === id);
   if (!self) return 0;
 
-  return aheadForFolder(
-    runs,
-    self,
-    new Map(runs.map((r) => [r.id, conflictKey(workDirOf(r))])),
-  );
+  return aheadForFolder(runs, self, aheadKeys(runs));
+}
+
+/**
+ * The one number for every queued run, over one read of the queue.
+ *
+ * `queuePosition` is this for the callers that hold one row. The runs list
+ * holds a hundred of them and used to ask per row, so each row re-ran
+ * `activeRuns()` and rebuilt the keys map — the read this route already takes
+ * for `queueBlockers`. This is the same `aheadForFolder` over the same keys
+ * map, so the two cannot disagree; the read is the argument so the route can
+ * hand the one it already took to both, and absent it takes `activeRuns()` —
+ * one query, synchronously, with no `await` to widen.
+ */
+export function queuePositions(runs: readonly QueueMember[] = activeRuns()): Map<
+  string,
+  number
+> {
+  const keys = aheadKeys(runs);
+  const out = new Map<string, number>();
+  for (const r of runs) {
+    if (r.status !== "queued") continue;
+    out.set(r.id, aheadForFolder(runs, r, keys));
+  }
+  return out;
 }
 
 /**
@@ -6003,10 +6038,16 @@ export function queuePosition(id: string): number {
  *
  * Walked once and handed round rather than asked per row: the walk is over the
  * whole install either way, and a list route holds a hundred of them.
+ *
+ * The read is the argument for the route that takes it for `queuePositions`
+ * too: one `activeRuns()` handed to both rather than two of the same query,
+ * and the default keeps every one-row caller exactly where it was.
  */
-export function queueBlockers(): Map<string, QueueBlockerDTO> {
+export function queueBlockers(
+  runs: readonly QueueMember[] = activeRuns(),
+): Map<string, QueueBlockerDTO> {
   const { maxConcurrentRuns, maxConcurrentLocalRuns } = getSettings();
-  return walkQueue(activeRuns(), maxConcurrentRuns, newWorkPaused(), maxConcurrentLocalRuns)
+  return walkQueue(runs, maxConcurrentRuns, newWorkPaused(), maxConcurrentLocalRuns)
     .blocked;
 }
 
