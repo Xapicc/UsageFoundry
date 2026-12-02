@@ -251,7 +251,7 @@ it adds no MCP field either). A stack also may not set `OPENAI_*` (`proposals/Cu
 | | Unknown | Would change | Settles it |
 |---|---|---|---|
 | U1 | Can the app container reach a server on the Mac host, and at which name? | Whether any in-app option works at all | On the host: `docker compose exec <service> sh -c 'getent hosts host.docker.internal; curl -s http://host.docker.internal:8080/v1/models'` with `llama-server --host 0.0.0.0` running |
-| U2 | Does the CLI sandbox wrap a stdio MCP server? | Whether a stdio local agent is contained | `docs/verification.md` Q3's experiment, with a stdio server that writes outside the run's write set |
+| U2 | Does the CLI sandbox wrap a stdio MCP server? | Whether a stdio local agent is contained | `docs/verification/security-and-sandboxing-cli-sandbox.md`'s Q3 experiment (`docs/verification.md` at `c8c3b5d87`, before the 2026-09-27 split), with a stdio server that writes outside the run's write set |
 | U3 | Does `acceptEdits` under `-p` permit an `mcp__…` tool with no `--allowedTools` entry? | Whether a run can call the tool at all without an argv change | One cycle with a trivial HTTP MCP server and `taskboardForRuns` off; read the `tool_error` rows |
 | U4 | Does Claude Code send `tool_progress` for an MCP call? | Whether the run page shows a live clock for it | Same cycle, a tool that sleeps 90 s; grep the stream for `tool_progress` |
 | U5 | Prefill and decode on the operator's own machine | Every latency figure here | `llama-bench -p 2048,16384 -n 256` with the chosen model, or time one 16k-token request with `curl` |

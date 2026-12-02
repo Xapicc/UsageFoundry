@@ -158,8 +158,9 @@ evicted and the trail is shorter than its whole history, which is
 `/api/mcp` is not at the top of the second query, this proposal's correction to
 G4 is wrong and the rate driver is something else. The third query is the one
 figure nobody has: **how many days 20,000 rows buys.**
-`docs/verification.md` already lists "the audit trail on a real database" among
-the things not verified by hand.
+`docs/verification/run-lifecycle.md` already lists "the audit trail on a real
+database" among the things not verified by hand (`docs/verification.md` at
+`ffe6687`, before the 2026-09-27 split).
 
 ## §5 — Repositories per mount
 

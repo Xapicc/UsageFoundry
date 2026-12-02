@@ -59,8 +59,9 @@ things the conventions never had an opinion about.
 > reads its own parameters and ships `total`/`offset`/`limit`; the 24-hour bucket
 > boundary is a third clock shared by both sides), `docs/agent/testing.md` (what
 > the three pure functions' tests earned), `docs/runs.md` (the operator's half)
-> and `docs/verification.md` (the SQLite figures, and the six things only a
-> browser can confirm).
+> and `docs/verification/interface-run-pages.md` (the SQLite figures, and the
+> six things only a browser can confirm; `docs/verification.md` at `a34e56b`,
+> before the 2026-09-27 split).
 >
 > **What is still true of this row.** The four-second poll
 > (`src/app/runs/page.tsx:642`) still asks `/api/runs` with no parameters
@@ -161,7 +162,8 @@ limit is discovered at the moment it starts mattering.
 > **Where the reasoning now lives:** `docs/agent/conventions.md` (quick open's
 > typed text is a third read, not a filter over the first; and it reads the list
 > DTOs through an unchecked `jsonRequest` cast), `docs/runs.md` and
-> `docs/verification.md`.
+> `docs/verification/interface-pages-and-api.md` (`docs/verification.md` at
+> `a34e56b`, before the 2026-09-27 split).
 
 `src/components/shell/QuickOpen.tsx:82-83`:
 
@@ -296,7 +298,8 @@ from the unreadable `DATA_DIR`.
 > **Where the reasoning now lives:** `docs/agent/conventions.md` (the filter reads
 > the event, never the rendered voice), `docs/agent/testing.md` (what
 > `matchesLogFilter`/`logFilterActive` earned), `docs/runs.md` and
-> `docs/verification.md`.
+> `docs/verification/interface-run-pages.md` (`docs/verification.md` at
+> `a34e56b`, before the 2026-09-27 split).
 
 Neither `src/components/ui/Log.tsx` nor `src/components/RunOutput.tsx` contains
 a filter input, a search box or a level selector. The log is scroll-only.
@@ -459,7 +462,8 @@ scope here is broader than any one issue.
 >
 > **Where the reasoning now lives:** `docs/agent/conventions.md` (the corpus is
 > the rendered page; the prompt is gated on `dirty`), `docs/install.md` (the
-> operator's half) and `docs/verification.md`.
+> operator's half) and `docs/verification/interface-pages-and-api.md`
+> (`docs/verification.md` at `a34e56b`, before the 2026-09-27 split).
 
 `src/app/settings/page.tsx` is 3,502 lines and declares nine `SECTIONS` at
 `:100-111`, navigated by chips at `:1857`. There is no search input on the page.

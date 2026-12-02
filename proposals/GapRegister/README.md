@@ -152,8 +152,10 @@ G1–G4, or M2 and M6.** Twelve of the twenty rows are exactly as surveyed and
 four more are half closed, which is why this directory is not renamed. The
 invariants behind the frontend four moved to `docs/agent/conventions.md` and
 `docs/agent/testing.md`, the operator's half to `docs/runs.md` and
-`docs/install.md`, and what a person still has to open and click to
-`docs/verification.md`; the landing three are in
+`docs/install.md`, and what a person still has to open and click to the
+*Not yet verified by hand* sections under `docs/verification/`
+(`docs/verification.md` at `66fdbab`, before the 2026-09-27 split); the landing
+three are in
 `docs/agent/isolation-and-landing.md` and `docs/agent/run-lifecycle.md`, and
 **none of the three has an operator-facing doc yet**, because none of them has a
 surface for an operator to be told about. The webhook is the exception and has
@@ -474,8 +476,10 @@ Re-run on `a34e56b`, the head of the branch carrying the four fixes:
 and 82 more assertions — none of them about anything that renders, which is
 [F5](01-frontend.md#f5-nothing-that-renders-is-checked-by-anything)'s point after roughly 900 more lines of interactive page
 code. **No browser was opened and no container was started for any of that work,
-at any viewport**; `docs/verification.md`'s "Not yet verified by hand" list is
-where that is recorded and it is the list to work through.
+at any viewport**; `docs/verification.md`'s "Not yet verified by hand" list (at
+`a34e56b`, before the 2026-09-27 split; now the *Not yet verified by hand*
+sections under `docs/verification/`) is where that is recorded and it is the
+list to work through.
 
 ### The `66fdbab` refresh, 2026-09-06
 

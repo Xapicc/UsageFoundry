@@ -107,8 +107,9 @@ a model composed rather than a person.
 ## How long 20,000 rows lasts — arithmetic, and honest about its inputs
 
 Not measured. `DATA_DIR` is unreadable to the agent uid, so the live table could
-not be counted, and `docs/verification.md`'s "Not yet verified by hand" list
-already names "the audit trail on a real database" — so it is unmeasured by the
+not be counted, and `docs/verification/run-lifecycle.md`'s "Not yet verified by
+hand" list already names "the audit trail on a real database" (`docs/verification.md`
+at `ffe6687`, before the 2026-09-27 split) — so it is unmeasured by the
 project too, and G4 said so.
 
 The arithmetic that can be done here rests on one measured figure from a

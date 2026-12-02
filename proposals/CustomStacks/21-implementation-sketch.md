@@ -30,10 +30,12 @@ every persistence claim below was reasoned rather than observed.
 
 > **All six shipped on 2026-09-12** — the probe and phases 1 to 5 — against a
 > real install with Docker. Each phase carries a note saying what it deviated
-> from and why; `docs/verification.md` carries what was measured and what was
-> not, and the one thing still owed is `07-option-make-it-runnable.md` §10: a
-> real work cycle invoking a stack's tool. Read the notes before the text under
-> them, which is the plan rather than the record.
+> from and why; `docs/verification/security-and-sandboxing-stacks.md` carries
+> what was measured and what was not (`docs/verification.md` at `fd07353`,
+> before the 2026-09-27 split), and the one thing still owed is
+> `07-option-make-it-runnable.md` §10: a real work cycle invoking a stack's tool.
+> Read the notes before the text under them, which is the plan rather than the
+> record.
 
 ---
 
@@ -586,7 +588,8 @@ install with a few stacks, which is the trap
 proposal is promoted by implementing it and moving its reasoning into those two
 places."* Documenting a mechanism before it exists is how `docs/` drifts, and
 `CLAUDE.md` says `docs/verification.md`'s *Not yet verified by hand* list *"must
-stay honest"*.
+stay honest"* (`docs/verification.md` at `68a8aa7`, before the 2026-09-27 split;
+the list is now each area file's, under `docs/verification/`).
 
 ### What the operator can see
 

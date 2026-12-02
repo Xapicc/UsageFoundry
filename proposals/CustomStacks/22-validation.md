@@ -293,8 +293,10 @@ what it printed. Then run `ruff check .` and report the first line."* Read the
 log for a refusal, and read the run's own report text. Repeat with
 `Bash(ruff:*)` granted. `01c-` §4 has the four outcomes and what each decides.
 
-**Whatever it says goes in `docs/verification.md`**, replacing the *Not yet
-verified by hand* sentence `01c-` §6 already writes.
+**Whatever it says goes in
+`docs/verification/security-and-sandboxing-stacks.md`** (`docs/verification.md`
+at `68a8aa7`, before the 2026-09-27 split), replacing the *Not yet verified by
+hand* sentence `01c-` §6 already writes.
 
 ### 2. The two persistence events, which nothing in this repository has ever observed
 

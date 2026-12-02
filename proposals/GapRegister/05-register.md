@@ -121,10 +121,11 @@ Closed in half, and each half is named because the other one stands:
   repository whose branch the app pushed itself. The refusal before a remote
   existed, the offer once one did, the withdrawal of the button afterwards and
   the honest 400 on a second press were all exercised in the same pass;
-  `docs/verification.md` carries the account, including the three things it
-  still does not establish (the run row was seeded rather than produced by the
-  loop, `landVerifyCommand` was empty so the gate in front of delivery did not
-  run, and the id in the body is a fixture artefact).
+  `docs/verification/git-and-review.md` carries the account
+  (`docs/verification.md` at `66fdbab`, before the 2026-09-27 split), including
+  the three things it still does not establish (the run row was seeded rather
+  than produced by the loop, `landVerifyCommand` was empty so the gate in front
+  of delivery did not run, and the id in the body is a fixture artefact).
 
 **[B3](02-backend-logic.md#b3-a-chat-turn-exists-nowhere-durable-until-the-child-exits), [F3](01-frontend.md#f3-a-chat-turn-renders-nothing-until-it-finishes-the-run-path-streams) and [B4](02-backend-logic.md#b4-the-install-ceiling-is-checked-once-per-chat-turn-before-it-and-a-turn-has-no-cap) closed together, which is
 what [06-recommendation.md](06-recommendation.md#file-an-issue-do-not-survey-it) said they were: one mechanism, three
@@ -196,8 +197,9 @@ the tree shows, the tree is what is written here.
   Chromium records as a failed resource, and the page was left alone
   deliberately. `68ef0f1`'s commit message is the only place that says so —
   `docs/verification.md` gained no entry for the pass ever having been run, and
-  its paragraph at `:6124` still reads as though the smoke pass were
-  hypothetical.
+  its paragraph at `:6124` (`a21beaa`, before the 2026-09-27 split; the smoke
+  pass's record is now `docs/verification/interface-smoke-pages.md`) still reads
+  as though the smoke pass were hypothetical.
 - **[B2](02-backend-logic.md#b2--nothing-builds-or-tests-a-branch-before-it-is-merged-and-the-setting-that-looks-like-it-does-has-one-reader)/[M4](04-missing-features.md#m4--nothing-verifies-a-branch-before-it-is-merged)**
   — **the second half closed, by renaming rather than by wiring.** The row's
   standing complaint was that `resolveVerifyTools` sounded like a verify gate and

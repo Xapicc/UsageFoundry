@@ -46,9 +46,11 @@ what that place is for.
 ## What stands in for it now
 
 `docs/verification.md`, which is 5,782 lines and holds **33 entries** on its
-*"Not yet verified by hand"* list. It is the honest record and it is also the
-measurement of the gap: a prose list that long is a backlog of things somebody
-intended to look at.
+*"Not yet verified by hand"* list (at `c506a3ae`, before the 2026-09-27 split;
+the list is now the *Not yet verified by hand* sections under
+`docs/verification/`, 458 entries at `d91d9ba1`). It is the honest record and it
+is also the measurement of the gap: a prose list that long is a backlog of things
+somebody intended to look at.
 
 Six controls were added on the day this survey was written and **none of them
 has been rendered in a browser** — the `landVerifyCommand` field, the Backups

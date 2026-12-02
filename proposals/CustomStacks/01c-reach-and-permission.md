@@ -241,9 +241,11 @@ the single variable and settle it: the grant is necessary and sufficient. What
 they do not exercise is the rest of the spawn path — the `--settings` file
 `cycleInvocation.ts:1300` writes, the appended system prompt, the plugin
 directory, the taskboard MCP config and the agent uid together — so the sentence
-that belongs in `docs/verification.md`'s *Not yet verified by hand* list is now
-the narrower one: *whether a real work cycle at `acceptEdits`, with every one of
-those in play, invokes a stack's binary under the projected grant;*
+that belongs in `docs/verification/security-and-sandboxing-stacks.md`'s *Not yet
+verified by hand* section (`docs/verification.md` at `baf051d`, before the
+2026-09-27 split) is now the narrower one: *whether a real work cycle at
+`acceptEdits`, with every one of those in play, invokes a stack's binary under
+the projected grant;*
 `07-option-make-it-runnable.md` §10 is the measurement.
 
 **The design did not depend on the answer**, which was the point of assuming the

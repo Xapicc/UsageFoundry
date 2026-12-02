@@ -142,9 +142,10 @@ Stated in advance, so it cannot be reinterpreted afterwards.
   the composite cases (the ring and the Oklab tone lines), which are the ones a
   person genuinely cannot check by eye.
 - **Nobody ever runs check 3.** This is the likeliest failure and the one worth
-  naming. `docs/verification.md`'s "Not yet verified by hand" list already
-  carries narrow-viewport entries from a previous pass, and `CLAUDE.md` says that
-  list "must stay honest". If Options B and D land and check 3 is never done, the
-  honest record is that four ratios were repaired by arithmetic and nobody looked
-  at the result, and that sentence belongs in `docs/verification.md` rather than
-  in nobody's head.
+  naming. `docs/verification/interface-narrow-viewports.md`'s "Not yet verified
+  by hand" list already carries narrow-viewport entries from a previous pass
+  (`docs/verification.md` at `b1acfec93`, before the 2026-09-27 split), and
+  `CLAUDE.md` says that list "must stay honest". If Options B and D land and
+  check 3 is never done, the honest record is that four ratios were repaired by
+  arithmetic and nobody looked at the result, and that sentence belongs in
+  `docs/verification/interface-narrow-viewports.md` rather than in nobody's head.

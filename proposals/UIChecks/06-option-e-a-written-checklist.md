@@ -6,10 +6,12 @@ and the only one that reaches class E.
 ## What it is
 
 `docs/verification.md` already holds **33 entries** on its *"Not yet verified by
-hand"* list, several of them narrow-viewport claims, and its own header calls
-that list the thing that "must stay honest". This option turns the list from a
-backlog into a **procedure**: a numbered pass somebody performs before a
-release, page by page, at two widths, with what to look at written down.
+hand"* list (at `c506a3ae`, before the 2026-09-27 split; the list is now the
+*Not yet verified by hand* sections under `docs/verification/`), several of them
+narrow-viewport claims, and its own header calls that list the thing that "must
+stay honest". This option turns the list from a backlog into a **procedure**: a
+numbered pass somebody performs before a release, page by page, at two widths,
+with what to look at written down.
 
 ## What it buys
 
