@@ -4463,6 +4463,70 @@ export interface PluginsReportDTO {
   problems: PluginProblemDTO[];
 }
 
+/** One commit GitHub has and the running build may not. */
+export interface UpdateCommitDTO {
+  commit: string;
+  author: string;
+  date: string;
+  subject: string;
+}
+
+/** What GitHub's own checks said about a commit. Absent is "not known", never "passed". */
+export interface UpdateCheckDTO {
+  total: number;
+  pending: number;
+  failed: string[];
+}
+
+/** What the host's updater last read. Null commits are ones it cannot know. */
+export interface UpdateReadingDTO {
+  remote: string;
+  branch: string;
+  checkedAt: number;
+  checkError: string | null;
+  /** Null for a build made by hand, which records no commit. */
+  running: string | null;
+  runningBuiltAt: string | null;
+  target: string | null;
+  /** Null while `running` is. */
+  behind: number | null;
+  commits: UpdateCommitDTO[];
+  checks: UpdateCheckDTO | null;
+  blocked: string | null;
+  approvals: string[];
+  approveCommand: string;
+}
+
+export interface UpdateCurrentDTO {
+  id: string;
+  commit: string;
+  phase: string;
+  detail: string;
+  startedAt: number;
+}
+
+export interface UpdateHistoryDTO {
+  id: string;
+  commit: string;
+  outcome: string;
+  detail: string;
+  backup: string | null;
+  at: number;
+}
+
+export interface UpdatesDTO {
+  /** Why this install cannot update itself at all. */
+  unavailable: string | null;
+  connected: boolean;
+  lastSeen: number | null;
+  reading: UpdateReadingDTO | null;
+  current: UpdateCurrentDTO | null;
+  history: UpdateHistoryDTO[];
+  pending: { commit: string; interrupt: boolean; go: boolean; cancelled: boolean } | null;
+  inFlight: { cycles: number; assists: number; lands: number };
+  queued: number;
+}
+
 /**
  * Its own payload rather than a block on `SettingsDTO` because the two answer
  * different questions — the settings are the horizons, this is what is on disk

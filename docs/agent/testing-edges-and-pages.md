@@ -51,6 +51,14 @@ Units that are about no test file in the tree:
 |---|---|
 | `piTask.test.ts` |  |
 
+## [Updating from GitHub](testing/updates.md)
+
+| Test file | Also in |
+|---|---|
+| `updaterScript.test.ts` |  |
+| `updates.test.ts` |  |
+| `src/app/settings/_components/updatesView.test.ts` |  |
+
 ## [mgvault in a local cycle](testing/local-mgvault.md)
 
 | Test file | Also in |

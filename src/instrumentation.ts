@@ -294,6 +294,12 @@ export async function register() {
       const { startRetentionSweeper } = await import("./lib/retention");
       startRetentionSweeper();
 
+      // Behind the claim because it sets and lifts the hold on new work, and
+      // after the reconcilers because lifting it starts whatever they left
+      // queued. An update that restarted this process is settled by it.
+      const { startUpdates } = await import("./lib/updates");
+      startUpdates();
+
       // And the model list's one unattended writer. Behind the same claim
       // because a check writes the catalogue every run is validated against,
       // and two processes doing that would each record ids the other then

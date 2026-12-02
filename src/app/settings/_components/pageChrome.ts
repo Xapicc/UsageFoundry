@@ -26,6 +26,7 @@ const SECTIONS = [
   { id: "knowledge", label: "Knowledge base" },
   { id: "dreaming", label: "Dreaming" },
   { id: "storage", label: "Storage" },
+  { id: "updates", label: "Updates" },
   { id: "prompts", label: "Prompts" },
 ];
 

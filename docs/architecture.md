@@ -266,6 +266,9 @@ src/lib/
   stacks.ts        the receipts the boot-time stack applier wrote, typed and
                    validated. A reader: what a stack installs is decided by a
                    file on the host and applied before the server starts
+  updates.ts       what the app asks the host's updater for, and when it says
+                   the restart may happen. It replaces nothing itself:
+                   scripts/updater/uf_updater.py does, on the host
 src/app/api/       usage · account · runs · branches · projects · calibrate ·
                    settings · folders · chat · mcp · workflows · knowledge · tools
 ```

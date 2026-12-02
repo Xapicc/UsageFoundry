@@ -29,6 +29,7 @@ import { ToolsSection } from "./sections/ToolsSection";
 import { KnowledgeSection } from "./sections/KnowledgeSection";
 import { DreamingSection } from "./sections/DreamingSection";
 import { StorageSection } from "./sections/StorageSection";
+import { UpdatesSection } from "./sections/UpdatesSection";
 
 export default function SettingsPage() {
   const [s, setS] = useState<SettingsDTO | null>(null);
@@ -678,6 +679,8 @@ export default function SettingsPage() {
       <StorageSection
         storage={storage} storageError={storageError} effective={effective} patch={patch} isEdited={isEdited}
       />
+
+      <UpdatesSection />
 
       <PromptsSection
         effective={effective} patch={patch} isEdited={isEdited} movedCount={movedCount} openAtLoad={openAtLoad}

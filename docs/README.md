@@ -11,6 +11,8 @@
   workflow and every schedule is one file in one volume with no second copy.
   How to snapshot it while runs are working, how to put it back, and why `cp`
   is not a backup here.
+- **[Updating from GitHub](updating.md)** — Settings › Updates, the program on
+  the host that does it, what needs approving in a terminal, and going back.
 - **[Limits and accuracy](limits-and-accuracy.md)** — the two unrelated things
   called "your Anthropic limits", what the subscription view cannot see, where
   percentages come from, and how exact each figure is. **Read this before

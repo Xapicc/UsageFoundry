@@ -109,7 +109,32 @@
   spend reached the row. Caveat: one cycle per run, so no resume, and nothing
   below was read off them.
 
+- **Settings › Updates against real Docker, 2026-12-01.** OrbStack 29.8.2, Compose
+  5.5.0, Python 3.9.6, in a throwaway project built from the working tree, its
+  remote a local repository. Update done in 55 s with a warm build cache, the hold
+  lifted by the new process. With work in flight (one more in the count while a file
+  existed, not a run): held, and waited until it was gone. Cancelled in that wait: the
+  hold lifted, nothing changed. A version whose entrypoint exits: rolled back in 10 s,
+  its image removed. An added `cap_add`: refused, then installed after `approve`. The updater killed while the
+  app was starting: settled as done. `rollback`: healthy on the earlier image. As
+  uid 1000, reading `status.json`, writing `request.json` and listing `/data` were
+  each refused. The page at 1280 and 390 px: no console error, no sideways scroll.
+
+- **The updater's check against this install, read-only, 2026-12-01.** Against the
+  real container and `.env`, the saved settings matched; GitHub's `687940b6` was
+  refused as a version without the updater.
+
 ## Not yet verified by hand
+
+- **The updater under launchd.** `install` was run with the launchd step bypassed.
+  `python3 scripts/updater/uf_updater.py install`, then
+  `launchctl print gui/$UID/com.usagefoundry.updater` and the page's *Running* row.
+
+- **An update that waits for, or stops, a real run.** The wait was measured with a
+  faked count. Start a run, press Update, and read that the run ends by itself and
+  that the next one starts after the restart; then again with the switch on.
+
+- **An update on a Linux host**, where bind mounts keep their owner.
 
 - **That a rename from a namespace where the mount is absent goes through**
   (board task `7662bc8a`). Since Linux 3.18 `rename` is `EBUSY` only where

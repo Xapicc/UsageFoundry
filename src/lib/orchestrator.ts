@@ -13183,6 +13183,16 @@ export function trackLand(): () => void {
 }
 
 /**
+ * What a restart right now would cut off, in the sets `shutdownRuns` waits on.
+ *
+ * Counted from those rather than from run statuses, because a review, a chat
+ * turn and a land are none of them a run and a restart ends each the same way.
+ */
+export function workInFlight(): { cycles: number; assists: number; lands: number } {
+  return { cycles: runLoops.size, assists: assistProcs.size, lands: landsInFlight.size };
+}
+
+/**
  * Rows whose cycle was in flight when everything stopped.
  *
  * `active_started_at` is what makes this answerable from outside `startRun`'s
