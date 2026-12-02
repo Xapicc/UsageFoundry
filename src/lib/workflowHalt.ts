@@ -3,8 +3,10 @@
  *
  * The door `workflows.ts` walks: which members a cause reaches, in what order
  * and with what action, and the report it writes. Nothing here opens a
- * transaction; `workflows.ts` keeps the door itself and re-exports all of
- * this, so the split is invisible to importers.
+ * transaction; `workflows.ts` keeps the door itself and re-exports what its
+ * callers use, not all of this: the two helpers it keeps for itself —
+ * `instanceIsOpen`, `LIVE_STATUSES` — are importable here, not from
+ * `workflows.ts`.
  */
 
 import { type RunStatus } from "./orchestrator";
