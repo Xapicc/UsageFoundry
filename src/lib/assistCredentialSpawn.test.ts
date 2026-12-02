@@ -14,7 +14,7 @@ import type { ReviewRow } from "./review";
  * `assistCredentialPipes` right, every pure test green, and a reviewer's or
  * validator's `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` in an
  * environment that a committed `envlnk -> /proc/self/environ` and one `grep -R`
- * read back (`docs/agent/security/assist-read-boundary.md`). The assist still
+ * read back (`docs/agent/security/assist-credentials.md`). The assist still
  * completes, so nothing else notices.
  *
  * Driven through `startAssist` with a stand-in `claude` that writes down, from

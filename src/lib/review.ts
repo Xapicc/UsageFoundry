@@ -2104,7 +2104,7 @@ export function reviewEnv(): NodeJS.ProcessEnv {
  * under `CLAUDE_CODE_USE_GATEWAY`, without which a judge handed the token that
  * way was not signed in, and that mode sends a different request and refuses
  * a plain-`http` base URL that is not localhost.
- * `docs/agent/security/assist-read-boundary.md` has what is left.
+ * `docs/agent/security/assist-credentials.md` has what is left.
  */
 const ASSIST_CREDENTIAL_PIPES = [
   ["ANTHROPIC_API_KEY", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"],
@@ -2180,7 +2180,7 @@ const AWS_KEY_NAMES = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSIO
  * client its key or its token, and the alternative each offers,
  * `ANTHROPIC_CUSTOM_HEADERS`, is a variable too. So under its switch a judge
  * keeps it where its `Bash` can read it back, and that is left open
- * (`docs/agent/security/assist-read-boundary.md`).
+ * (`docs/agent/security/assist-credentials.md`).
  *
  * The five Azure variables are `DefaultAzureCredential`'s, which the CLI
  * builds for a judge only under Foundry and only with neither Foundry
@@ -2219,7 +2219,7 @@ const ENV_ONLY_PROVIDER_CREDENTIALS = [
  * app's own names. Read out of 2.1.319's `ci` array, ninety-six names, less
  * the thirty-one that are not this list's: the provider credentials, which
  * `ASSIST_CREDENTIAL_PIPES` and the list above scope or which are left open
- * (`docs/agent/security/assist-read-boundary.md`), `ANTHROPIC_CUSTOM_HEADERS`
+ * (`docs/agent/security/assist-credentials.md`), `ANTHROPIC_CUSTOM_HEADERS`
  * and `ANTHROPIC_IDENTITY_TOKEN` among the open ones because each signs a judge
  * in under no switch; the AWS keys, served instead; and the names whose value is
  * a path or an endpoint a provider signs in through, such as
@@ -2233,7 +2233,7 @@ const ENV_ONLY_PROVIDER_CREDENTIALS = [
  * command in front of Land and this app's git can need a registry token, and
  * a judge never does. What it costs is a resolver's granted command that
  * wanted one, such as an `npm publish` or an install from a private registry
- * (`docs/agent/security/assist-read-boundary.md`). A name the CLI does not
+ * (`docs/agent/security/assist-credentials.md`). A name the CLI does not
  * list, such as `NPM_TOKEN`, still reaches a judge; a pin bump re-reads `ci`.
  */
 const CREDENTIALS_NO_JUDGE_SIGNS_IN_WITH = [
