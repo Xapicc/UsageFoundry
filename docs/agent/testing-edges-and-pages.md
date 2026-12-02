@@ -45,6 +45,12 @@ Units that are about no test file in the tree:
 | `sendBackTasks.test.ts` |  |
 | `src/app/api/runs/[id]/agent-cost/route.test.ts` |  |
 
+## [A local cycle's prompts after a compaction](testing/local-task.md)
+
+| Test file | Also in |
+|---|---|
+| `piTask.test.ts` |  |
+
 ## [mgvault in a local cycle](testing/local-mgvault.md)
 
 | Test file | Also in |

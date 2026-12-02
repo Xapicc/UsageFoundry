@@ -10282,6 +10282,7 @@ describe("buildPiArgs", () => {
     sessionFile: null,
     appendFile: "/p/cycles/abc/append-system-prompt.md",
     gateFile: "/p/cycles/abc/uf-gate.js",
+    taskFile: "/p/cycles/abc/uf-task.js",
     mcp: true,
   };
   const base = {
@@ -10306,7 +10307,7 @@ describe("buildPiArgs", () => {
       "--session-dir", "/p/sessions",
       "--provider", "uf-local", "--model", "qwen3",
       "--thinking", "medium",
-      "-ne", "-e", "/p/cycles/abc/uf-gate.js", "-e", "builtin:mcp",
+      "-ne", "-e", "/p/cycles/abc/uf-gate.js", "-e", "/p/cycles/abc/uf-task.js", "-e", "builtin:mcp",
       "-ns", "-np",
       "--tools", "read,bash,edit,write,grep,find,ls,mcp__uf__*",
       "--append-system-prompt", "/p/cycles/abc/append-system-prompt.md",

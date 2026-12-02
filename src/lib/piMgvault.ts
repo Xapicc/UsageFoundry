@@ -23,6 +23,9 @@ export const MGVAULT_SERVER = "mgvault";
 /** What every mgvault tool is named by in a Pi cycle (Pi's mcp.md: `mcp__<server>__<tool>`). */
 export const PI_MGVAULT_TOOL_PREFIX = `mcp__${MGVAULT_SERVER}__`;
 
+/** The custom entry a compaction's index is kept under, in the session and never in the model's context. */
+export const PI_MGVAULT_INDEX_ENTRY = "uf-mgvault";
+
 /** Far above any real one; what is read is a file an agent may have written. */
 const MAX_CONFIG_BYTES = 65_536;
 
@@ -159,18 +162,21 @@ function failureOf(event, session) {
  * the plugin's hooks do for a Claude cycle, at Pi's events.
  *
  * - **SessionStart** is the first prompt of a cycle that starts a session: the
- *   project's index, as a message in the conversation. Never the appended
+ *   project's index, after the prompt in the same message. Never the appended
  *   system prompt, though it would be simpler: the index changes between two
  *   cycles, and Pi answers a resumed session whose prompt changed by appending
  *   the new one (`piAppendedPrompt`). A message stays where it was put. A
  *   resumed cycle registers and is given no second index.
- * - **UserPromptSubmit** is every prompt: the records that bear on it.
+ *   **Never a message of its own**: Pi starts a turn at any custom message, and
+ *   a compaction summarises the prompt apart from the work that answers it. In
+ *   the 7 sessions of 2026-11-30 to 12-01 whose first compaction split there,
+ *   every summary of the work said it had been given no task.
+ * - **UserPromptSubmit** is every prompt: the records that bear on it, in it.
  * - **PostToolUseFailure** is a failed tool's result, which gains the record.
- * - **After a compaction** the index and what was delivered are given again.
- *   Between two turns it steers, which puts it in the next request (measured:
- *   `triggerTurn: false` there put it one request late). Once the agent has
- *   ended it must not, since a steering message would start a turn in a cycle
- *   that had finished.
+ * - **After a compaction** the index and what was delivered are given again, on
+ *   the summary (`piTaskExtensionSource`'s reasons). Kept as a session entry, so
+ *   a later cycle's requests carry the same text and the prefix stays cached, and
+ *   read back by the compaction it belongs to, so one is never under another's.
  *
  * **No hook can fail a cycle or hold it long**: every request is bounded, and a
  * failure is one line on stderr, which is the run's log. Only the index says in
@@ -184,6 +190,7 @@ export function piMgvaultExtensionSource(o: { baseUrl: string; resumed: boolean 
     `const BASE_URL = ${JSON.stringify(o.baseUrl)};`,
     `const RESUMED = ${JSON.stringify(o.resumed)};`,
     `const TOOL_PREFIX = ${JSON.stringify(PI_MGVAULT_TOOL_PREFIX)};`,
+    `const INDEX_ENTRY = ${JSON.stringify(PI_MGVAULT_INDEX_ENTRY)};`,
     PI_MGVAULT_TEXT_SOURCE,
     PI_MGVAULT_HANDLERS_SOURCE,
     "",
@@ -255,17 +262,18 @@ const PI_MGVAULT_HANDLERS_SOURCE = String.raw`export default function (pi) {
     }
   };
   let started = false;
-  pi.on("before_agent_start", async (event, ctx) => {
-    const parts = [];
+  pi.on("input", async (event, ctx) => {
+    if (event.source === "extension" || event.streamingBehavior) return undefined;
+    const parts = [event.text];
     if (!started) {
       started = true;
       const where = place(ctx);
       await register(ctx, where, RESUMED ? "resume" : "startup");
       if (!RESUMED) parts.push(fenced(await index(where), 1500));
     }
-    if (event.messageType === "user") parts.push(await hook({ ...sessionOf(ctx), hook_event_name: "UserPromptSubmit", prompt: event.prompt }));
-    const content = parts.filter(Boolean).join("\n\n");
-    return content ? { message: { customType: "mgvault", content, display: false } } : undefined;
+    parts.push(await hook({ ...sessionOf(ctx), hook_event_name: "UserPromptSubmit", prompt: event.text }));
+    const text = parts.filter(Boolean).join("\n\n");
+    return text === event.text ? undefined : { action: "transform", text };
   });
   pi.on("tool_result", async (event, ctx) => {
     const failure = failureOf(event, sessionOf(ctx));
@@ -273,18 +281,20 @@ const PI_MGVAULT_HANDLERS_SOURCE = String.raw`export default function (pi) {
     const text = await hook(failure);
     return text ? { content: [...(event.content ?? []), { type: "text", text }] } : undefined;
   });
-  let running = false;
-  pi.on("agent_start", () => {
-    running = true;
-  });
-  pi.on("agent_end", () => {
-    running = false;
-  });
-  pi.on("session_compact", async (_event, ctx) => {
+  pi.on("session_compact", async (event, ctx) => {
     const where = place(ctx);
     const redelivered = await register(ctx, where, "compact");
     const content = fenced((await index(where)).trimEnd() + "\n" + redelivered, 3000);
-    if (content) pi.sendMessage({ customType: "mgvault", content, display: false }, running ? { deliverAs: "steer" } : { triggerTurn: false });
+    if (content) pi.appendEntry(INDEX_ENTRY, { compaction: event.compactionEntry.id, content });
+  });
+  pi.on("context", (event, ctx) => {
+    const summary = event.messages.find((message) => message.role === "compactionSummary");
+    if (!summary) return undefined;
+    const branch = ctx.sessionManager.getBranch();
+    const compaction = branch.findLast((entry) => entry.type === "compaction");
+    const kept = branch.findLast((entry) => entry.type === "custom" && entry.customType === INDEX_ENTRY && entry.data?.compaction === compaction?.id);
+    if (typeof kept?.data?.content === "string") summary.summary += "\n\n" + kept.data.content;
+    return undefined;
   });
   let firstRequestSeen = false;
   pi.on("before_provider_request", (event) => {

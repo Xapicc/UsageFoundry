@@ -2441,6 +2441,8 @@ export interface PiCycleArgs {
   appendFile: string | null;
   /** The gate extension in `agentDir`, or null when no pattern applies. */
   gateFile: string | null;
+  /** The task extension in `agentDir` (`piTask.ts`). */
+  taskFile: string;
   /** Whether `agentDir`'s `mcp.json` names this app's server. */
   mcp: boolean;
   /** mgvault's extension in `agentDir`, or null when its plugin is off (`piMgvault.ts`). */
@@ -2576,6 +2578,8 @@ export function buildPiArgs(opts: Parameters<typeof buildArgs>[0]): string[] {
   if (opts.effort) args.push("--thinking", opts.effort);
   args.push("-ne");
   if (pi.gateFile) args.push("-e", pi.gateFile);
+  // Ahead of mgvault's, which adds to the prompt this one records.
+  args.push("-e", pi.taskFile);
   const mgvaultFile = pi.mgvaultFile ?? null;
   if (mgvaultFile) args.push("-e", mgvaultFile);
   args.push(...(pi.mcp || mgvaultFile ? ["-e", "builtin:mcp"] : ["--no-mcp"]));

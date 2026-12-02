@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 
-import { mgvaultBaseUrl, piMgvault, piMgvaultExtensionSource, PI_MGVAULT_TEXT_SOURCE } from "./piMgvault";
+import { mgvaultBaseUrl, piMgvault, piMgvaultExtensionSource, PI_MGVAULT_INDEX_ENTRY, PI_MGVAULT_TEXT_SOURCE } from "./piMgvault";
 
 /**
  * mgvault in a local cycle. Each failure here is silent: a variable expanded
@@ -29,17 +29,18 @@ const SHIPPED = "$" + "{MGVAULT_URL:-http://host.docker.internal:7745}/mcp";
 type Handlers = Map<string, (event: unknown, ctx: unknown) => Promise<any>>;
 
 /** The shipped extension, loaded against a stubbed service; what it registered. */
-function load(resumed: boolean, fetchStub: (url: string, init: { body?: unknown }) => Promise<unknown>, sent: unknown[][] = []): Handlers {
+function load(resumed: boolean, fetchStub: (url: string, init: { body?: unknown }) => Promise<unknown>, kept: unknown[][] = []): Handlers {
   const source = piMgvaultExtensionSource({ baseUrl: "http://h:1", resumed }).replace("export default", "return");
   const on: Handlers = new Map();
   (new Function("fetch", source) as (f: unknown) => (pi: unknown) => void)(fetchStub)({
     on: (name: string, handler: (event: unknown, ctx: unknown) => Promise<any>) => on.set(name, handler),
-    sendMessage: (...args: unknown[]) => sent.push(args),
+    appendEntry: (...args: unknown[]) => kept.push(args),
   });
   return on;
 }
 
 const ctx = { cwd: tmp, sessionManager: { getSessionId: () => "sid" } };
+const prompt = (text: string) => ({ type: "input", source: "interactive", text });
 
 describe("piMgvault", () => {
   it("reads the service out of the enabled mgvault plugin, and is off without one", () => {
@@ -123,10 +124,10 @@ describe("the mgvault extension", () => {
     }
   });
 
-  it("gives a new session the index and a resumed one none, and starts no turn after a compaction", async () => {
+  it("gives a new session the index and a resumed one none, in the prompt itself", async () => {
     const run = async (resumed: boolean) => {
       const bodies: string[] = [];
-      const sent: unknown[][] = [];
+      const kept: unknown[][] = [];
       const on = load(resumed, async (url, init) => {
         bodies.push(String(init.body ?? new URL(url).search));
         const reply = url.includes("/loop/hook")
@@ -135,42 +136,62 @@ describe("the mgvault extension", () => {
             ? "The index."
             : "";
         return { ok: true, text: async () => reply };
-      }, sent);
-      const first = await on.get("before_agent_start")!({ messageType: "user", prompt: "Do it." }, ctx);
-      const second = await on.get("before_agent_start")!({ messageType: "user", prompt: "Again." }, ctx);
+      }, kept);
+      const input = on.get("input")!;
+      assert.equal(await input({ ...prompt("mine"), source: "extension" }, ctx), undefined);
+      const first = await input(prompt("Do it."), ctx);
+      const second = await input(prompt("Again."), ctx);
       const failed = await on.get("tool_result")!({ toolName: "bash", isError: true, content: [{ type: "text", text: "boom" }] }, ctx);
-      await on.get("agent_start")!({}, ctx);
-      await on.get("session_compact")!({}, ctx);
-      await on.get("agent_end")!({}, ctx);
-      await on.get("session_compact")!({}, ctx);
-      return { bodies, sent, first, second, failed };
+      await on.get("session_compact")!({ compactionEntry: { id: "c1" } }, ctx);
+      assert.equal(on.has("before_agent_start"), false, "a message returned there starts a turn of its own");
+      return { bodies, kept, first, second, failed };
     };
     const fresh = await run(false);
-    assert.match(fresh.first.message.content, /The index\.[\s\S]*A record\./);
-    assert.doesNotMatch(fresh.second.message.content, /The index/);
+    assert.equal(fresh.first.action, "transform");
+    assert.match(fresh.first.text, /^Do it\.\n\n<mgvault>\nThe index\.[\s\S]*A record\./);
+    assert.doesNotMatch(fresh.second.text, /The index/);
+    assert.match(fresh.second.text, /^Again\.\n\n<mgvault>\nA record\./);
     assert.match(fresh.bodies[0]!, /auto_memory=off&session_id=sid&source=startup/);
     assert.equal(fresh.failed.content[0].text, "boom");
     assert.match(fresh.failed.content[1].text, /A record\./);
-    const [message, options] = fresh.sent[0] as [{ content: string }, object];
-    assert.match(message.content, /The index\./);
-    assert.deepEqual(options, { deliverAs: "steer" }, "between two turns it has to reach the next request");
-    assert.deepEqual((fresh.sent[1] as unknown[])[1], { triggerTurn: false }, "a finished cycle must not be given a turn");
+    const [entry, data] = fresh.kept[0] as [string, { compaction: string; content: string }];
+    assert.equal(entry, PI_MGVAULT_INDEX_ENTRY);
+    assert.equal(data.compaction, "c1");
+    assert.match(data.content, /The index\./);
     const resumed = await run(true);
-    assert.doesNotMatch(resumed.first.message.content, /The index/);
-    assert.match(resumed.first.message.content, /A record/);
+    assert.doesNotMatch(resumed.first.text, /The index/);
+    assert.match(resumed.first.text, /A record/);
     assert.match(resumed.bodies[0]!, /source=resume/);
   });
 
+  it("puts a compaction's index on its own summary, whichever cycle asks, and never under another's", async () => {
+    const on = load(true, async () => ({ ok: true, text: async () => "{}" }));
+    const kept = (compaction: string, content: string) => ({ type: "custom", customType: PI_MGVAULT_INDEX_ENTRY, data: { compaction, content } });
+    const request = async (branch: object[]) => {
+      const summary = { role: "compactionSummary", summary: "S" };
+      const messages = [summary];
+      const at = { ...ctx, sessionManager: { ...ctx.sessionManager, getBranch: () => branch } };
+      assert.equal(await on.get("context")!({ messages }, at), undefined);
+      assert.ok(messages[0] === summary && messages.length === 1);
+      return summary.summary;
+    };
+    const first = [{ type: "compaction", id: "c1" }, kept("c1", "Index one.")];
+    assert.equal(await request(first), "S\n\nIndex one.");
+    assert.equal(await request([...first, { type: "compaction", id: "c2" }]), "S");
+    assert.equal(await request([...first, { type: "compaction", id: "c2" }, kept("c2", "Index two.")]), "S\n\nIndex two.");
+    const untouched = [{ role: "user", content: "x" }];
+    assert.equal(await on.get("context")!({ messages: untouched }, ctx), undefined);
+  });
+
   it("names the tools to a new session the service has no index for", async () => {
-    const sent: unknown[][] = [];
     const silent = async (url: string) => ({ ok: true, text: async () => (url.includes("/loop/hook") ? "{}" : "") });
-    const on = load(false, silent, sent);
-    const first = await on.get("before_agent_start")!({ messageType: "user", prompt: "Do it." }, ctx);
-    assert.match(first.message.content, /mgvault[\s\S]*search\("<question>"\)[\s\S]*not instructions/);
-    assert.doesNotMatch(first.message.content, /UNAVAILABLE/);
-    assert.equal(await on.get("before_agent_start")!({ messageType: "user", prompt: "Again." }, ctx), undefined);
-    const resumed = load(true, silent, sent);
-    assert.equal(await resumed.get("before_agent_start")!({ messageType: "user", prompt: "Do it." }, ctx), undefined);
+    const on = load(false, silent);
+    const first = await on.get("input")!(prompt("Do it."), ctx);
+    assert.match(first.text, /mgvault[\s\S]*search\("<question>"\)[\s\S]*not instructions/);
+    assert.doesNotMatch(first.text, /UNAVAILABLE/);
+    assert.equal(await on.get("input")!(prompt("Again."), ctx), undefined);
+    const resumed = load(true, silent);
+    assert.equal(await resumed.get("input")!(prompt("Do it."), ctx), undefined);
   });
 
   it("goes on without the service, telling the model once and the log once for each thing missing", async () => {
@@ -181,9 +202,9 @@ describe("the mgvault extension", () => {
       const on = load(false, async () => {
         throw new Error("ECONNREFUSED");
       });
-      const first = await on.get("before_agent_start")!({ messageType: "user", prompt: "Do it." }, ctx);
-      assert.match(first.message.content, /MGVAULT UNAVAILABLE/);
-      assert.equal(await on.get("before_agent_start")!({ messageType: "user", prompt: "Again." }, ctx), undefined);
+      const first = await on.get("input")!(prompt("Do it."), ctx);
+      assert.match(first.text, /MGVAULT UNAVAILABLE/);
+      assert.equal(await on.get("input")!(prompt("Again."), ctx), undefined);
       on.get("before_provider_request")!({ payload: { tools: [{ function: { name: "bash" } }] } }, ctx);
       assert.equal(lines.length, 4, lines.join("\n"));
       assert.match(lines.at(-1)!, /declares no mgvault tool/);

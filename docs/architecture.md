@@ -81,6 +81,8 @@ src/lib/
                    per-cycle config directory (`models.json`, `settings.json`,
                    `mcp.json`, the operator's rules), the bubblewrap around the
                    whole process, its environment, and where its sessions are
+  piTask.ts        the run's prompts given back, word for word, after a compaction
+                   in that cycle
   piMgvault.ts     mgvault in that cycle: the service the enabled plugin names,
                    and the extension that does its hooks' work inside the sandbox
   runTasks.ts      the background tasks a run started, reduced from the

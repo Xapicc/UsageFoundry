@@ -642,7 +642,7 @@ describe("preparePiCycleDir", () => {
     assert.equal(path.dirname(dir.dir), mod.PI_CYCLES_DIR);
     assert.equal(fs.statSync(dir.dir).mode & 0o7777, 0o1777);
     assert.equal(fs.statSync(mod.PI_CYCLES_DIR).mode & 0o777, 0o711);
-    for (const name of ["models.json", "settings.json", "mcp.json", "append-system-prompt.md", "uf-gate.js"]) {
+    for (const name of ["models.json", "settings.json", "mcp.json", "append-system-prompt.md", "uf-gate.js", "uf-task.js"]) {
       assert.equal(fs.statSync(path.join(dir.dir, name)).mode & 0o777, 0o644, name);
     }
     assert.equal(dir.mcp, true);
@@ -735,6 +735,7 @@ describe("preparePiCycleDir", () => {
     assert.equal(fs.existsSync(path.join(dir.dir, "mcp.json")), false);
     assert.equal(dir.mcp, false);
     assert.equal(dir.gateFile, null);
+    assert.equal(dir.taskFile, path.join(dir.dir, "uf-task.js"), "a cycle with no gate and no board still gets its prompts back");
     // The operator's rules alone, with no notices beside them.
     assert.equal(fs.readFileSync(dir.appendFile!, "utf8").startsWith("Operator memory."), true);
     mod.releasePiCycleDir(dir.dir);

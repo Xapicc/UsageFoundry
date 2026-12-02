@@ -1,6 +1,6 @@
 # The local provider
 
-> **Read before editing `localProvider.ts`, `piCycle.ts`, `piMgvault.ts`, `buildPiArgs` and `PI_TOOLS` in `cycleInvocation.ts`, `PI_ADAPTER` and `handlePiStreamLine` in `orchestrator.ts`, `localCertification.ts`, `certifyingReview.ts`, `reviewCoverage.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
+> **Read before editing `localProvider.ts`, `piCycle.ts`, `piTask.ts`, `piMgvault.ts`, `buildPiArgs` and `PI_TOOLS` in `cycleInvocation.ts`, `PI_ADAPTER` and `handlePiStreamLine` in `orchestrator.ts`, `localCertification.ts`, `certifyingReview.ts`, `reviewCoverage.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
 
 A third value of `runs.provider`: a model behind an OpenAI-compatible API on a machine the operator runs, signed into from Settings > Local model, whose work cycles run in Pi inside a bubblewrap this app builds. Every rule below fails silently — nothing throws, and a local run that broke one looks like a local run that worked.
 
@@ -28,9 +28,9 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - Nothing in the plugin directory is executed.
 - `MGVAULT_URL` is the one variable expanded, and what is left may hold no reference.
 - The tools are declared `direct` and by pattern, in every permission mode.
-- The information is a message in the conversation, never the appended prompt.
+- The information rides the prompt itself, never the appended prompt and never a message of its own.
 - The hooks are four, at Pi's events, and none can fail a cycle or hold it.
-- After a compaction the message steers only between two turns.
+- After a compaction the index is on the summary, and kept as a session entry.
 - What this costs and does not cover.
 
 ## [A local cycle's environment, meters and credentials](local-provider/cycle-environment.md)
@@ -43,6 +43,7 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - A local cycle waits fifteen minutes for a byte.
 - One local run works at a time unless the operator says otherwise.
 - A local cycle compacts against the window the sign-in names.
+- After a compaction a cycle is given its prompts back word for word.
 - A local cycle's sessions are kept out of every meter.
 - The subscription credential can never reach the local server.
 - Spend is unknown, not zero, and so is live telemetry.

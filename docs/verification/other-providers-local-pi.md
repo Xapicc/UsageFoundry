@@ -60,6 +60,10 @@ What was measured about the Pi harness local runs are spawned in (`docs/agent/lo
 
 - **A cycle without the service goes on, 2026-11-30.** Pointed at a port nothing answers on: exit 0 in 1.6 s, Pi's built-ins and no mgvault tool declared, the index replaced by `MGVAULT UNAVAILABLE`, and four lines on stderr. Caveat: a refused port; a host that drops packets is bounded by the 2 s timeouts and Pi's 10 s wait for a `direct` server, neither timed.
 
+- **Local runs on this install compact, and what their summaries keep, 2026-12-01.** Read off the 60 sessions in `.pi-local/sessions`, Pi 1.7.0 against Splash serving Qwen3.8-27B 4-bit: 18 sessions compacted 23 times, each between about 229,000 and 246,000 tokens of a 262,144 window (`reserveTokens` 32,768), in 77 to 827 s, to a first request of 31,000 to 54,000. Ten sessions had no mgvault message and their one prompt was summarised by Pi's short split-turn template: in 8 of the 10 first summaries the rule against a bare `git stash` was gone, and `6da3f009` then ran `git stash -q`. In all 7 sessions whose first compaction split at mgvault's `custom_message`, the summary of the work said it had been given no task. 17 of the 18 runs ended `completed`. Caveat: the sessions are one operator's, the summariser is the same small model, and no comparison with Claude Code's compaction was made.
+
+- **The prompts and the index are back after a compaction, and the prefix holds, 2026-12-01.** Pi 1.7.0 in a throwaway container of `usagefoundry:latest`, the extensions this app's compiled code writes, a stand-in OpenAI server and a stand-in mgvault, `contextWindow` 65,536: three threshold compactions in one run, then a resumed cycle. Every request after a compaction carried the first prompt word for word in the summary and the index once; the requests between two compactions had the same first two messages; the second and third compactions were asked with the update template rather than the split-turn one; a resumed cycle's prompt changed nothing ahead of its own message (before the record was limited to prompts from ahead of the compaction, it did). Caveat: `contextWindow` 65,536 and `reserveTokens` 16,384, no bubblewrap, no MCP server, and a stand-in model, so nothing here says what Qwen does with the text.
+
 - **mgvault through the app, 2026-11-30.** On the operator's install, rebuilt with the change, three isolated local runs of one task (`7d643d13` and its two automatic fix rounds) against Splash serving Qwen3.8-27B 4-bit. Each called `mcp__mgvault__search`; the first session holds the project's index and records as a `custom_message`, the project matched from a `.uf-worktrees` slot, and no log line said mgvault was missing. A `read` of a path without its `repo:` prefix was refused by the service and retried with it. Caveat: the prompt asked for the search, so this is not evidence a model reaches for it unasked; no cycle compacted, and no call earned a failure record.
 
 ## Not yet verified by hand
@@ -68,11 +72,9 @@ What was measured about the Pi harness local runs are spawned in (`docs/agent/lo
 
 - **The session standing through the app.** Measured against Pi with this app's functions, outside the run loop. To settle: on a test instance, move a finished local run's worktree, reopen the run with a follow-up, and read its first log line.
 
-- **A threshold compaction at the new reserve.** The stand-in conversation was too short for Pi to find anything to summarise, so no `compaction_start` was seen at 100,000 of 131,072 tokens. To settle: the long local run below, with `contextTokens` 131,072, and the token count at its first `compaction_end`.
+- **Whether giving the prompts back keeps a rule kept.** Measured on what the request carries and not on what the model does. To settle: the 23 sessions' prompts run again on a build with `piTask.ts`, with the share of first summaries that name the stash rule, and the `git stash` calls in the sessions that follow.
 
 - **Whether Splash refuses a request whose prompt and `max_completion_tokens` exceed its window.** The reserve was changed on the arithmetic, not on a refusal seen. To settle: `curl` Splash's `/v1/chat/completions` with a prompt near the window and `max_completion_tokens` larger than what is left.
-
-- **A long local run that compacts.** `compaction_end` is read and logged but no run here has reached Pi's threshold. To settle: a local run with a small `contextTokens` at sign-in (say 65,536) on a task that reads many files, and its log.
 
 - **A local run on a server other than Splash.** Only Splash answered a Pi cycle. To settle: sign in to LM Studio's OpenAI endpoint and run the end-to-end task above.
 
