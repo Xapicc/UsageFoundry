@@ -10,8 +10,10 @@
  * the instance does next" checkable by reading one file rather than eight
  * thousand.
  *
- * `workflows.ts` re-exports all of it, so this split is invisible to
- * importers.
+ * `workflows.ts` re-exports what its callers use, not all of it: the four
+ * helpers it keeps for itself — `LIVE_BLOCK_STATUSES`, `memberCompleted`,
+ * `passCutByRestart`, `passSettled` — are importable here, not from
+ * `workflows.ts`.
  */
 
 import { type AgentFacts } from "./agents";

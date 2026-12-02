@@ -5,8 +5,10 @@
  * The plan `planEmittedRun` makes before a turn starts, the settlement and
  * the spend it banks when one comes back, and the shape of each block kind's
  * outcome. `workflows.ts` keeps the state a settlement holds between turns
- * and the doors that close the instance around it, and re-exports all of
- * this, so the split is invisible to importers.
+ * and the doors that close the instance around it, and re-exports what its
+ * callers use, not all of this: the five helpers it keeps for itself —
+ * `bankBlockSpend`, `blockSystemPrompt`, `guardsFor`, `safeFolder`,
+ * `withSpendingLimitStop` — are importable here, not from `workflows.ts`.
  */
 
 import path from "node:path";

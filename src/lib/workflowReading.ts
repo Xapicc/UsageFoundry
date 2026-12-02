@@ -2,8 +2,9 @@
  * Instance rows as the page and the boot read them.
  *
  * The member tally, the block rows, the one board reading and the status each
- * instance answers with: reads only. `workflows.ts` re-exports all of it, so
- * the split is invisible to importers.
+ * instance answers with: reads only. `workflows.ts` re-exports what its
+ * callers use, not all of it: the two helpers it keeps for itself —
+ * `parseSpecs`, `splitNotes` — are importable here, not from `workflows.ts`.
  */
 
 import { db } from "./db";

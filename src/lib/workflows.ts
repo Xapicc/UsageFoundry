@@ -242,9 +242,11 @@ import {
  *
  * Five `workflow*` modules beside this one hold the split-out halves — the
  * spec and the step a spec implies, a block turn's cost and verdict, the
- * plans, the halt's members, and the rows a page reads — and each is
- * re-exported in full further down, so an importer of this file sees exactly
- * what it always has.
+ * plans, the halt's members, and the rows a page reads. Four of them are
+ * re-exported further down for the names their callers use, not in full —
+ * the helpers this file keeps for itself are not; `workflowPlans` is
+ * re-exported in full. No split changed what this file exports, so an
+ * importer of it sees exactly what it always had.
  */
 
 /* ------------------------------------------------------------------ */
