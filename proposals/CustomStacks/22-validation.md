@@ -223,8 +223,10 @@ rule is the one thing a reader has to get right about it.
 
 ### 3.2 `panes.ts` is eleven rows and `ui-density-audit.md` still says ten
 
-`grep -c "href:" src/components/shell/panes.ts` returns **11** at `68a8aa7`, and
-`panes.ts:14-18` says so in its own words: *"**Nine is the ceiling** — ⌘1…⌘9 is
+`grep -c "href:" src/components/shell/panes.ts` returns **14** at `68a8aa7` — eleven
+`PANES` rows (lines 46–81) plus three non-row matches, the `Pane` interface's `href: string;`
+(line 32), `ToolbarAction`'s (line 145) and the `toolbarAction` return (line 150) — and
+`panes.ts:14-18` says the row count in its own words: *"**Nine is the ceiling** — ⌘1…⌘9 is
 nine digits and the list is eleven rows — so the last **two** rows have no digit
 at all."* `docs/agent/ui-density-audit.md:159` (at `68a8aa7`; the sentence is now §1.2 item 1 of `docs/agent/ui-density-audit/vocabulary.md` and has been reworded since) still reads *"`panes.ts` is ten
 rows against ⌘1–⌘9"*.
