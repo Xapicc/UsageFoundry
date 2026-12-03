@@ -14,6 +14,15 @@
   `server.lock`, and a copy killed part-way leaves the database in place.
   Seven tests in `backupRestore.test.ts`.
 
+- **A snapshot's mode, in an agent worktree, 2026-12-03.** Under umask 022,
+  `VACUUM INTO` gave the file it created 0644. Into an empty file created 0600
+  first, it wrote the database and kept 0600, and the `-journal` it left when a
+  `ulimit -f` cut it short was 0600 as well. `backup-db.mjs` now creates its
+  `.partial` that way, and `backupRestore.test.ts` saw only 0600 while it
+  watched the `.partial` of an 18 MB snapshot (0644 against the old script).
+  Caveat: SQLite 3.53.2 through better-sqlite3, on this host's filesystem, not in
+  the container and not on the `/backups` bind mount.
+
 - **`UF_BIND_ADDRESS=0.0.0.0` with a token, from the LAN address:** bound
   `0.0.0.0:3000`, `/api/usage` 401 bare and 200 with the bearer; with
   `UF_COOKIE_SECURE=0` the cookie had no `Secure`. A new binding needs a
@@ -125,6 +134,20 @@
   refused as a version without the updater.
 
 ## Not yet verified by hand
+
+- **A snapshot's owner and mode on `/backups` in a container, and what the
+  agent uid can do with it.** Both writers run as root (`docker compose exec`
+  takes compose's `user: "0:0"`; the updater runs `docker exec -u 0`), so a new
+  snapshot should be `root:root` 0600 there and unreadable at `UF_AGENT_UID`,
+  while that uid keeps whatever the host directory's owner gives it.
+  ```bash
+  docker compose exec usagefoundry node scripts/backup-db.mjs /backups
+  docker compose exec usagefoundry ls -ln /backups   # expect: -rw------- 1 0 0 … on the newest
+  docker compose exec usagefoundry ls -ldn /backups  # who may delete or plant files there
+  uid=$(docker compose exec -T usagefoundry printenv UF_AGENT_UID)
+  f=$(docker compose exec -T usagefoundry sh -c 'ls -t /backups/usagefoundry-*.db | head -1')
+  docker compose exec -u "$uid" usagefoundry head -c 16 "$f"   # expect: Permission denied
+  ```
 
 - **The updater under launchd.** `install` was run with the launchd step bypassed.
   `python3 scripts/updater/uf_updater.py install`, then

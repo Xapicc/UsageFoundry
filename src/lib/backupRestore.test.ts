@@ -80,16 +80,28 @@ interface ScriptRun {
  * as positional parameters rather than interpolated into the command, since
  * they are `mkdtemp` paths. `ulimit -f` raises `EFBIG` where a full volume
  * raises `ENOSPC`, which is the same unhandled throw out of the same call.
+ * `umask` goes through the same shell, so a case about file modes starts from
+ * the usual 022 rather than whatever this process inherited.
  */
 function runScript(
   script: string,
   args: string[],
-  opts: { fileLimitBlocks?: number } = {},
+  opts: { fileLimitBlocks?: number; umask?: string } = {},
 ): Promise<ScriptRun> {
   let file = process.execPath;
   let argv = [path.join(repoRoot(), "scripts", script), ...args];
+  const steps: string[] = [];
+  const params: string[] = [];
+  if (opts.umask !== undefined) {
+    steps.push('umask "$1"; shift');
+    params.push(opts.umask);
+  }
   if (opts.fileLimitBlocks !== undefined) {
-    argv = ["-c", 'ulimit -f "$1"; shift; exec "$@"', "sh", String(opts.fileLimitBlocks), file, ...argv];
+    steps.push('ulimit -f "$1"; shift');
+    params.push(String(opts.fileLimitBlocks));
+  }
+  if (steps.length > 0) {
+    argv = ["-c", `${steps.join("; ")}; exec "$@"`, "sh", ...params, file, ...argv];
     file = "/bin/sh";
   }
   return new Promise((resolve) => {
@@ -299,6 +311,62 @@ describe("a backup taken while the database is being written", () => {
     } finally {
       check.close();
     }
+  });
+});
+
+/**
+ * A database big enough that the backup's `.partial` exists for tens of
+ * milliseconds rather than one: measured 2026-12-03 at about 50 ms for this
+ * 18 MB file, against a directory poll that comes round every few
+ * microseconds.
+ */
+function ballastDatabase(file: string): void {
+  const db = new Database(file);
+  db.exec(
+    "CREATE TABLE runs (id TEXT PRIMARY KEY); CREATE TABLE settings (key TEXT PRIMARY KEY);" +
+      " CREATE TABLE ballast (b BLOB);" +
+      " WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)" +
+      " INSERT INTO ballast SELECT randomblob(4096) FROM n",
+  );
+  db.close();
+}
+
+describe("what a backup leaves on disk", () => {
+  it("makes the snapshot 0600 from the first byte of its .partial on", async () => {
+    // A snapshot is the whole database — the local provider's plaintext token
+    // with it — written outside the 0700 `/data`. SQLite creating it gave it
+    // 0644 under the usual umask, and a chmod once it was done would leave the
+    // `.partial` that wide for the whole write, so the partial is watched
+    // while it exists rather than inferred from the file left at the end.
+    const source = path.join(root, "ballast.db");
+    ballastDatabase(source);
+    const dir = path.join(root, "private");
+    fs.mkdirSync(dir, { recursive: true });
+
+    let finished = false;
+    const run = runScript("backup-db.mjs", [dir, "--db", source], { umask: "022" }).then((r) => {
+      finished = true;
+      return r;
+    });
+    const partialModes = new Set<string>();
+    while (!finished) {
+      for (const name of fs.readdirSync(dir)) {
+        // `.partial-journal` too: SQLite writes one beside the partial.
+        if (!name.includes(".partial")) continue;
+        try {
+          partialModes.add((fs.statSync(path.join(dir, name)).mode & 0o777).toString(8));
+        } catch {
+          // Renamed between the listing and the stat.
+        }
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const result = await run;
+    assert.equal(result.code, 0, result.stderr);
+
+    assert.ok(partialModes.size > 0, "the .partial was never seen, so its mode was never checked");
+    assert.deepEqual([...partialModes], ["600"], "the .partial existed with a wider mode");
+    assert.equal((fs.statSync(newestBackup(dir)).mode & 0o777).toString(8), "600");
   });
 });
 

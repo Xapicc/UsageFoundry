@@ -163,6 +163,32 @@ function verify(file) {
   }
 }
 
+/**
+ * Create `file` empty and 0600 before SQLite writes a byte of the database
+ * into it.
+ *
+ * A snapshot is the whole database, the local provider's plaintext bearer
+ * token included, and it is written outside `/data`, which is the 0700
+ * directory that keeps agents out of the live copy. `VACUUM INTO` creating the
+ * file itself gave it SQLite's 0644 less the umask — 0644 under the usual 022,
+ * so readable by every uid that can reach the directory — and a chmod after
+ * the rename would leave the `.partial` that wide for the whole write. `VACUUM
+ * INTO` accepts an existing empty file and keeps its mode, so the mode is
+ * decided here, once, and the rename carries it to the final name. `wx` also
+ * refuses to follow anything planted at this name after `main` unlinked it.
+ *
+ * `fchmod` because the mode given to `open` is narrowed by the umask: under an
+ * unusual one the file would come out unwritable to its own non-root owner.
+ */
+function createPrivate(file) {
+  const fd = fs.openSync(file, "wx", 0o600);
+  try {
+    fs.fchmodSync(fd, 0o600);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function prune(dir, keep) {
   const generated = fs
     .readdirSync(dir)
@@ -205,6 +231,11 @@ function main() {
   // interrupted half-way through leaves nothing that looks complete.
   const partial = `${target}.partial`;
   if (fs.existsSync(partial)) fs.unlinkSync(partial);
+  try {
+    createPrivate(partial);
+  } catch (err) {
+    fail(`could not create ${partial}: ${err.message}`);
+  }
 
   const db = new Database(source, { readonly: true });
   try {
