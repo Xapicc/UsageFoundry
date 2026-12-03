@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { knowledgeHealth, knowledgeIndex, resolveKnowledgeRoot } from "../../../../lib/knowledge";
 import { getSettings } from "../../../../lib/settings";
-import { jsonMaybeGzipped } from "../../../../lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,8 +18,5 @@ export async function GET(req: Request) {
   const root = resolveKnowledgeRoot(getSettings());
   if (!root.ok) return NextResponse.json({ error: root.reason }, { status: 409 });
 
-  // Gzipped: 45,982 bytes to 3,980, measured — the highest ratio of anything
-  // here, because these rows are thousands of repetitions of the same handful
-  // of vault paths. The 409 above stays plain.
-  return jsonMaybeGzipped(req, knowledgeHealth(knowledgeIndex(root.root)));
+  return NextResponse.json(knowledgeHealth(knowledgeIndex(root.root)));
 }

@@ -16,7 +16,7 @@ import {
 import { commentCountsForTasks } from "../../../lib/taskComments";
 import { depsForTasks } from "../../../lib/taskDeps";
 import { auditMutation } from "../../../lib/requestLog";
-import { jsonMaybeGzipped } from "../../../lib/http";
+import { jsonNoStore } from "../../../lib/http";
 import type { TaskListDTO } from "../../../lib/apiTypes";
 
 export const runtime = "nodejs";
@@ -130,10 +130,7 @@ export async function GET(req: Request) {
     offset: page.offset,
     limit: page.limit,
   };
-  // Gzipped rather than plain: a board is prose, and a page of three hundred
-  // clipped briefs is the shape `jsonMaybeGzipped` exists for. `Cache-Control`
-  // written at the call site, since the helper knows nothing about caching.
-  return jsonMaybeGzipped(req, body, { headers: { "Cache-Control": "no-store" } });
+  return jsonNoStore(body);
 }
 
 /**

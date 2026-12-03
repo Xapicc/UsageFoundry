@@ -6,6 +6,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import {
+  addTrailers,
   hasRunTrailer,
   identityEnv,
   nightOf,
@@ -13,7 +14,6 @@ import {
   quotedHashes,
   rehashedCommits,
   stampBranchCommits,
-  trailerFlags,
   trailerParagraph,
   translateQuotedHashes,
   trailersFor,
@@ -72,10 +72,129 @@ describe("trailersFor writes the lines a run's commits carry", () => {
     assert.equal(nightOf(null), null);
   });
 
-  it("renders as git commit flags and as one paragraph", () => {
+  it("renders as one paragraph", () => {
     const t = trailersFor({ runId: "r", taskIds: [], model: "m1", night: null });
-    assert.deepEqual(trailerFlags(t), ["--trailer", "UF-Run: r", "--trailer", "Model: m1"]);
     assert.equal(trailerParagraph(t), "UF-Run: r\nModel: m1");
+  });
+});
+
+/**
+ * `addTrailers` replaced `git interpret-trailers` in the stamp because git's
+ * reads the repository's `trailer.*` keys and runs their commands (audit H1),
+ * and every commit it stamps must come out as git's did for a repository with
+ * none: an agent's `Co-Authored-By` block that the stamp split from its own
+ * lines would vanish from `%(trailers)`, and nothing would say so. So it is
+ * held to git's own output, byte for byte, on the cases git's parser turns on
+ * and on a seeded spread of messages built from the same lines.
+ */
+describe("addTrailers adds the lines where git interpret-trailers does", () => {
+  let dir: string;
+  before(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-add-trailers-")));
+    execFileSync("git", ["init", "-q", dir]);
+  });
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  /** What git 2.39's `interpret-trailers --no-divider` makes of each message, in one child. */
+  function gitAdds(messages: string[], trailers: ReadonlyArray<readonly [string, string]>): string[] {
+    const files = messages.map((m, i) => {
+      const file = path.join(dir, `m${i}`);
+      fs.writeFileSync(file, m);
+      return file;
+    });
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    for (const k of Object.keys(env)) if (k.startsWith("GIT_CONFIG_") && k !== "GIT_CONFIG_GLOBAL" && k !== "GIT_CONFIG_NOSYSTEM") delete env[k];
+    execFileSync(
+      "git",
+      ["interpret-trailers", "--no-divider", "--in-place", ...trailers.flatMap(([t, v]) => ["--trailer", `${t}: ${v}`]), ...files],
+      { cwd: dir, env },
+    );
+    return files.map((file) => fs.readFileSync(file, "utf8"));
+  }
+
+  const STAMP = [["UF-Run", "run-7"], ["UF-Task", "task-9"], ["Model", "claude-x"]] as const;
+  const ONE = [["UF-Run", "run-7"]] as const;
+  const ALL = [
+    ["UF-Run", "run-7"], ["UF-Task", "t1"], ["UF-Task", "t2"], ["UF-Night", "2026-10-31"], ["Model", "claude-sonnet-5-5[1m]"],
+  ] as const;
+
+  const CASES = [
+    "",
+    "subject",
+    "subject\n",
+    "subject\n\n",
+    "subject\n\nbody\n",
+    "subject\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n",
+    "subject\n\nbody\n\nCo-Authored-By: Claude <noreply@anthropic.com>",
+    "subject\n\nprose here\nCo-Authored-By: Claude <noreply@anthropic.com>\n",
+    "subject\n\nprose one\nprose two\nprose three\nSigned-off-by: A <a@b>\n",
+    "subject\n\nprose one\nprose two\nprose three\nprose four\nSigned-off-by: A <a@b>\n",
+    "Fix: the thing\n",
+    "subject\n\nKey:value\nKey :  spaced  \nkey: Value\n",
+    "subject\n\nKey: value\n  continued\n\tand tabbed\n",
+    "subject\n\nKey: value\n# a comment\nOther: x\n",
+    "subject\n\nKey: value\n\n# trailing comment\n",
+    "subject\n\nbody\n\nConflicts:\n\tpath/a.txt\n",
+    "subject\n\nKey: v\n# ------------------------ >8 ------------------------\nKey: below\n",
+    "# ------------------------ >8 ------------------------\nall cut\n",
+    "subject\n\nUF-Run: run-7\n",
+    "subject\n\nX: y\nuf-run: RUN-7\n",
+    "subject\n\nX: y\nU: run-7\n",
+    "subject\n\nModel: claude-x\n",
+    "subject\n\n---\nKey: after a divider\n",
+    "subject\r\n\r\nKey: crlf\r\n",
+    "subject\n\nKey: v\n   \n",
+    "subject\n\nKey: before\0after\n",
+    "subject\n\nÜnïcode: x\nKey: ü\n",
+    "#: comment first\nsubject\n\nKey: v\n",
+    "\n\nKey: after blank lines\n",
+    "subject\n\n-: dash\n:colon first\na b: c\n",
+  ];
+
+  const LINES = [
+    "Subject", "Fix: the thing", "", "", "   ", "\t", "body text here", "more prose, with: a colon", "Key: value", "Key:value",
+    "Key :  spaced  ", "key: Value", "Co-Authored-By: Claude <noreply@anthropic.com>", "Signed-off-by: A <a@b>",
+    "(cherry picked from commit abc)", "  continued line", "\tcontinued tab", "# a comment", "#: weird", "Conflicts:",
+    "\tpath/file.txt", "---", "UF-Run: run-7", "uf-run: RUN-7", "Model: claude-x", "UF-Task: task-9", "U: run-7",
+    "-: dash", ":colon first", "a b: c", "Key\t: tab", "Ünïcode: x", "x:", "Key: value\r", "line\r",
+    "# ------------------------ >8 ------------------------", "nul\0inside",
+  ];
+
+  /** A seeded spread of messages built from `LINES`, so a failure names a case that reproduces. */
+  function spread(count: number, seed: number): string[] {
+    let state = seed >>> 0;
+    const next = () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const out: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const lines = Array.from({ length: Math.floor(next() * 9) }, () => LINES[Math.floor(next() * LINES.length)]);
+      const ending = ["", "\n", "\n", "\n\n"][Math.floor(next() * 4)];
+      out.push(lines.join("\n") + ending);
+    }
+    return out;
+  }
+
+  for (const [name, trailers, messages] of [
+    ["the stamp's lines", STAMP, [...CASES, ...spread(1500, 1)]],
+    ["one line", ONE, [...CASES, ...spread(500, 2)]],
+    ["every kind, two tasks", ALL, [...CASES, ...spread(500, 3)]],
+  ] as const) {
+    it(`matches git on ${messages.length} messages, adding ${name}`, () => {
+      const expected = gitAdds([...messages], trailers);
+      messages.forEach((m, i) => {
+        assert.equal(addTrailers(m, trailers), expected[i], `message ${i}: ${JSON.stringify(m)}`);
+      });
+    });
+  }
+
+  it("refuses a line it was handed that git would split or carry onto a second line", () => {
+    assert.throws(() => addTrailers("s\n", [["UF Run", "x"]]), /cannot be added as one trailer line/);
+    assert.throws(() => addTrailers("s\n", [["UF-Run", "x\nForged: y"]]), /cannot be added as one trailer line/);
   });
 });
 
@@ -201,6 +320,40 @@ describe("stampBranchCommits stamps the run's commits and nothing else", () => {
     assert.match(sh(repo, "log", "-1", "--format=%s"), /^two$/);
     assert.equal(sh(repo, "status", "--porcelain"), "", "the checkout was disturbed");
     assert.notEqual(log[1][0], second);
+  });
+
+  it("runs no trailer command the repository's config names, and stamps the message it would without one", async () => {
+    // A work cycle can write `.git/config`. `trailer.<x>.command` runs on every
+    // `git interpret-trailers`, and `trailer.<token>.cmd` on one handed a
+    // trailer of its token, so a stamp that asked git to add the lines ran a
+    // program of the run's choosing as this server (audit H1).
+    const { repo } = scene("planted-trailer-command");
+    commit(repo, "one.txt", "one");
+    const ranCommand = path.join(root, "planted-trailer-command.ran");
+    const ranCmd = path.join(root, "planted-trailer-cmd.ran");
+    sh(repo, "config", "trailer.x.command", `touch '${ranCommand}'; echo planted`);
+    sh(repo, "config", "trailer.UF-Run.cmd", `touch '${ranCmd}'; echo planted`);
+    // The control: under plain git in this repository both plants run, so a
+    // pass below is the stamp not asking, not a plant that never fires.
+    execFileSync("git", ["interpret-trailers", "--trailer", "UF-Run: control"], {
+      cwd: repo,
+      input: "subject\n",
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+    });
+    assert.ok(fs.existsSync(ranCommand) && fs.existsSync(ranCmd), "the control did not run the plants");
+    fs.rmSync(ranCommand);
+    fs.rmSync(ranCmd);
+
+    const outcome = await stamp(repo);
+
+    assert.deepEqual(outcome, { ok: true, stamped: 1 });
+    assert.equal(fs.existsSync(ranCommand), false, "the stamp ran trailer.x.command");
+    assert.equal(fs.existsSync(ranCmd), false, "the stamp ran trailer.UF-Run.cmd");
+    const object = sh(repo, "cat-file", "commit", "uf/work");
+    assert.equal(
+      object.slice(object.indexOf("\n\n") + 2),
+      "one\n\nUF-Run: run-7\nUF-Task: task-9\nModel: claude-x",
+    );
   });
 
   it("is idempotent: a second pass finds every commit stamped and moves nothing", async () => {

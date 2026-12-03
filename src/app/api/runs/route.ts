@@ -21,7 +21,6 @@ import {
 } from "../../../lib/orchestrator";
 import { recentOpsEvents } from "../../../lib/ops";
 import {
-  jsonMaybeGzipped,
   optionalObjectField,
   optionalStringField,
   readJsonObject,
@@ -182,9 +181,6 @@ export async function GET(req: Request) {
         kept: Number(boot.detail.kept ?? 0),
       }
     : null;
-  // Gzipped: a hundred rows of clipped prompts is the largest thing this app
-  // polls, and it is polled every four seconds. 698,620 bytes to 174,268 on
-  // this install, measured before the prompt clip above landed.
   const body: RunListDTO = {
     runs,
     lastBootReconcile,
@@ -192,7 +188,7 @@ export async function GET(req: Request) {
     offset: page.offset,
     limit: page.limit,
   };
-  return jsonMaybeGzipped(req, body);
+  return NextResponse.json(body);
 }
 
 /**

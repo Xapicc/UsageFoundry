@@ -49,9 +49,29 @@
   nothing, since 0 of 8 failed before the change either; the load-first
   sweep is the evidence.
 
+- **`npm audit` before and after the in-range Next bump, 2026-12-03**, at
+  `4a0707ea`, against the public registry. Before (`next` 15.5.24, `sharp`
+  0.35.4, `source-map-js` 1.2.1) it reported
+  `3 vulnerabilities (2 high, 1 critical)`, and `--audit-level=critical`, the
+  CI gate, exited 1. After `npm update next sharp source-map-js` moved them to
+  15.5.29, 0.35.6 and 1.3.0 (`semver` 7.8.5 → 7.8.6 came along under `sharp`),
+  it reported `found 0 vulnerabilities` and the gate exited 0. On the new
+  lockfile: `npm ci`, typecheck and build exit 0, and `smoke-pages` is
+  144/144 on the standalone bundle. `npm test` has 2 failures, both also
+  failing on the old lockfile in this sandbox. **Caveat:** no
+  `docker compose up --build` was run.
+
 ## Not yet verified by hand
 
 - **`docker compose up --build` after the H3 fix.** The image runs the same
   `next build` and the load-first sweep covers the mechanism, but the image
   build itself was not run. Settle it with
   `for i in 1 2 3 4 5 6 7 8; do docker compose build --no-cache usagefoundry || break; done`.
+- **The image on `next` 15.5.29.** Only the standalone bundle was built and
+  served. Settle with `docker compose up --build`, then load `/` and `/runs`
+  signed in and expect the meters and the run list to draw.
+- **`ci.yml`'s weekly trigger.** Added 2026-12-03 with `checks` skipped and a
+  concurrency group of its own. It has never fired, and GitHub runs a schedule
+  only from the default branch. Settle with
+  `gh run list --workflow ci.yml --event schedule` after a Monday 04:41 UTC on
+  `main`, and expect one `npm audit` job and no `checks` jobs.

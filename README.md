@@ -1090,9 +1090,10 @@ than one, because the project nominates no deployment platform: the
 either finds a prebuild or compiles from source, so which of the two you are on
 is a real difference and it is the operator's host that decides it. A separate
 job runs `npm audit`, prints every advisory unconditionally, and gates on
-`critical` — the three current high-severity advisories are inside `next`'s own
-subtree, are fixed only by a `next@16` major, and the reasoning for accepting
-them is written out in full beside the step rather than left implied.
+`critical`; it runs on every push and also weekly on `main`, so an advisory
+published against a tree nobody is pushing still fails a run, and the weekly
+run skips the build matrix. Why `critical` and not `high` is written out beside
+the step. `npm audit` reports no advisories as of 2026-12-03.
 
 **[`docker.yml`](.github/workflows/docker.yml)** runs `docker compose build` on
 both architectures, weekly and on any change to `Dockerfile`,
