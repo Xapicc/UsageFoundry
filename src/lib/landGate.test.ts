@@ -57,6 +57,22 @@ describe("parseVerifyCommand takes argv and refuses a shell line", () => {
       assert.match(parsed.ok === false ? parsed.reason : "", /argv, never a shell/);
     }
   });
+
+  it("refuses a quote, because nothing would take it off", () => {
+    // Split on whitespace and spawned with no shell, `npm run "unit tests"`
+    // ran npm with `"unit` and `tests"` as two arguments, quotes and all — a
+    // different command from the one the operator read back, which the gate
+    // then passed or failed on.
+    for (const raw of [
+      'npm run "unit tests"',
+      "npm run 'lint'",
+      'npm test -- --grep="slow path"',
+    ]) {
+      const parsed = parseVerifyCommand(raw);
+      assert.equal(parsed.ok, false, `should have refused: ${raw}`);
+      assert.match(parsed.ok === false ? parsed.reason : "", /no shell/);
+    }
+  });
 });
 
 describe("landVerdict never turns 'could not check' into 'passed'", () => {
