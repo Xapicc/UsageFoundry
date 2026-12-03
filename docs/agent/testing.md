@@ -65,6 +65,7 @@ The cases in `runWriteOrder.test.ts`, listed under the section above, that pin t
 |---|---|
 | `backgroundWork.test.ts` |  |
 | `cycleDeadline.test.ts` |  |
+| `looplessRuns.test.ts` |  |
 | `priorReads.test.ts` |  |
 
 ## [Refused resumes and the CLI's own sentences](testing/refused-resumes-and-cli-sentences.md)

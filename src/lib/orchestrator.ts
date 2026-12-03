@@ -6027,8 +6027,14 @@ export function promoteQueued(): void {
     newWorkPaused(),
     maxConcurrentLocalRuns,
   )) {
-    void startRun(id).catch(() => {
-      /* terminal state is recorded by startRun's own finally block */
+    // `startRun` writes its own row's ending on every path, the two outside its
+    // loop's `try` included (`failLooplessRun`), so what reaches this catch is
+    // that fallback itself throwing — said, rather than dropped.
+    void startRun(id).catch((err) => {
+      opsLog("error", "run.start_failed", {
+        runId: id,
+        message: err instanceof Error ? err.message : String(err),
+      });
     });
   }
 }
@@ -11435,7 +11441,16 @@ async function closeRun(state: RunState): Promise<void> {
 }
 
 export async function startRun(id: string): Promise<void> {
-  const state = hydrateRunState(id);
+  // Outside the `try` below, because its `finally` needs the state this returns
+  // — and so caught on its own: a throw after the claim is a row `running`
+  // that no loop will ever end. See `failLooplessRun`.
+  let state: RunState | null;
+  try {
+    state = hydrateRunState(id);
+  } catch (err) {
+    failLooplessRun(id, "admission", err instanceof Error ? err.message : String(err));
+    return;
+  }
   if (state === null) return;
 
   // Registered on the line before the `try`, so its `finally` is what takes it
@@ -11472,8 +11487,128 @@ export async function startRun(id: string): Promise<void> {
       payload: { message: state.stopReason },
     });
   } finally {
-    await closeRun(state);
+    try {
+      await closeRun(state);
+    } catch (err) {
+      failLooplessRun(id, "close", err instanceof Error ? err.message : String(err), state.stopReason);
+    }
   }
+}
+
+/** Where a run's loop was when it lost the ability to write the run's ending. */
+type LooplessPhase = "admission" | "close" | "sweep";
+
+/**
+ * End a `running` row that no loop is left to end, and say so where a database
+ * fault cannot stop it being said. Returns whether the row is no longer
+ * `running` — ended here, or already ended by whoever won.
+ *
+ * `startRun`'s `finally` is the one writer of a run's ending, and two stretches
+ * are outside what it covers: `hydrateRunState`, which claims the row `running`
+ * and writes its first event before the `try` exists, and `closeRun`, whose own
+ * writes can throw. Either one throwing left the row `running` with no loop
+ * behind it — holding its folder against every run in that subtree and one of
+ * `maxConcurrentRuns` until the next boot — and the rejection went to
+ * `promoteQueued`'s empty catch, so nothing said why.
+ *
+ * The stdout line comes first because it needs no database. The write is
+ * conditional on `running`, so an ending that did land is never overwritten,
+ * and a throw before `hydrateRunState`'s claim leaves its row `queued` for the
+ * next promotion; it is `failed` with `error` because this app could not carry
+ * on, which is what that code says. An admission is skipped while a live loop
+ * holds the id, since a throw before the claim says nothing about whose the row
+ * is. A shutdown is left alone: a row whose loop did not write its ending is the
+ * boot's to close out, and the boot is what flags it for the restart notice. A
+ * write that fails too leaves the row to `sweepLooplessRuns` on the sweeper's
+ * next tick, which this starts and which tries again every tick until it lands.
+ *
+ * The queue is promoted only when this ended the row. A fault before the claim
+ * leaves the row `queued`, and promoting from here would hand it straight back
+ * to the same throw, in the same synchronous turn, for ever.
+ */
+function failLooplessRun(id: string, phase: LooplessPhase, message: string, intended = ""): boolean {
+  opsLog("error", "run.loop_failed", { runId: id, phase, message });
+  if (phase === "admission" && runLoops.has(id)) return true;
+  // Its loop is over whatever happens below, and an entry left behind holds
+  // every later shutdown for its whole grace.
+  runLoops.delete(id);
+  if (shutdown.active) return false;
+
+  const reason =
+    phase === "admission"
+      ? `This run could not be started: ${message}. No work cycle was spawned.`
+      : phase === "close"
+        ? [intended, `How this run ended could not be recorded (${message}), so it is marked failed.`]
+            .filter(Boolean)
+            .join(" ")
+        : "This run's loop had ended without recording how the run ended, so it was closed out as failed.";
+  let ended: boolean;
+  try {
+    ended = setStatus(
+      id,
+      "failed",
+      {
+        stop_reason: reason,
+        ending_code: "error",
+        finished_at: Date.now(),
+        resume_at: null,
+        active_iteration: null,
+        active_started_at: null,
+        active_budget_usd: null,
+      },
+      "running",
+    );
+  } catch (err) {
+    opsLog("error", "run.loop_failed_unrecorded", {
+      runId: id,
+      phase,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    looplessRuns.add(id);
+    startSweeper();
+    return false;
+  }
+  if (!ended) return true;
+
+  try {
+    releaseStackWait(id);
+    releaseDependents();
+    promoteQueued();
+  } catch (err) {
+    opsLog("error", "run.loop_failed_release", {
+      runId: id,
+      phase,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+  return true;
+}
+
+/**
+ * The runs `failLooplessRun` could not close out, for the sweeper to try again.
+ * A key of its own; nothing else reads it.
+ */
+const looplessRuns = ((globalThis as unknown as { __ufLooplessRuns?: Set<string> })
+  .__ufLooplessRuns ??= new Set<string>());
+
+/**
+ * Try again to close out the runs whose loop ended without its ending, and say
+ * how many are still left.
+ *
+ * Only the ids this process saw lose their loop, rather than every `running`
+ * row without a `runLoops` entry: that reading is true of a live server, but
+ * not of a row a test or a future writer puts there for its own reasons, and a
+ * sweep that fails a run on an inference is the one thing worse than a slot
+ * held until the next boot. Only the process that owns the data directory runs
+ * the sweep that calls this.
+ */
+function sweepLooplessRuns(): number {
+  for (const id of looplessRuns) {
+    if (runLoops.has(id) || failLooplessRun(id, "sweep", "its earlier close-out was not written")) {
+      looplessRuns.delete(id);
+    }
+  }
+  return looplessRuns.size;
 }
 
 /* ------------------------------------------------------------------ */
@@ -12095,6 +12230,10 @@ export async function sweepPaused(): Promise<void> {
     // the per-tick resume bound below is one bound and not two: what it
     // re-queued comes off the slots the parked runs get.
     const forStack = releaseStackWaits();
+    // Also first and synchronous, and on this timer for the same reason: a row
+    // left `running` with no loop is not a park, but it holds a folder and a
+    // slot exactly as a live one does until something ends it.
+    const loopless = sweepLooplessRuns();
 
     // Ties left to the plan: which of a shared millisecond resumes first under
     // the per-tick bound is shown nowhere, and the queue it joins is ordered by
@@ -12103,7 +12242,7 @@ export async function sweepPaused(): Promise<void> {
       .prepare("SELECT * FROM runs WHERE status = 'paused' ORDER BY created_at")
       .all() as RunRow[];
     if (paused.length === 0) {
-      if (forStack.waiting === 0) stopSweeper();
+      if (forStack.waiting === 0 && loopless === 0) stopSweeper();
       return;
     }
 

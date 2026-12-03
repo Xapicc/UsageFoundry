@@ -37,3 +37,4 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
   - And all of it is the owner's to do
 - A restart must close out its own runs, except a recent pause. (was line 20)
   - Before it decides anything it reconciles the cycles a hard stop left open
+- A loop that cannot write its run's ending does not leave the row for the boot. (added 2026-12-03)
