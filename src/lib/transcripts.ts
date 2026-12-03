@@ -608,6 +608,16 @@ function consumeLines(
 }
 
 /**
+ * Most bytes `readAppended` holds from one read of a transcript.
+ *
+ * `codexRollout.ts`'s figure. What a file costs to read is this plus its longest
+ * line rather than its unread remainder, so `SCAN_CONCURRENCY` files at once is
+ * a bound that no longer moves with the size of any one of them. Exported for
+ * the test that places records across the boundary.
+ */
+export const TRANSCRIPT_READ_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/**
  * Parse only the bytes appended since the last scan of this file.
  *
  * Never call this directly — go through `refreshFile`, which serialises
@@ -640,40 +650,69 @@ async function readAppended(file: string): Promise<FileCacheEntry> {
     return base;
   }
 
+  const cwdRef = { value: base.cwd };
   const handle = await fs.open(file, "r");
-  let chunk: Buffer;
   try {
-    const length = stat.size - start;
-    chunk = Buffer.allocUnsafe(length);
-    await handle.read(chunk, 0, length, start);
+    // Bounded reads rather than one buffer for the whole unread remainder. That
+    // buffer was decoded into one string, and past V8's string limit (~512 MiB)
+    // the decode threw on every scan, so one large session was missing from
+    // every window for as long as it stayed on disk; below it, the buffer, the
+    // string and the split lines coexisted at two to three times the file.
+    //
+    // Only bytes up to a newline are ever decoded, and a newline byte never
+    // occurs inside a UTF-8 sequence, so a character split across two reads is
+    // whole by the time it is decoded. Decoding each read on its own, which
+    // `codexRollout.ts` does, would turn that character into U+FFFD.
+    let position = start;
+    let pending: Buffer[] = [];
+    while (position < stat.size) {
+      const length = Math.min(TRANSCRIPT_READ_CHUNK_BYTES, stat.size - position);
+      const chunk = Buffer.allocUnsafe(length);
+      const { bytesRead } = await handle.read(chunk, 0, length, position);
+      // Shorter than the stat said: truncated under the read. The size recorded
+      // below is still the stat's, so the next pass sees it shrink and starts
+      // over from byte 0.
+      if (bytesRead === 0) break;
+      const read = chunk.subarray(0, bytesRead);
+      const readAt = position;
+      position += bytesRead;
+
+      // The final newline marks the last complete record. Anything after it is
+      // a partially written line; leave it unconsumed so the next pass re-reads
+      // it — and while this pass is still reading, carry it into the next read.
+      const lastNewline = read.lastIndexOf(0x0a);
+      if (lastNewline === -1) {
+        pending.push(read);
+        continue;
+      }
+      pending.push(read.subarray(0, lastNewline));
+      consumeLines(base, cwdRef, Buffer.concat(pending).toString("utf8"));
+      pending = [read.subarray(lastNewline + 1)];
+
+      // Committed per read, with the records just consumed, so the offset
+      // never runs ahead of or behind what the entry holds even if a later read
+      // throws.
+      commitCwd(base, cwdRef);
+      base.offset = readAt + lastNewline + 1;
+    }
   } finally {
     await handle.close();
   }
 
-  // The final newline marks the last complete record. Anything after it is a
-  // partially written line; leave it unconsumed so the next pass re-reads it.
-  const lastNewline = chunk.lastIndexOf(0x0a);
-  if (lastNewline === -1) {
-    base.size = stat.size;
-    cache.set(file, base);
-    return base;
-  }
-
-  const complete = chunk.subarray(0, lastNewline).toString("utf8");
-  const cwdRef = { value: base.cwd };
-
-  consumeLines(base, cwdRef, complete);
-
-  // Backfill cwd onto entries parsed before the first record that carried it.
-  if (cwdRef.value && !base.cwd) {
-    for (const e of base.entries) if (!e.project) e.project = cwdRef.value;
-  }
-
-  base.cwd = cwdRef.value;
-  base.offset = start + lastNewline + 1;
   base.size = stat.size;
   cache.set(file, base);
   return base;
+}
+
+/**
+ * Record the session's cwd on the entry, backfilling it onto entries parsed
+ * before the first record that carried it.
+ */
+function commitCwd(base: FileCacheEntry, cwdRef: { value: string }): void {
+  if (cwdRef.value && !base.cwd) {
+    for (const e of base.entries) if (!e.project) e.project = cwdRef.value;
+  }
+  base.cwd = cwdRef.value;
 }
 
 /** Refresh one file, joining an already-running refresh of the same file. */
@@ -886,15 +925,16 @@ export function transcriptCacheStats(): TranscriptCacheStats {
 /**
  * Transcript files read at once.
  *
- * `readAppended` holds one file descriptor and one `Buffer` sized to the file's
- * whole unread remainder for the duration of its read, and libuv services the
- * threadpool roughly FIFO — so every `open` in an unbounded fan-out completes
- * before the first `close` runs, and both the buffers and the descriptors
- * coexist. Peak memory was therefore the size of the tree and peak descriptors
- * its file count, which is what every restart pays: the cache is process-local,
- * so the first scan after one reads every file from byte 0. Twelve puts the
- * ceiling at roughly twelve times the largest single transcript and twelve
- * descriptors, neither of which is a function of how much history is on disk.
+ * `readAppended` holds one file descriptor and its read buffers for the
+ * duration of its read, and libuv services the threadpool roughly FIFO — so
+ * every `open` in an unbounded fan-out completes before the first `close` runs,
+ * and both the buffers and the descriptors coexist. When each buffer was sized
+ * to its file's whole unread remainder, peak memory was therefore the size of
+ * the tree and peak descriptors its file count, which is what every restart
+ * pays: the cache is process-local, so the first scan after one reads every
+ * file from byte 0. Twelve puts the ceiling at twelve descriptors and twelve
+ * times `TRANSCRIPT_READ_CHUNK_BYTES` plus a longest line, none of which is a
+ * function of how much history is on disk.
  *
  * Bounding this is also what stops the failure being silent. Past a 1024-fd
  * `nofile` — a common container default, and `docker-compose.yml` sets no
@@ -910,9 +950,9 @@ export const SCAN_CONCURRENCY = 12;
  * resource. A `readdir` holds one directory handle for the length of one
  * `scandir` and nothing else — no descriptor per file under it, and no buffer
  * sized to anything on disk — where the bound one constant up exists because
- * each `readAppended` holds a file descriptor *and* a `Buffer` sized to a whole
- * transcript's unread remainder. Twelve is the answer to "how much of the tree
- * may be resident at once"; it is not the answer to a question about directory
+ * each `readAppended` holds a file descriptor *and* a read buffer. Twelve is
+ * the answer to "how many transcripts may be open and buffered at once"; it is
+ * not the answer to a question about directory
  * handles, and reusing it would tie two unrelated ceilings together so that
  * moving either one silently moves the other's failure mode.
  *

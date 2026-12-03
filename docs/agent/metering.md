@@ -35,6 +35,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - Dedupe key is `${message.id}:${requestId}`, applied across files (a resumed session copies earlier turns forward).
 - The records sharing that key are not all identical, so the resolution rule is highest `output` wins, never first-seen.
 - Files are read from a cached byte offset; the bytes after the final `\n` are left unconsumed so a partially-flushed line is re-read next pass.
+- The bytes past that offset are read `TRANSCRIPT_READ_CHUNK_BYTES` (4 MiB) at a time, never as one buffer, and only bytes up to a newline are ever decoded.
 - The directory walk overlaps its levels and its output order is byte-for-byte the serial walk's
 - The parsed cache holds a second array now, and the bound counts both.
 - One aggregation per burst, because the scan was coalesced and the aggregation was not.

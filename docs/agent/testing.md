@@ -158,6 +158,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 |---|---|
 | `snapshotCoalesce.test.ts` |  |
 | `transcriptCache.test.ts` |  |
+| `transcriptChunkedRead.test.ts` |  |
 | `transcriptCompaction.test.ts` |  |
 | `transcriptForkDedupe.test.ts` |  |
 | `transcriptDedupe.test.ts` |  |
