@@ -1305,24 +1305,20 @@ export function getSettings(): Settings {
   // Destructured rather than left in place so `GET /api/settings` stops
   // answering the dead key; the blob loses it the next time anything saves,
   // because `saveSettings` rebuilds it from `SETTINGS_KEYS`.
-  const {
-    resolveVerifyTools,
-    // The context pruner's four keys, removed with it. Dropped here for
-    // `resolveVerifyTools`' reason: otherwise `GET /api/settings` answers them
-    // until the next save rebuilds the blob.
-    contextPruning: _contextPruning,
-    contextPruningStrictness: _contextPruningStrictness,
-    contextPruningEngine: _contextPruningEngine,
-    contextPruningForkMinColdAge: _contextPruningForkMinColdAge,
-    ...rest
-  } = stored as typeof stored & Record<
-    "contextPruning" | "contextPruningStrictness" | "contextPruningEngine" | "contextPruningForkMinColdAge",
-    unknown
-  >;
+  const { resolveVerifyTools, ...rest } = stored;
   if (resolveVerifyTools !== undefined && rest.resolveAllowedTools === undefined) {
     rest.resolveAllowedTools = resolveVerifyTools;
   }
-  return { ...settingsDefaults(), ...rest };
+  // Only the keys `Settings` has, so a key a later build removed — the context
+  // pruner's four, or any after them — is never answered. The settings page PUTs
+  // back the object it was given and `PUT /api/settings` refuses a key it does
+  // not know, so a dead key answered here would refuse every Save until the
+  // blob was rebuilt, and only a Save rebuilds it.
+  const current: Partial<Settings> = {};
+  for (const key of SETTINGS_KEYS) {
+    if (Object.hasOwn(rest, key)) (current as Record<string, unknown>)[key] = rest[key];
+  }
+  return { ...settingsDefaults(), ...current };
 }
 
 /**
