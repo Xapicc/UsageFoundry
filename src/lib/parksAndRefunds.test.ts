@@ -73,6 +73,7 @@ const {
   createRun,
   getRun,
   MAX_PAUSES_PER_RUN,
+  MAX_RUN_PROMPT_BYTES,
   reopenRun,
   resumeRun,
   stopRun,
@@ -515,5 +516,47 @@ describe("what a work cycle refused before its spawn is charged", () => {
       `a cycle was charged for an argument no child could be given: ${row.stop_reason}`,
     );
     assert.equal(row.follow_up, note, "the note was cleared although no cycle carried it");
+  });
+
+  // The other argument Node's `spawn` cannot hand over: one of `MAX_ARG_STRLEN`
+  // bytes or more, which the kernel refuses with `E2BIG`. The task is one, so a
+  // run admitted with a long one failed its first cycle on "spawn E2BIG" with
+  // the cycle charged, and every pick-up charged another. Refused at the door
+  // instead, in bytes, with no row written.
+  it("refuses a task too long to be one argument at the door, in bytes", async () => {
+    const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+    const argv = (n: number) => [process.execPath, ["-e", "0", "a".repeat(n)]] as const;
+    assert.equal(spawnSync(...argv(131_071)).status, 0, "the premise: an argument one byte short of the limit spawns");
+    assert.equal(
+      (spawnSync(...argv(131_072)).error as NodeJS.ErrnoException | undefined)?.code,
+      "E2BIG",
+      "the premise: the kernel refuses an argument of 128 KiB",
+    );
+
+    fs.mkdirSync(path.join(tmp, "workspace", "long-prompt"), { recursive: true });
+    const rows = () => (db().prepare("SELECT COUNT(*) AS n FROM runs").get() as { n: number }).n;
+    const before = rows();
+    spawned = 0;
+    const tryCreate = (prompt: string) =>
+      createRun({ folder: "long-prompt", mountId: null, prompt, budget: { maxIterations: 1 }, origin: "form" });
+
+    assert.throws(
+      () => tryCreate("a".repeat(MAX_RUN_PROMPT_BYTES + 1)),
+      /100,001 bytes, and a run's prompt can be at most 100,000 bytes/,
+    );
+    // A third of the characters, three bytes each: counted in characters this
+    // would pass, and the kernel counts bytes.
+    const euros = "€".repeat(Math.ceil((MAX_RUN_PROMPT_BYTES + 1) / 3));
+    assert.ok(euros.length < MAX_RUN_PROMPT_BYTES, "the premise: well under the limit in characters");
+    assert.throws(() => tryCreate(euros), /100,002 bytes/);
+    assert.equal(rows(), before, "a refused task still wrote a run");
+    assert.equal(spawned, 0, "a refused task still reached a spawn");
+
+    // The boundary itself is admitted, so the limit is the one the sentence names.
+    script = [];
+    const admitted = tryCreate("a".repeat(MAX_RUN_PROMPT_BYTES));
+    scriptedRun = admitted.id;
+    await settled(admitted.id);
+    assert.equal(spawned, 1, "a task of exactly the limit was not started");
   });
 });

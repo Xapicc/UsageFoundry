@@ -146,6 +146,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - A run is told to delegate, and the instruction has a floor in it.
 - A run is told a browser is already here, because the command it reaches for from memory is the one thing that does not work.
 - A run is told the literal value of `$TMPDIR`, because Bash expands it and `Read` does not.
+- A run's task is bounded at `createRun`, in bytes, because every cycle that opens a conversation hands it to the CLI as one argument.
 
 ## [What a Codex cycle's argv carries](run-lifecycle/codex-cycle-argv.md)
 

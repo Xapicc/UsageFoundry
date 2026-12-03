@@ -5439,6 +5439,40 @@ export function frozenRunModel(
 }
 
 /**
+ * The longest task a run will take, in UTF-8 bytes.
+ *
+ * A work cycle that opens a conversation hands the task to its CLI as one
+ * argument — Claude's and Pi's after `--`, Codex's behind its own preamble —
+ * and Linux refuses a single argument of `MAX_ARG_STRLEN` or more (131,072
+ * bytes with its NUL) with `E2BIG`, which `spawn` throws. Met there, it was met
+ * below the cycle's increment: the run failed on a bare "spawn E2BIG" with a
+ * work cycle charged, and every pick-up charged another. So it is refused at
+ * `createRun`, the door every run comes through, before anything is written.
+ * Bytes, because the kernel counts bytes: a task in three-byte characters
+ * reaches the limit at a third of the characters an ASCII one does. Less than
+ * the whole argument, because the cycle joins its own text around the task —
+ * about 2.6 KB of notices by default, more with a vault or project note, and a
+ * pick-up's note goes into the same argument. 100,000 is the figure Dreaming's
+ * project pass already fits its prompt under (`MAX_PROMPT_CHARS`) — counted in
+ * characters there, so a night whose notes are not ASCII can fit that and still
+ * be refused here, which records the night as refused rather than failing it at
+ * the spawn.
+ */
+export const MAX_RUN_PROMPT_BYTES = 100_000;
+
+/** Why a task is too long to be a run's prompt, or null when it fits. */
+function runPromptSizeRefusal(prompt: string): string | null {
+  const bytes = Buffer.byteLength(prompt, "utf8");
+  if (bytes <= MAX_RUN_PROMPT_BYTES) return null;
+  return (
+    `The prompt is ${bytes.toLocaleString("en-US")} bytes, and a run's prompt can be at most ` +
+    `${MAX_RUN_PROMPT_BYTES.toLocaleString("en-US")} bytes, because every work cycle hands it to ` +
+    "the CLI as one command-line argument, together with the text this app adds around it. " +
+    "Shorten it, or save the long part to a file in the run's folder and have the prompt point at it."
+  );
+}
+
+/**
  * Admit a run, or park it behind whatever is already in its folder.
  *
  * Everything from here to the INSERT is synchronous — `resolveWorkspaceFolder`,
@@ -5478,6 +5512,8 @@ export function createRun(input: CreateRunInput): RunRow {
   }
   const prompt = rawPrompt.trim();
   if (!prompt) throw new Error("Prompt is required");
+  const tooLong = runPromptSizeRefusal(prompt);
+  if (tooLong) throw new Error(tooLong);
 
   // The install's spend limit, at the one door every run in this app comes
   // through — the form, the chat's approval batch, a workflow's pass and an

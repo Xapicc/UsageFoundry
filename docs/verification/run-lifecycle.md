@@ -168,6 +168,17 @@
   and a Codex cycle's home waits sit above the same check and were not
   driven for a stop.
 
+- **One argument of 131,072 bytes or more fails the spawn with `E2BIG`, and
+  the kernel counts bytes, 2026-12-03.** Measured with `spawnSync` from
+  Node 22.23.5 on the agent container's kernel (7.2.12, 4 KiB pages): an
+  ASCII argument of 131,071 bytes spawned and one of 131,072 failed `E2BIG`;
+  43,690 `€` (131,070 bytes) spawned and 43,691 (131,073 bytes) failed. That
+  is `MAX_RUN_PROMPT_BYTES`' ground (100,000 bytes, refused at `createRun`),
+  and `parksAndRefunds.test.ts` asserts the same two premises before its
+  case. Caveat: measured on `/bin/true`, not on a `claude` argv, and the
+  bound leaves the rest of the argument to notices and a pick-up's note,
+  whose size nothing bounds.
+
 ## Not yet verified by hand
 
 - **No real `reopenRestartClosed` refusal has reached the restart notice.**
