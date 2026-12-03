@@ -742,7 +742,8 @@ describe("a call carrying a GitHub credential refuses the repository's own http 
         delete process.env[key];
       }
     }
-    for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]) saved.set(key, process.env[key]);
+    // Deleted above if the process had them, and saved then; absent, `after` deletes them.
+    for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]) if (!saved.has(key)) saved.set(key, undefined);
     process.env.GIT_CONFIG_GLOBAL = global;
     process.env.GIT_CONFIG_NOSYSTEM = "1";
   });
