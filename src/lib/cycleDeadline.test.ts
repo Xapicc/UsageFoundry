@@ -541,3 +541,55 @@ describe("a work cycle that leaves a process behind", () => {
     }
   });
 });
+
+/**
+ * That a line of a cycle's stdout which throws in its parser costs that line
+ * and no other.
+ *
+ * The parser runs inside the stdout `data` handler, which split the chunk into
+ * lines with nothing around each call. So a throw — here from `onSession`,
+ * which writes the run's row, and equally from `emit` or a parser branch —
+ * left the handler with the rest of the chunk unread. The cycle's `result`
+ * line is the one most likely to share a chunk with others, and a cycle with
+ * no `result` reports no cost and no final text. If no more output came, the
+ * unread lines reached `finish` as one buffer and were parsed as one line. A
+ * real child for the rest of this file's reason: what is pinned is the handler
+ * that a real pipe's chunk reaches, not the parser alone.
+ */
+describe("a work cycle whose output has a line that cannot be read", () => {
+  it("skips that line, reads the rest of the chunk, and says so", { timeout: 20_000 }, async () => {
+    const id = insertRun();
+    const chunk =
+      [
+        { type: "system", subtype: "init", session_id: "s-unread" },
+        { type: "result", subtype: "success", is_error: false, result: "DONE", session_id: "s-unread" },
+        { type: "system", subtype: "status", session_id: "s-unread" },
+      ]
+        .map((line) => JSON.stringify(line))
+        .join("\n") + "\n";
+    const res = await orchestrator.runIteration(
+      id,
+      workspace,
+      ["-e", `process.stdout.write(${JSON.stringify(chunk)})`],
+      orchestrator.selectCycleAdapter(null),
+      launcher(),
+      false,
+      60_000,
+      () => {
+        throw new Error("the session write failed");
+      },
+      false,
+    );
+
+    assert.equal(res.sawResult, true, "the result line after the one that threw was never read");
+    assert.equal(res.finalText, "DONE");
+    const said = orchestrator
+      .runEvents(id)
+      .events.filter((e) => e.kind === "log")
+      .map((e) => String(e.payload.message ?? ""));
+    assert.ok(
+      said.some((m) => /could not be read and was skipped \(the session write failed\)/.test(m)),
+      "a skipped line must be on the run's log, not swallowed",
+    );
+  });
+});

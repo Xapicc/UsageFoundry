@@ -141,6 +141,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - Three flags ride *every* cycle's argv, not the opening one, and `--resume` restores none of them.
 - `--max-budget-usd` rides a Claude cycle's argv as the smaller of two figures, and the figure is the row's as well as the CLI's.
 - Which CLI a cycle is, what argv it gets and how its stdout is read are one choice, made once per cycle.
+- A line of a cycle's stdout that cannot be read costs that line alone, and the run's log says so.
 - `runs.provider` records which CLI a run was admitted as, and `null` on it is a third answer rather than a default.
 - An isolated run is told what its worktree does not isolate.
 - A run is told to delegate, and the instruction has a floor in it.

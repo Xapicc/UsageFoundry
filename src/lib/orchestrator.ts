@@ -7321,6 +7321,28 @@ async function sweepProcessGroup(
 }
 
 /**
+ * Say, on the run's log, that a line of a cycle's stdout could not be read.
+ *
+ * The line is skipped and the rest of the stream is still read. Never silent,
+ * since a skipped `result` is a cycle that reports no cost. If the log itself
+ * is what threw (`emit` writes a row and calls every subscriber), the server's
+ * own output gets the sentence instead.
+ */
+function reportUnreadLine(runId: string, line: string, err: unknown): void {
+  const message =
+    "A line of this work cycle's output could not be read and was skipped " +
+    `(${err instanceof Error ? err.message : String(err)}); the lines after it were still read.`;
+  try {
+    log(runId, message, { unreadLine: line.slice(0, 2_000) });
+  } catch (logErr) {
+    console.error(
+      `[run ${runId}] ${message} Writing that to the run's log failed too: ` +
+        `${logErr instanceof Error ? logErr.message : String(logErr)}`,
+    );
+  }
+}
+
+/**
  * Every directory this argv grants the child beyond its working one.
  *
  * Read off the argv rather than passed in, so that a flag added to
@@ -7805,18 +7827,30 @@ export function runIteration(
 
     let stdoutBuf = "";
 
+    // One line, read by the adapter's parser, and a throw is that line's alone:
+    // `reportUnreadLine` says so on the log, and the lines after it are read.
+    // Without the catch a throw left the `data` handler with the rest of its
+    // chunk unread and escaped into the process.
+    const readLine = (raw: string) => {
+      const line = raw.trim();
+      if (!line) return;
+      result.stdoutLines += 1;
+      try {
+        adapter.parseLine(runId, line, result, onSession);
+      } catch (err) {
+        reportUnreadLine(runId, line, err);
+      }
+    };
+
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       lastOutputAt = Date.now();
       stdoutBuf += chunk;
       let nl: number;
       while ((nl = stdoutBuf.indexOf("\n")) !== -1) {
-        const line = stdoutBuf.slice(0, nl).trim();
+        const line = stdoutBuf.slice(0, nl);
         stdoutBuf = stdoutBuf.slice(nl + 1);
-        if (line) {
-          result.stdoutLines += 1;
-          adapter.parseLine(runId, line, result, onSession);
-        }
+        readLine(line);
       }
     });
 
@@ -7862,10 +7896,11 @@ export function runIteration(
       // loop is reading it, and in the log of whatever cycle comes next.
       child.stdout.destroy();
       child.stderr.destroy();
-      if (stdoutBuf.trim()) {
-        result.stdoutLines += 1;
-        adapter.parseLine(runId, stdoutBuf.trim(), result, onSession);
-      }
+      // Split rather than read whole: it is one line after a well-formed
+      // stream, but whatever is left here is read line by line all the same,
+      // since a buffer read as one line loses every event in it.
+      for (const line of stdoutBuf.split("\n")) readLine(line);
+      stdoutBuf = "";
       // Whatever the child was inside, it is not inside it any more. A cycle
       // killed mid-call never sends the result that would have cleared it, so
       // without this the run page would keep counting up against a tool whose
