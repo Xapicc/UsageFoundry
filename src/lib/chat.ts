@@ -832,6 +832,15 @@ export function staleTurn(
  * message — and register a new child under the same id — while the old one is
  * still working through the ladder. Not `child.killed`, which records only that
  * a signal was sent and is already true by the second step.
+ *
+ * It ends one turn, named by its `turn_seq`, and does nothing at all to any
+ * other — `finishTurn`'s latch, applied to the ending that does not wait for a
+ * child. The same window that lets a stopped child's `close` reach the next
+ * turn lets its *events* reach it: a stopped child prints for up to eight more
+ * seconds, and each spend-moving event asks the install limit again. Matched
+ * on status alone, a limit tripped inside that window failed the turn the
+ * retry had just claimed, revoked its capability by chat, and signalled
+ * whichever child `turns` held — the live one.
  */
 /**
  * Keep what a turn had produced when it is ending without a verdict.
@@ -886,14 +895,22 @@ function keepPartialTurn(chatId: string): void {
   if (text) appendMessage(chatId, "assistant", text);
 }
 
-function endTurn(chatId: string, error: string): boolean {
+function endTurn(chatId: string, turnSeq: number, error: string): boolean {
+  // Asked before anything is revoked or signalled rather than read off the
+  // UPDATE below: a turn already ended leaves the row unchanged on its own turn
+  // too, and that one still has a child of its own to signal.
+  const on = db()
+    .prepare("SELECT turn_seq FROM chat_sessions WHERE id=?")
+    .get(chatId) as { turn_seq: number } | undefined;
+  if (on?.turn_seq !== turnSeq) return false;
+
   const changed =
     db()
       .prepare(
         "UPDATE chat_sessions SET status='failed', error=?, updated_at=?," +
-          " turn_started_at=NULL WHERE id=? AND status='thinking'",
+          " turn_started_at=NULL WHERE id=? AND status='thinking' AND turn_seq=?",
       )
-      .run(error, Date.now(), chatId).changes > 0;
+      .run(error, Date.now(), chatId, turnSeq).changes > 0;
   // Whatever the turn had said, before the sentence about how it ended — in
   // that order, because the note reads as a footnote to the half-answer above
   // it and the other way round it reads as a note followed by an answer that
@@ -947,7 +964,7 @@ export function cancelChatTurn(chatId: string): CancelOutcome {
   }
   return {
     ok: true,
-    outcome: endTurn(chatId, CANCELLED_REASON) ? "signalled" : "cleared",
+    outcome: endTurn(chatId, chat.turn_seq, CANCELLED_REASON) ? "signalled" : "cleared",
   };
 }
 
@@ -974,7 +991,7 @@ function sweepStuckChats(): void {
   }
   const now = Date.now();
   for (const chat of thinking) {
-    if (staleTurn(chat, now)) endTurn(chat.id, TIMED_OUT_REASON);
+    if (staleTurn(chat, now)) endTurn(chat.id, chat.turn_seq, TIMED_OUT_REASON);
   }
 }
 
@@ -1716,6 +1733,7 @@ export function runOrchestratorChild(o: OrchestratorChildOptions): void {
 function runTurn(chat: ChatRow, prompt: string): void {
   const settings = getSettings();
   let spawned: ChatProcess | null = null;
+  const pace: TurnPace = { wroteAt: 0, checkedAt: Date.now() };
   runOrchestratorChild({
     subject: { kind: "chat", chatId: chat.id },
     prompt,
@@ -1728,7 +1746,7 @@ function runTurn(chat: ChatRow, prompt: string): void {
       spawned = child;
       turns.set(chat.id, child);
     },
-    onProgress: (acc, moved) => recordProgress(chat, acc, moved),
+    onProgress: (acc, moved) => recordProgress(chat, pace, acc, moved),
     onSettle: (result) => {
       // Only this child's own entry, and only this child's own turn: a turn
       // cancelled and re-sent while the old child was still dying would
@@ -1769,10 +1787,14 @@ const PROGRESS_WRITE_MS = 500;
  */
 const CEILING_CHECK_MS = 10_000;
 
-/** Per-turn pacing, keyed on the chat. Cleared when the turn settles. */
-const progress = ((globalThis as unknown as {
-  __ufChatProgress?: Map<string, { wroteAt: number; checkedAt: number }>;
-}).__ufChatProgress ??= new Map<string, { wroteAt: number; checkedAt: number }>());
+/**
+ * One turn's pacing, held by that turn's own closure in `runTurn` and gone with
+ * it. It was a map keyed on the chat and never cleared, so a stopped turn's
+ * child, still printing, shared it with the turn that replaced it: its writes,
+ * refused by the `turn_seq` latch, still spent the live turn's half-second, and
+ * its limit checks the live turn's ten.
+ */
+type TurnPace = { wroteAt: number; checkedAt: number };
 
 /**
  * Persist what the turn has said so far, and stop it if the install limit
@@ -1808,12 +1830,11 @@ const progress = ((globalThis as unknown as {
  */
 function recordProgress(
   chat: ChatRow,
+  pace: TurnPace,
   acc: ChatTurnAccumulator,
   moved: { textGrew: boolean; spendGrew: boolean },
 ): void {
   const now = Date.now();
-  const pace = progress.get(chat.id) ?? { wroteAt: 0, checkedAt: now };
-  progress.set(chat.id, pace);
 
   if (now - pace.wroteAt >= PROGRESS_WRITE_MS) {
     pace.wroteAt = now;
@@ -1853,8 +1874,11 @@ function recordProgress(
     // operator has to be able to tell a turn that was cut off from one that
     // answered briefly, and the sentence names the limit rather than the
     // symptom.
+    // `chat` is the row as it stood at the claim, so this ends the turn this
+    // child was spawned under and, if that turn is already over, nothing.
     endTurn(
       chat.id,
+      chat.turn_seq,
       `${refusal} This turn was stopped part-way; what it had said is above.`,
     );
   }
