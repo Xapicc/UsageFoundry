@@ -41,3 +41,8 @@
 - **The image on `next` 15.5.29.** Only the standalone bundle was built and
   served. Settle with `docker compose up --build`, then load `/` and `/runs`
   signed in and expect the meters and the run list to draw.
+- **`ci.yml`'s weekly trigger.** Added 2026-12-03 with `checks` skipped and a
+  concurrency group of its own. It has never fired, and GitHub runs a schedule
+  only from the default branch. Settle with
+  `gh run list --workflow ci.yml --event schedule` after a Monday 04:41 UTC on
+  `main`, and expect one `npm audit` job and no `checks` jobs.
