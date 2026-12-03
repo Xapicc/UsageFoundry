@@ -12343,7 +12343,27 @@ export async function sweepPaused(): Promise<void> {
     let resumeSlots = MAX_RESUMES_PER_SWEEP - forStack.released;
 
     for (const run of due) {
-      const policy = normalizePolicy(JSON.parse(run.budget));
+      const stored = parseStoredBudget(run);
+      if (!stored.ok) {
+        // Left `paused`, because nothing here can say whether it may run, and
+        // said once rather than every tick, the hold's rule below.
+        const reason = `The sweeper cannot decide whether this run may resume: ${stored.reason}. It stays paused until it is stopped.`;
+        const noted = db()
+          .prepare(
+            "UPDATE runs SET stop_reason=? WHERE id=? AND status='paused' AND stop_reason IS NOT ?",
+          )
+          .run(reason, run.id, reason);
+        if (noted.changes === 1) {
+          log(run.id, reason);
+          opsLog("warn", "run.budget_unreadable", {
+            runId: run.id,
+            where: "sweep",
+            message: stored.reason,
+          });
+        }
+        continue;
+      }
+      const policy = normalizePolicy(stored.budget);
       const windows = run.provider === "codex" ? codexSnapshot : snapshot;
       // Both reads above were asked for exactly the providers in `due`.
       if (!windows) continue;
@@ -14007,7 +14027,20 @@ export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
   let reopened = 0;
 
   for (const run of restartClosedRuns()) {
-    const budget = JSON.parse(run.budget) as Record<string, unknown>;
+    const stored = parseStoredBudget(run);
+    if (!stored.ok) {
+      opsLog("warn", "run.budget_unreadable", {
+        runId: run.id,
+        where: "restart-notice",
+        message: stored.reason,
+      });
+      refused.push({
+        id: run.id,
+        reason: `It cannot be picked up: ${stored.reason}. Set it aside to take it out of this count, and start its task again as a new run.`,
+      });
+      continue;
+    }
+    const budget = stored.budget as Record<string, unknown>;
     // The stored blob is the only way a fraction reaches this door, and
     // `reopenRun` carries it forward without asking whether its window can be
     // read: the run would spawn with the guard recorded and never evaluated.
@@ -14037,11 +14070,37 @@ export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
 export function restartClosedGuardWindows(): GuardWindows[] {
   const needed = new Set<GuardWindows>();
   for (const run of restartClosedRuns()) {
-    if (carriesFractionGuard(JSON.parse(run.budget) as Record<string, unknown>)) {
+    // A blob that does not parse needs no reading: `reopenRestartClosed`
+    // refuses that run by name before it would ask for one.
+    const stored = parseStoredBudget(run);
+    if (stored.ok && carriesFractionGuard(stored.budget as Record<string, unknown>)) {
       needed.add(guardWindowsOf(run));
     }
   }
   return [...needed];
+}
+
+/**
+ * A run's stored `budget` blob, parsed, or why it could not be.
+ *
+ * This app writes every blob with its own `JSON.stringify`, so one that does
+ * not parse is a damaged row rather than an input. The loops that read a whole
+ * set of rows read it inside the loop, where one `SyntaxError` ended the set:
+ * the paused-run sweep threw at that run on every tick, so no parked run after
+ * it ever resumed, and the restart notice's press threw before it had picked up
+ * anything, every time it was pressed. Each now takes it per run and names the
+ * run. Only the parse: what `normalizePolicy` makes of a blob that parses but is
+ * not an object is its own, deliberate reading.
+ */
+function parseStoredBudget(run: RunRow): { ok: true; budget: unknown } | { ok: false; reason: string } {
+  try {
+    return { ok: true, budget: JSON.parse(run.budget) };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `its stored budget could not be read (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
 }
 
 /**

@@ -36,6 +36,7 @@ let newRestartClosedRun: (
 let statusOf: (runId: string) => string;
 let restartClosed: (runId: string) => number;
 let storedBudget: (runId: string) => Record<string, unknown>;
+let damageBudget: (runId: string) => void;
 let clearNotice: () => void;
 
 before(async () => {
@@ -87,6 +88,9 @@ before(async () => {
       (db().prepare("SELECT budget FROM runs WHERE id = ?").get(runId) as { budget: string })
         .budget,
     ) as Record<string, unknown>;
+  damageBudget = (runId) => {
+    db().prepare("UPDATE runs SET budget = ? WHERE id = ?").run('{"maxIterations": 5,', runId);
+  };
   // The notice is global, so a run a case left refused would be pressed again
   // by the next case and turn its assertion into one about its neighbour.
   clearNotice = () => {
@@ -195,5 +199,31 @@ describe("POST /api/runs/restarted — a fraction guard with nothing to read", (
     } finally {
       saveSettings({ weeklyCostLimit: null });
     }
+  });
+});
+
+// Both halves of the press read every run's blob in one loop — the windows to
+// fetch, then the pick-ups — so one blob that did not parse threw out of the
+// route before it had picked up anything, on every press, and the notice went
+// on offering the same button.
+describe("POST /api/runs/restarted — a stored budget that does not parse", () => {
+  it("refuses that run by name and picks up the others", async () => {
+    const damaged = newRestartClosedRun();
+    damageBudget(damaged);
+    const plain = newRestartClosedRun();
+    const answer = await press();
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+    assert.equal(answer.status, 200, reason);
+    const outcome = answer.body as unknown as Pressed;
+    assert.equal(outcome.reopened, 1, reason);
+    assert.deepEqual(outcome.refused.map((r) => r.id), [damaged], reason);
+    assert.match(
+      outcome.refused[0].reason,
+      /^It cannot be picked up: its stored budget could not be read \(.+\)\. Set it aside/,
+      reason,
+    );
+    assert.equal(statusOf(damaged), "stopped", reason);
+    assert.equal(restartClosed(damaged), 1, `${reason}: it left the notice's count`);
+    assert.notEqual(statusOf(plain), "stopped", reason);
   });
 });

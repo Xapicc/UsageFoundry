@@ -9165,6 +9165,32 @@ describe("applying the sweeper's decision", () => {
     saveSettings({ maxConcurrentRuns: null });
   });
 
+  it("decides the rest of the parked runs when one's stored budget does not parse", async () => {
+    // The blob was read inside the loop, so the first one that threw ended the
+    // tick, and every parked run after it waited on a sweep that failed the
+    // same way every minute. The cap is full, as in the first case, so the
+    // resumed run stays `queued` and nothing spawns.
+    saveSettings({ maxConcurrentRuns: 1 });
+    insertRun({ status: "running", workDir: `${ws}/Occupied` });
+    const damaged = insertRun({ status: "paused", workDir: `${ws}/damaged`, budget: '{"maxIterations": 5,' });
+    const after = insertRun({ status: "paused", workDir: `${ws}/after-damaged` });
+
+    await sweepPaused();
+    await sweepPaused();
+
+    assert.equal(getRun(after)!.status, "queued", "a damaged row ahead of it kept this run parked");
+    const row = getRun(damaged)!;
+    assert.equal(row.status, "paused", "nothing can say whether it may run, so it waits for a person");
+    assert.match(row.stop_reason ?? "", /^The sweeper cannot decide whether this run may resume: its stored budget could not be read/);
+    const said = runEvents(damaged).events.filter(
+      (e) => e.kind === "log" && String(e.payload.message).startsWith("The sweeper cannot decide"),
+    );
+    assert.equal(said.length, 1, "said once, not once a tick");
+
+    db().prepare("UPDATE runs SET status='stopped' WHERE id=?").run(damaged);
+    saveSettings({ maxConcurrentRuns: null });
+  });
+
   // The three below are the other write this loop makes, and the one guard site
   // in the app with a park in flight. Nothing pure reaches it: `evaluateBudget`
   // is handed a parked total by its caller, and whether *this* caller adds the
