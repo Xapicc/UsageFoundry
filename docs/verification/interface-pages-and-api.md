@@ -177,6 +177,21 @@ What `npm run smoke-pages` has drawn of the dashboard (`/`) is in
   rendered, and the console was clean. **Caveat:** a 30-day install keeps up to
   48 blocks, so the saving there is larger than this sample's 12 rows show.
 
+- **The new-run form says a run will not get a checkout of its own before it
+  starts, 2026-12-03** (audit L65). The standalone build of this branch, served
+  with `WORKSPACE_ROOT` at a scratch repository with one commit and no
+  `.gitignore`, auth off, and opened in Playwright's Chromium at 1280px:
+  `/api/folders` answered `"isGitRepo":true,"checkoutStoreUnignored":true` for
+  the mount, and with the whole workspace selected and *Own branch* chosen
+  (the default) the *Where Claude writes* row read "No branch of its own here:
+  …/ws/.gitignore does not list .uf-worktrees/, so this run works in the
+  folder itself. Add that line and commit it to change that." in the warn
+  tone, followed by *This folder*'s consequence, with *Own branch* still
+  selectable. Caveat: one width, the light skin, a mount-root repository only;
+  a repository nested below such a root, and starting the run, were not
+  exercised in a browser (`mountRootIsolation.test.ts` holds the listing for
+  both).
+
 ## Not yet verified by hand
 
 - **No after-change payload from the 2026-08-23 pass has been read from a

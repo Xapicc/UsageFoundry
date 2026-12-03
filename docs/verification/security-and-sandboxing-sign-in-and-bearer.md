@@ -181,3 +181,15 @@
   `/settings`, complete it, and expect the page to show signed in,
   `.credentials.json` owned by `UF_AGENT_UID`, and the proxy's port never
   dialled (`ss -tn` or a listener on it); then Sign out and expect signed out.
+
+- **That `POST /api/runs` refuses a Claude run in a signed-out container, and
+  only then** (audit L65). `claudeSignedOut.test.ts` drives the route against
+  a stub `claude`; no real CLI and no container has been signed out under it,
+  and what `auth status` answers with a `CLAUDE_CODE_USE_*` switch set, which
+  the door admits unasked, is unmeasured. Settle in a container: Settings →
+  Claude account → Sign out, open `/` once so the status is read, then press
+  Start run on `/runs/new` and expect the 400 naming Settings → Claude account
+  and no new row; sign in again and expect the next press to start the run.
+  Then, with `CLAUDE_CODE_USE_BEDROCK=1` in the environment and no AWS
+  credential, read `claude auth status --json`'s `loggedIn`.
+
