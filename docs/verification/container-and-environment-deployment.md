@@ -260,8 +260,12 @@
   docker compose up -d
   ```
 
-- **The `VACUUM` command in `README.md`**, never executed; check it names one
-  `usagefoundry-data` volume and leaves the database file's ownership alone.
+- **The `VACUUM` command in `README.md`**, never executed. Since 2026-12-03 it
+  runs the image's own `sqlite3` through `docker compose run --rm --no-deps`
+  rather than `apk add` in `alpine` over a grepped volume name; check it
+  attaches this project's `usagefoundry-data` volume, needs no network, and
+  leaves `/data/usagefoundry.db` `root:root` with the server healthy after
+  `docker compose start` (`docker compose exec usagefoundry ls -l /data`).
 
 - **That the image builds with Playwright 1.63.0 and a run finds its Chromium
   1243** (board task `87df4938`). Read out of `playwright-core@1.63.0` against

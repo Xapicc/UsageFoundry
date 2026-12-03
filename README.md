@@ -544,11 +544,15 @@ fresh snapshot taken first:
 ```bash
 docker compose exec usagefoundry node scripts/backup-db.mjs /backups
 docker compose stop usagefoundry
-VOL=$(docker volume ls -q | grep usagefoundry-data | head -1)
-docker run --rm -v "$VOL":/data alpine \
-  sh -c 'apk add --no-cache sqlite >/dev/null && sqlite3 /data/usagefoundry.db "VACUUM;"'
+docker compose run --rm --no-deps --entrypoint sqlite3 usagefoundry \
+  /data/usagefoundry.db "VACUUM;"
 docker compose start usagefoundry
 ```
+
+It uses the `sqlite3` the image already carries, so it needs no network, and
+`docker compose run` mounts this install's own data volume rather than whichever
+volume on the host has `usagefoundry-data` in its name. On a second instance,
+give every line the same `-p <project>` it was started with.
 
 ---
 
