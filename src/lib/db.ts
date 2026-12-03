@@ -73,8 +73,8 @@ const CHAT_PROPOSALS_TABLE = `
 /**
  * What this build's `migrate()` produces, written to `PRAGMA user_version`.
  *
- * Not a migration framework and deliberately not one — the ~50 `addColumn`
- * calls stay idempotent by reading the live schema, which is the correct check
+ * Not a migration framework and deliberately not one — every `addColumn` call
+ * stays idempotent by reading the live schema, which is the correct check
  * for an additive change and which a version number could not replace without
  * one number per column. What this records is the two states reading the schema
  * cannot tell you: that a *rebuild* has completed, and that the file was last
