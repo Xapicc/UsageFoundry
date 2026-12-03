@@ -681,6 +681,67 @@ describe("a stopped turn's child still printing into the turn that replaced it",
   });
 });
 
+/**
+ * What a turn that died without a `result` says about why, which is the last
+ * three lines of its stderr. Each chunk used to be kept up to 4 KB from its
+ * *start*, with no bound on the whole: a reason printed at the end of a long
+ * chunk was cut off, and a child warning for an hour left a row error and a
+ * thread note as long as everything it had said.
+ */
+describe("a turn that dies saying why on stderr", () => {
+  const realSpawn = childProcess.spawn;
+  const started: FakeChild[] = [];
+
+  before(() => {
+    childProcess.spawn = () => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: () => true,
+      }) as FakeChild;
+      started.push(child);
+      return child;
+    };
+  });
+
+  after(() => {
+    childProcess.spawn = realSpawn;
+    for (const child of started) {
+      if (child.exitCode === null) {
+        child.exitCode = 0;
+        child.emit("close", 0);
+      }
+    }
+  });
+
+  it("keeps the end of what it said, and only the end", async () => {
+    const row = chat.createChat();
+    const sent = await chat.sendChatMessage(row.id, "propose some work");
+    if (!sent.ok) assert.fail(`the turn did not start: ${sent.reason}`);
+    const child = started[started.length - 1];
+
+    for (let i = 0; i < 30; i++) child.stderr.write("w".repeat(4_096));
+    child.stderr.write(`${"z".repeat(6_000)}\nthe reason it died\n`);
+    await new Promise((r) => setImmediate(r));
+    child.exitCode = 1;
+    child.emit("close", 1);
+    for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+
+    const error = chat.getChat(row.id)?.error ?? "";
+    // Not `assert.match`, whose failure would print the whole error back.
+    assert.ok(
+      error.endsWith("the reason it died"),
+      `the end of the child's stderr was dropped; the error ends "${error.slice(-40)}"`,
+    );
+    assert.ok(
+      error.length <= 4_096,
+      `the row's error is ${error.length} characters of stderr, not its tail`,
+    );
+  });
+});
+
 describe("a turn a restart left mid-flight", () => {
   const realSpawn = childProcess.spawn;
   const open: FakeChild[] = [];

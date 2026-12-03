@@ -51,7 +51,7 @@ import {
   ensureSandboxMountPoints,
   sweepSandboxTreeRoot,
 } from "./sandboxMountPoints";
-import { cycleEnvPins } from "./cycleInvocation";
+import { cycleEnvPins, STDERR_TAIL_LIMIT } from "./cycleInvocation";
 import { sessionAgentArgs, type AgentDefinition } from "./agents";
 import { settleOpenQuestions, type QuestionAnswer } from "./chatProposals";
 
@@ -1609,7 +1609,10 @@ export function runOrchestratorChild(o: OrchestratorChildOptions): void {
     // Progress too, and the half that is easiest to forget: a child printing
     // only warnings is one this process can plainly still hear from.
     armIdleTimer();
-    stderr += c.slice(0, 4_096);
+    // The tail, bounded as a whole: `turnResultOf` reads its last three lines,
+    // so a chunk's head kept in place of its end drops the reason, and a child
+    // that warns for the whole of a long turn is a row error as long as it.
+    stderr = (stderr + c).slice(-STDERR_TAIL_LIMIT);
   });
 
   const land = (result: TurnResult) => {
