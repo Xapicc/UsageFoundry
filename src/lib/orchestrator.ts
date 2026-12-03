@@ -5703,30 +5703,6 @@ export function createRun(input: CreateRunInput): RunRow {
 }
 
 /**
- * Which queued runs may start right now, oldest first. `runs` must be ordered
- * by `created_at`, as `activeRuns()` returns it.
- *
- * Pure, and separated from the spawning below so it can be tested: the failure
- * mode is two agents writing in one directory, which stays silent until it has
- * already cost something.
- *
- * Only `running` rows reserve a folder. A parked run does not — it has no
- * process, and holding a folder for hours against work that is ready now is a
- * wait with nothing at the end of it. It takes the folder back through
- * `sweepPaused`, which will not un-park it while a run is in there. Its
- * worktree slot is a separate claim and is *not* yielded; see `activeRuns`.
- *
- * A queued run that cannot start still reserves its folder against everything
- * younger. Without that, a run working in the workspace root, which overlaps
- * every folder under it and every checkout slot, is overtaken by every small
- * run submitted after it and never starts at all.
- *
- * The cap counts `running` only, and for the same reason the reservation set
- * does: the claim is about what is on disk, the cap is about what is spending
- * money. Counting parked runs against a cap of 1 would starve everything else
- * for hours.
- */
-/**
  * The order the queue is considered in: priority first, then age.
  *
  * Every selection over `runs` used to be ordered by `created_at` alone, which
@@ -5953,7 +5929,32 @@ function aheadForFolder(
   ).length;
 }
 
-/** The ids `promoteQueued` may start. `walkQueue` with the reasons dropped. */
+/**
+ * The ids `promoteQueued` may start. `walkQueue` with the reasons dropped.
+ *
+ * Which queued runs may start right now, oldest first. `runs` must be ordered
+ * by `created_at`, as `activeRuns()` returns it.
+ *
+ * Pure, and separated from the spawning below so it can be tested: the failure
+ * mode is two agents writing in one directory, which stays silent until it has
+ * already cost something.
+ *
+ * Only `running` rows reserve a folder. A parked run does not — it has no
+ * process, and holding a folder for hours against work that is ready now is a
+ * wait with nothing at the end of it. It takes the folder back through
+ * `sweepPaused`, which will not un-park it while a run is in there. Its
+ * worktree slot is a separate claim and is *not* yielded; see `activeRuns`.
+ *
+ * A queued run that cannot start still reserves its folder against everything
+ * younger. Without that, a run working in the workspace root, which overlaps
+ * every folder under it and every checkout slot, is overtaken by every small
+ * run submitted after it and never starts at all.
+ *
+ * The cap counts `running` only, and for the same reason the reservation set
+ * does: the claim is about what is on disk, the cap is about what is spending
+ * money. Counting parked runs against a cap of 1 would starve everything else
+ * for hours.
+ */
 export function selectPromotable(
   runs: readonly QueueMember[],
   cap: number | null,
@@ -13572,31 +13573,6 @@ export function restartClosedCount(): number {
 
 export type SetAsideOutcome = { ok: true } | { ok: false; reason: string };
 
-/**
- * Hold one run back from the bulk pick-ups, or put it back among them.
- *
- * The two bulk controls act on a set — every `restart_closed` row, or every
- * terminal run the page is showing — so the only way to keep a run somebody had
- * deliberately stopped out of one was to not press the button. At twenty-five
- * runs that means a control the operator stops using, which is worse than the
- * one-page-at-a-time state it replaced. This is the per-run answer, and it is
- * deliberately the *only* thing it does: the run's status, its stop reason and
- * its `restart_closed` flag are untouched, so putting it back leaves the row
- * exactly as the ending wrote it.
- *
- * A live run is set aside *before* it is signalled, never after — `stopFleet`'s
- * ordering and its reason. Stopping first opens a window where the row is
- * terminal and unmarked, which is precisely the set a bulk pick-up sweeps, so
- * the press meant to hold a run back could hand it to one instead. Marking a
- * `running` row is safe in a way the reverse is not: nothing about it changes
- * the loop's behaviour, and the terminal `setStatus` the loop writes on its way
- * out patches named columns and leaves this one alone.
- *
- * Not a refusal on a running run, then, but the caller still has to do the
- * stopping: `stopRun` is a decision with its own confirmation and its own audit
- * line, and folding it in here would make one function that both marks and
- * kills depending on a status it read itself.
- */
 /** The band a priority is clamped into, so one run cannot be unreachable. */
 export const PRIORITY_MIN = -100;
 export const PRIORITY_MAX = 100;
@@ -13645,19 +13621,6 @@ export function setRunPriority(
   return { ok: true, priority: clamped };
 }
 
-/**
- * What this run's own task has cost before.
- *
- * COMPLETED runs only, and never this run. A failed run's spend is real money
- * but it is not what the task costs to do - including them would drag the
- * median toward the price of giving up, and the guard would then admit the
- * expensive run it exists to catch.
- *
- * Keyed on `taskSignature`, which normalises whitespace and case, so an
- * operator who reflowed the prompt keeps their baseline. Bounded to the most
- * recent `BASELINE_WINDOW` because a task's cost moves as the repository does,
- * and a median over a year of history is a fact about last year.
- */
 export const BASELINE_WINDOW = 20;
 
 /**
@@ -13689,6 +13652,19 @@ export function backfillTaskSignatures(limit = 5000): number {
   return rows.length;
 }
 
+/**
+ * What this run's own task has cost before.
+ *
+ * COMPLETED runs only, and never this run. A failed run's spend is real money
+ * but it is not what the task costs to do - including them would drag the
+ * median toward the price of giving up, and the guard would then admit the
+ * expensive run it exists to catch.
+ *
+ * Keyed on `taskSignature`, which normalises whitespace and case, so an
+ * operator who reflowed the prompt keeps their baseline. Bounded to the most
+ * recent `BASELINE_WINDOW` because a task's cost moves as the repository does,
+ * and a median over a year of history is a fact about last year.
+ */
 export function costBaselineFor(run: RunRow): CostBaseline | null {
   const signature = taskSignature(run.folder, run.prompt);
   const rows = db()
@@ -13708,6 +13684,31 @@ export function costBaselineFor(run: RunRow): CostBaseline | null {
   return baselineFrom(rows.map((r) => r.spent_usd));
 }
 
+/**
+ * Hold one run back from the bulk pick-ups, or put it back among them.
+ *
+ * The two bulk controls act on a set — every `restart_closed` row, or every
+ * terminal run the page is showing — so the only way to keep a run somebody had
+ * deliberately stopped out of one was to not press the button. At twenty-five
+ * runs that means a control the operator stops using, which is worse than the
+ * one-page-at-a-time state it replaced. This is the per-run answer, and it is
+ * deliberately the *only* thing it does: the run's status, its stop reason and
+ * its `restart_closed` flag are untouched, so putting it back leaves the row
+ * exactly as the ending wrote it.
+ *
+ * A live run is set aside *before* it is signalled, never after — `stopFleet`'s
+ * ordering and its reason. Stopping first opens a window where the row is
+ * terminal and unmarked, which is precisely the set a bulk pick-up sweeps, so
+ * the press meant to hold a run back could hand it to one instead. Marking a
+ * `running` row is safe in a way the reverse is not: nothing about it changes
+ * the loop's behaviour, and the terminal `setStatus` the loop writes on its way
+ * out patches named columns and leaves this one alone.
+ *
+ * Not a refusal on a running run, then, but the caller still has to do the
+ * stopping: `stopRun` is a decision with its own confirmation and its own audit
+ * line, and folding it in here would make one function that both marks and
+ * kills depending on a status it read itself.
+ */
 export function setRunAside(id: string, aside: boolean): SetAsideOutcome {
   const run = getRun(id);
   if (!run) return { ok: false, reason: "No such run." };
