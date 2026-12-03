@@ -200,7 +200,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 | Test file | Also in |
 |---|---|
 | `canvasGraph.test.ts` |  |
-| `format.test.ts` | [tasks] |
+| `format.test.ts` | [tasks], [sign-in] |
 
 ## [Gate blocks](testing/workflow-gates.md)
 
@@ -460,5 +460,6 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [local]: testing/local-provider.md
 [review-coverage]: testing/review-coverage.md
 [bodies]: testing/request-bodies-settings-and-run-streams.md
+[sign-in]: testing/sign-in-limits.md
 [gates]: testing/workflow-gates.md
 [land-verify]: testing/land-verify-gate.md

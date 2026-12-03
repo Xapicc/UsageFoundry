@@ -447,7 +447,9 @@ on may do nothing whatever. `docs/verification.md` carries what would settle it.
   the right of `X-Forwarded-For`, so set that to the number of proxies in
   front; at the default of 0 no header is trusted and only the install-wide
   limit applies. A locked-out attempt answers exactly what a
-  wrong token answers, with a `Retry-After`. Failures are kept in the database
+  wrong token answers, with a `Retry-After`, and the sign-in page reads the
+  status and that header to say it is locked and until when, rather than
+  "Invalid token". Failures are kept in the database
   and **Settings → Failed sign-ins** shows the count and when they started and
   stopped. A correct token clears both counters.
 - The `uf_session` cookie is a **signed session handle, not the token**: 32
