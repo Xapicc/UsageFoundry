@@ -46,12 +46,15 @@ The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one top
 - A block can decide what runs next, and those runs start with no approval — because the approval moved to the graph rather than disappearing.
 - The model is the one thing on an emitted run nobody saved and nobody reads, and that is now allowed.
 - And what the turn said is kept, in three fields that are three voices.
-- A deciding turn that failed is run again by itself, and only when it had decided nothing.
-- A deciding turn that failed is also started again inside the press of Run, up to a limit a person saved on the block — and by a different mechanism, which is why the two are not one.
 - `taskIds` on an emitted spec is not a sixth field on the list `emit_runs` refuses to grow, and it is not on the node at all.
 - Acyclicity stops being a property of who wrote the graph, so it is checked as a property of the data.
 - A slice is a run with a file list and a done condition, and the harness holds a local block to both.
 - A deciding turn can set tasks aside and say the work is complete, and neither writes to the board.
+
+## [Orchestrator blocks: a failed deciding turn's retries](workflows-and-schedules/orchestrator-turn-retries.md)
+
+- A deciding turn that failed is run again by itself, and only when it had decided nothing.
+- A deciding turn that failed is also started again inside the press of Run, up to a limit a person saved on the block — and by a different mechanism, which is why the two are not one.
 
 ## [Merge blocks and deliver blocks](workflows-and-schedules/merge-and-deliver-blocks.md)
 
@@ -147,11 +150,14 @@ The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one top
 - `MAX_LOOP_RUNS` is the arithmetic nobody does, and an orchestrator member's fan-out is spent per pass.
 - `MAX_FAN_OUT` stays 10 though the taskboard sweep fills it, because a wider batch lands worse and the pass cap is not what runs out.
 - Nothing is manufactured within a pass, and across passes only outcome facts are carried: no branch, no agent text.
-- The instance page draws a pass as the group of members it is, and `passesOf` is the one reader that decides what is in one.
-- `passMemberId` owns the spelling of a member id and `passNumberOf` is the only thing that reads one back.
 - `looping` is the one exception to "a block adds no status", and it is an exception rather than a precedent.
 - A loop that settles inside its own release does not end that advance, because the plan it was released by is already stale.
 - A pass asked to be the last is stepped exactly like any other, and no pass is opened after it.
+
+## [Loop passes: member ids, the instance page and the card's cost figure](workflows-and-schedules/loop-pass-members-and-display.md)
+
+- The instance page draws a pass as the group of members it is, and `passesOf` is the one reader that decides what is in one.
+- `passMemberId` owns the spelling of a member id and `passNumberOf` is the only thing that reads one back.
 - The card's cost figure is the shown reading with the pass blocks' turns added, and it says what the limit is checked against instead of showing it.
 
 ## [The workflow canvas and block layout](workflows-and-schedules/canvas-and-layout.md)
@@ -178,11 +184,14 @@ The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one top
 - A run block and an orchestrator block may name the provider their runs use, and only a person saving the graph can.
 - A review block hands on the branches a frontier model approved, and nothing it set aside.
 - A set-aside branch marks its tasks needs-frontier, and only when a frontier model turned it down.
+- Its fix runs are the instance's runs and its reviews' cost is the block's.
+- It is one async function per block, the merge block's shape.
+
+## [Review blocks: where the verdict comes from](workflows-and-schedules/review-verdict-sources.md)
+
 - A review block may take its verdict from each run's status instead of a model, and then it bills nothing and marks nothing.
 - A review block may take its verdict from a verify command saved on it, and then exit 0 is the whole of an approval.
 - A review block runs the repository's verify command before it asks a frontier model, and a failure costs no frontier.
-- Its fix runs are the instance's runs and its reviews' cost is the block's.
-- It is one async function per block, the merge block's shape.
 
 ## [The review door: the assist queue and the instance limit](workflows-and-schedules/review-door.md)
 
