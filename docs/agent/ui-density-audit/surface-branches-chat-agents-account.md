@@ -38,7 +38,7 @@ disclosure. Six features, one page, no regrouping.
 
 - **E7 — Emphasis (required).** `Merge queue` → `primary` when it has any
   active item and `default` otherwise — the same conditional the chat's
-  `PROPOSALS_EMPHASIS` (`chat/page.tsx:170-173`) already uses, so this is an
+  `PROPOSALS_EMPHASIS` (`chat/page.tsx:170-173` at `3172e0727`) already uses, so this is an
   existing decision applied a second time rather than a new one.
   `Checkout slots` → `quiet`. The branch inventory → `default`.
 - **E8 — Convert the land-strategy `select` to the kit `Select` inside a
@@ -252,8 +252,8 @@ restructure most easily loses a rule.
 
 | # | Surface | File:line | Title / purpose | Owned by | Verdict |
 |---|---|---|---|---|---|
-| 1 | Claude sign-in | `settings/page.tsx:940` | `Sign in to Claude` | (b) | No change. Stays inside the row's `<dd>` — `939939a` put it there because a `<dl>` may hold only `dt`/`dd`/`div`. |
-| 2 | Claude sign-out | `settings/page.tsx:978` | `Sign out of Claude?` | (b) | No change. `confirmVariant="danger"`, so it opens with Cancel focused. |
+| 1 | Claude sign-in | `settings/page.tsx:940` at `995905259` | `Sign in to Claude` | (b) | No change. Stays inside the row's `<dd>` — `939939a` put it there because a `<dl>` may hold only `dt`/`dd`/`div`. |
+| 2 | Claude sign-out | `settings/page.tsx:978` at `995905259` | `Sign out of Claude?` | (b) | No change. `confirmVariant="danger"`, so it opens with Cancel focused. |
 | 3 | Purge branch | `RunLand.tsx:609` | `Purge {branch}?` | (c) | No change. It names the branch and counts the commits and uncommitted paths. Never replaced by a generic confirm. §5.3. |
 | 4 | Delete workflow | `workflows/[id]/page.tsx:349` | `Delete "{name}"?` | (d) | No change. |
 | 5 | Remove schedule | `WorkflowSchedule.tsx:464` | `Remove this schedule?` | (d) | No change. |

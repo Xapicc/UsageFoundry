@@ -85,7 +85,7 @@ The other six call sites are migrated by whichever run owns their page
 `Icon.tsx:33-34` carries `chevron-right` and `chevron-down` under a comment at
 `:32` reading exactly `// Disclosure.`. **`chevron-right` has no consumer
 anywhere in `src/`; `chevron-down` has exactly one** — the chat's
-jump-to-latest button at `chat/page.tsx:746`. So the disclosure glyph was
+jump-to-latest button at `chat/page.tsx:746` at `589bb440c`. So the disclosure glyph was
 drawn for a component that was never built, and the comment above it has been
 wrong ever since. `Disclosure` may use those glyphs or leave the native
 `<summary>` marker alone; either way **run (a) owns `Icon.tsx`** and corrects
@@ -159,7 +159,7 @@ cap. A caller that passes a `max-h-*` here is a bug; say so in the comment.
 
 | Call site | Passes | Sticky head |
 |---|---|---|
-| `src/app/page.tsx:1016`, `:1085` | `box="capped"` | `STICKY_HEAD` |
+| `src/app/page.tsx:1016` at `3172e0727`, `:1085` | `box="capped"` | `STICKY_HEAD` |
 | `src/components/RepoSpendCard.tsx:114` | `box="capped"` | `STICKY_HEAD_FLAT` |
 | `src/components/UsagePeriods.tsx:237` | `box="capped" className="mt-4"` | `STICKY_HEAD` |
 | `src/components/LiveTelemetry.tsx:81` | `box="scrolling"` | `STICKY_HEAD` |

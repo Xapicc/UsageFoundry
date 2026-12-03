@@ -13,6 +13,9 @@ import { describe, it } from "node:test";
  * held against the leads of the topic files they list. And one definition: the
  * line `makeWindow` assigns `guardFraction` on, which the budgets and metering
  * documents quote and which is held against the code character for character.
+ * And one property of every `file.ts:NNN` citation in those documents, in
+ * `docs/verification/` and in the comments under `src/`: that the line it
+ * names is inside the file it names.
  *
  * Not pure functions, and they earn a place here on the grounds the rest of
  * this suite exists for: the failure is silent. A claim decays the moment
@@ -867,4 +870,120 @@ describe("the guard's one-line definition in docs/agent/budgets-and-guards and m
       );
     });
   }
+});
+
+describe("file:line citations in CLAUDE.md, docs/agent, docs/verification and src/ comments", () => {
+  // A line number is the one part of a citation that moves while nobody touches
+  // the sentence holding it. Six comments went on sending readers to
+  // `orchestrator.ts:373` for the note on reusing a `globalThis` key after that
+  // note had moved some four hundred lines down (audit L67), and each still read
+  // as exact. A citation that lands inside its file cannot be told from a right
+  // one without reading the line, so what is pinned is the half that is
+  // mechanical: a line past the end of the file it names, which is wrong
+  // whatever the file now says.
+  //
+  // Read: `CLAUDE.md`, everything under `docs/agent/`, `docs/verification.md`
+  // with its other pages and the files under `docs/verification/`, and the
+  // comment lines of everything under `src/` — the documents `CLAUDE.md` tells
+  // an editor to trust. Not read: `proposals/` and the dated records at the
+  // repository root, which are history and say so. Not held against the tree:
+  // a reading pinned to a commit — the citation followed by `at` and the commit,
+  // as the UI density audit's are — because it names a line at that commit; and
+  // a name no file in the repository answers to, such as the CLI's own bundle,
+  // because there is nothing here to measure it against. A bare name that
+  // several files share is held against the longest of them.
+  const SKIP = new Set(["node_modules", ".git", ".next", ".test-build", ".data", ".claude"]);
+  const CITATION = /((?:[\w.@[\]-]+\/)*[\w.@[\]-]*\.[A-Za-z]\w*|Dockerfile):(\d+)(?:[-–](\d+))?/g;
+  const PINNED = /^`? at `[0-9a-f]{7,40}`/;
+  const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
+
+  function filesUnder(dir: string, keep: (name: string) => boolean): string[] {
+    const found: string[] = [];
+    const walk = (rel: string) => {
+      for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+        if (SKIP.has(entry.name)) continue;
+        const child = rel ? path.posix.join(rel, entry.name) : entry.name;
+        if (entry.isDirectory()) walk(child);
+        else if (entry.isFile() && keep(entry.name)) found.push(child);
+      }
+    };
+    walk(dir);
+    return found.sort();
+  }
+
+  const byName = new Map<string, string[]>();
+  for (const rel of filesUnder("", () => true)) {
+    const name = path.posix.basename(rel);
+    byName.set(name, [...(byName.get(name) ?? []), rel]);
+  }
+  const lengths = new Map<string, number>();
+  function lengthOf(rel: string): number {
+    let length = lengths.get(rel);
+    if (length === undefined) {
+      const text = read(rel);
+      length = text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+      lengths.set(rel, length);
+    }
+    return length;
+  }
+
+  /** Every file a cited name could mean, a path matched from its last segment up. */
+  function filesNamed(cited: string): string[] {
+    const name = cited.replace(/^(?:\.\.?\/)+/, "");
+    const sharing = byName.get(path.posix.basename(name)) ?? [];
+    return name.includes("/") ? sharing.filter((rel) => rel === name || rel.endsWith(`/${name}`)) : sharing;
+  }
+
+  const isMarkdown = (name: string) => name.endsWith(".md");
+  const documents = [
+    "CLAUDE.md",
+    ...filesUnder("docs/agent", isMarkdown),
+    ...fs
+      .readdirSync(path.join(root, "docs"))
+      .filter((name) => /^verification(?:-.+)?\.md$/.test(name))
+      .map((name) => `docs/${name}`),
+    ...filesUnder("docs/verification", isMarkdown),
+  ];
+  const sourceComments = filesUnder("src", () => true);
+
+  it("points every one inside the file it names", () => {
+    let checked = 0;
+    const problems: string[] = [];
+    const scan = (rel: string, onlyComments: boolean) => {
+      read(rel)
+        .split("\n")
+        .forEach((line, at) => {
+          if (onlyComments && !COMMENT_LINE.test(line)) return;
+          for (const citation of line.matchAll(CITATION)) {
+            if (PINNED.test(line.slice(citation.index + citation[0].length))) continue;
+            const files = filesNamed(citation[1]);
+            if (files.length === 0) continue;
+            checked += 1;
+            const cited = Number(citation[3] ?? citation[2]);
+            const longest = Math.max(...files.map(lengthOf));
+            if (cited > longest) {
+              const named = files.length === 1 ? `${files[0]} has ${longest} lines` : `the longest of ${files.join(", ")} has ${longest}`;
+              problems.push(`${rel}:${at + 1} cites ${citation[0]}, and ${named}`);
+            }
+          }
+        });
+    };
+    for (const rel of documents) scan(rel, false);
+    for (const rel of sourceComments) scan(rel, true);
+
+    assert.ok(checked > 0, unpinned("CLAUDE.md, docs/agent/, docs/verification/ or src/", CITATION));
+    assert.deepEqual(
+      problems,
+      [],
+      [
+        "A file:line citation points past the end of the file it names:",
+        ...problems.map((problem) => `  ${problem}`),
+        "  Where the sentence states a rule, name the symbol rather than the line, which",
+        "  survives the edits that move it. Where it is a dated reading, follow the",
+        "  citation with `at` and the commit it was read at, so `git show` reproduces",
+        "  it. This case reads the citations out of the files, so editing it instead",
+        "  fixes nothing.",
+      ].join("\n"),
+    );
+  });
 });

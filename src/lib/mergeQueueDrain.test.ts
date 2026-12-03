@@ -27,7 +27,7 @@ import type Database from "better-sqlite3";
  * The failure is provoked where it does the most damage and where it is a real
  * shape rather than an invented one: a database error on the `land` event
  * `landRun` emits **after** it has merged into the operator's checkout and
- * written `runs.landed_at` (`land.ts:965`). The merge is on disk and has
+ * written `runs.landed_at` (`land.ts`). The merge is on disk and has
  * succeeded; only this app's own bookkeeping broke. That is what the row has to
  * be honest about, and it is why the answer is `failed` with "it is not known
  * whether the merge went through" rather than a retry. The trigger stands in for

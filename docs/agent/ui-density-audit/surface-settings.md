@@ -143,7 +143,7 @@ edited rail both key on the 38 dotted paths at `settings/page.tsx:147+` (e.g.
 make a fold holding one guard row open for a change to any of the seven.
 - **`PUT` returns it too.** `:388` currently answers `{ settings: saveSettings(patch) }`
   and the page sets both `s` and `savedS` from that response
-  (`settings/page.tsx:1252-1253`). Without the field on the PUT, every fold's
+  (`settings/page.tsx:1252-1253` at `589bb440c`). Without the field on the PUT, every fold's
   `count` is stale the moment the operator saves.
 - **`defaultOpen` is read from the *first* GET and never again; `count` follows
   the latest response.** `Disclosure` is uncontrolled precisely so that a fold

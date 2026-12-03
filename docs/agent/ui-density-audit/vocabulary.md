@@ -168,7 +168,7 @@ app and they do not agree:
 
 | Call site | Has the 44px touch recipe? |
 |---|---|
-| `src/app/chat/page.tsx:649` | yes (`max-md:py-3.5`) |
+| `src/app/chat/page.tsx:649` at `68355738d` | yes (`max-md:py-3.5`) |
 | `src/app/branches/page.tsx:525` | yes |
 | `src/app/runs/page.tsx:753` | yes |
 | `src/components/ui/Patch.tsx:150` | **no** |

@@ -19,7 +19,7 @@ I would ask.
 2. **`Have Claude resolve conflicts` defaults to on** (`branches/page.tsx:709`).
    It spends money, unattended, on the first press of Land. Change **E10** adds a confirmation instead of changing the default, because the default is a
    behaviour decision. *Question: should it default off?*
-3. **The chat's no-tool-restrictions sentence** (`chat/page.tsx:656-663`) is
+3. **The chat's no-tool-restrictions sentence** (`chat/page.tsx:656-663` at `3172e0727`) is
    behind a closed disclosure. The comment at `:629-637` argues that trade and I
    did not override it. *Question: is "the chat itself can run commands and
    reach GitHub" a sentence that has to be read before the first message, or
@@ -53,7 +53,7 @@ I would ask.
    transcript and sends ~52 KB per call; the light one reads the two provider
    caches `/api/usage` already fills. A `Runs` count badge is still undecided.
 10. **`discard()` on Settings resets `copyGlobsText` but not
-    `copyGlobsByRepoText` or `verifyToolsText`** (`settings/page.tsx:1229-1234`,
+    `copyGlobsByRepoText` or `verifyToolsText`** (`settings/page.tsx:1229-1234` at `3172e0727`,
     and the same asymmetry in `save()` at `:1254`). Not a layout defect —
     recorded because run (b) will be looking at those rows.
 11. **`docs/agent/agents-and-templates.md` contradicts itself** on how many
@@ -67,7 +67,7 @@ I would ask.
     both means a fifth page has to guess. *Question: which one, and is the
     outside form actually a different thing — a section label above a box —
     that wants its own name?* Withdrawn from run (e) as E15.
-13. **Two rendered strings are compared as literals.** `chat/page.tsx:1386`
+13. **Two rendered strings are compared as literals.** `chat/page.tsx:1386` at `dea960396`
     tests `b.guardsLabel === "template deleted"` and `:1396` tests
     `b.agentLabel === "agent deleted"`, against copy produced by
     `summarizeProposedGraph` (`src/lib/workflows.ts`). Rewording either drops

@@ -93,7 +93,7 @@ what a press of `Start run` is approved against. It is Tier 1 by §2.2 clause
 (c). Today it is unstyled text between the card title and the first group.
 Draw it as a `Notice tone="info" quiet` at the top of the card — the same
 treatment the chat's standing safety line already uses
-(`chat/page.tsx:638`) — and **state in a comment that it may never be folded.**
+(`chat/page.tsx:638` at `3172e0727`) — and **state in a comment that it may never be folded.**
 
 **C3 — Collapse the three switch-plus-input pairs into `LimitField` (required).**
 `LimitField` (`Field.tsx:315-374`) is exactly this shape and is already used by
@@ -150,7 +150,7 @@ thing read before `Start run`), `:2291` (`formError`), `:2299` (`started`) and
 `RunAgentCost.tsx` (221).
 
 `LiveTelemetry.tsx` and `RestartClosed.tsx` are **not on this page** — the
-first is the dashboard's (`app/page.tsx:856`), the second the runs list's
+first is the dashboard's (`app/page.tsx:856` at `3172e0727`), the second the runs list's
 (`runs/page.tsx:652`). Run (c) does not touch either.
 
 **What it holds.** A split view: a 21rem `lg:sticky` inspector on the right
