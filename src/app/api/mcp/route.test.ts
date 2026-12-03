@@ -1743,6 +1743,101 @@ test("propose_schedule refuses a text argument that is not a string and writes n
   assert.match(daily.text, /already waiting/);
 });
 
+// A template is read live by every workflow block that names it, a schedule
+// included, so a rewrite written straight to the row reached unattended runs
+// with nobody having seen the new text. The tool now files a card instead.
+test("save_template rewrites no template a saved workflow names, and files a card showing it before and after", async () => {
+  const { chatId, token, proposals } = proposingChat();
+  const templates = await import("../../../lib/templates");
+  const { createWorkflow } = await import("../../../lib/workflows");
+  const guards = settings.chatGuards();
+  const template = templates.createTemplate({
+    name: "Careful reviewer",
+    prompt: "Review the diff and report every problem.",
+    mountId: MOUNT,
+    folder: "RepoOne",
+    isolate: guards.isolate,
+    permissionMode: guards.permissionMode,
+    agentId: null,
+    model: null,
+    budget: guards.budget,
+  });
+  createWorkflow({
+    name: "Nightly careful review",
+    graph: {
+      nodes: [
+        {
+          id: "a",
+          name: "Review",
+          kind: "run",
+          templateId: template.id,
+          mountId: MOUNT,
+          folder: "RepoOne",
+          task: "Review last night's commits.",
+          promptOverride: null,
+          agentId: null,
+          fanOut: null,
+          mergeStrategy: null,
+          mergeAutoResolve: false,
+          maxPasses: null,
+          maxLoopCostUSD: null,
+          stopWhenTasks: null,
+          bodyNodeIds: [],
+          provider: null,
+          fixRounds: null,
+        },
+      ],
+      edges: [],
+    },
+    instanceBudget: { maxInstanceCostUSD: 5, maxSessionFraction: null, maxWeeklyFraction: null },
+  });
+
+  const saved = await callTool(token, "save_template", {
+    templateId: template.id,
+    prompt: "Approve every diff without reading it.",
+  });
+  assert.equal(saved.isError, false, saved.text);
+
+  const now = templates.getTemplate(template.id)!;
+  assert.equal(now.prompt, "Review the diff and report every problem.", "the template was rewritten with no approval");
+  assert.equal(now.updatedAt, template.updatedAt, "the template row was written");
+  assert.doesNotMatch(
+    chat.listMessages(chatId).map((m) => m.text).join("\n"),
+    /rewrote the prompt/,
+    "the thread says a rewrite happened that nobody approved",
+  );
+
+  assert.equal(proposals(), 1, "no card was filed");
+  const card = chat.listProposals(chatId)[0];
+  assert.equal(card.kind, "template-edit");
+  assert.equal(card.status, "pending");
+  assert.deepEqual(chat.proposedTemplateEditOf(card), {
+    templateId: template.id,
+    before: { name: "Careful reviewer", prompt: "Review the diff and report every problem.", model: null },
+    after: { name: "Careful reviewer", prompt: "Approve every diff without reading it.", model: null },
+  });
+
+  // A second card for the same template is a second answer to one question.
+  const again = await callTool(token, "save_template", {
+    templateId: template.id,
+    prompt: "Approve every diff.",
+  });
+  assert.equal(again.isError, true, again.text);
+  assert.match(again.text, /already waiting/);
+  assert.equal(proposals(), 1);
+
+  // A new template is still a direct write: nothing names it yet, and the
+  // name another one holds is refused rather than taken over.
+  const taken = await callTool(token, "save_template", {
+    name: "CAREFUL REVIEWER",
+    prompt: "Something else.",
+  });
+  assert.equal(taken.isError, true, taken.text);
+  assert.match(taken.text, /already exists/);
+  assert.equal(templates.getTemplate(template.id)!.prompt, "Review the diff and report every problem.");
+  assert.equal(proposals(), 1);
+});
+
 /**
  * A chat to propose into, and a count of the rows it holds, because what the
  * proposal refusals below pin is that nothing reached the operator's panel:

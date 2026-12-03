@@ -4816,6 +4816,37 @@ export interface ProposedBlockDTO {
   after: string[];
 }
 
+/** A template's three fields the chat may write, as a card draws them. */
+export interface TemplateTextDTO {
+  name: string;
+  prompt: string;
+  /** Null is a template naming no model, so its runs take the operator's default. */
+  model: string | null;
+}
+
+/**
+ * What approving a template-edit proposal writes, beside what it replaces.
+ *
+ * Both halves are the row's frozen copies rather than the template read live:
+ * the card is a diff the operator approves, and the click writes `after` only
+ * while the template still reads as `before`. `refusal` is
+ * `planTemplateEditProposal`'s verdict as of this read, so a card whose
+ * template was edited or deleted since says so before anyone presses Approve.
+ */
+export interface ProposedTemplateEditDTO {
+  templateId: string;
+  before: TemplateTextDTO;
+  after: TemplateTextDTO;
+  /**
+   * How many saved workflows have a block naming this template now, which is
+   * how far an approval reaches past the run form. Null once the card is
+   * decided, when it no longer describes a click.
+   */
+  workflowCount: number | null;
+  /** Why approving would be refused now, or null. */
+  refusal: string | null;
+}
+
 /**
  * What a schedule proposal would put in place, as the card has to state it.
  *
@@ -4899,9 +4930,11 @@ export interface ChatProposalDTO {
    * workflow and starts nothing — the press of Run is still the operator's;
    * `schedule` puts a saved workflow on a recurrence, so it starts itself later
    * with nobody present; `workflow-run` presses Run on a workflow a person
-   * saved, with the input values on the card, so its agents start at the click.
+   * saved, with the input values on the card, so its agents start at the click;
+   * `template-edit` rewrites a saved template's name, prompt and model to the
+   * text on the card, which every workflow block naming it then starts with.
    */
-  kind: "run" | "workflow" | "schedule" | "workflow-run";
+  kind: "run" | "workflow" | "schedule" | "workflow-run" | "template-edit";
   /** Null when the proposal runs under the operator's default guard set. */
   templateId: string | null;
   /** Null when there is no template, or when it has since been deleted. */
@@ -5023,6 +5056,12 @@ export interface ChatProposalDTO {
    * card draws as a refusal, because approval refuses it.
    */
   workflowRun: ProposedWorkflowRunDTO | null;
+  /**
+   * A template-edit proposal's template and its text before and after. Null on
+   * every other kind, and on a row whose record cannot be read — which the card
+   * draws as a refusal, because approval refuses it.
+   */
+  templateEdit: ProposedTemplateEditDTO | null;
   /**
    * `superseded` is the chat having replaced this card with a corrected one,
    * and — like a superseded question — it is not a failure and should not read
