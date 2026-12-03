@@ -12,7 +12,7 @@ treats them separately on purpose:
 | What a "limit" is | 5-hour session window, weekly quota | rate limits (RPM / ITPM / OTPM), spend |
 | Official API | `/api/oauth/usage` — **percentages only**, no numeric quota value | `/v1/organizations/rate_limits`, `/usage_report/messages`, `/cost_report` |
 | How this tool reads it | percentages from that endpoint; volumes and costs by parsing `~/.claude/projects/**/*.jsonl` locally | Admin API, with an `sk-ant-admin01-…` key |
-| Accuracy | **volumes and costs are exact; percentages are the provider's own, or estimates when it cannot be reached** | authoritative |
+| Accuracy | **token volumes are exact for what is on this disk; costs are exact for a priced model and a floor where a price is unknown; percentages are the provider's own, or estimates when it cannot be reached** | authoritative |
 
 The **Dashboard** and **Usage** pages are the subscription view: the Dashboard
 carries the windows, the burn rate and what is spending now, and Usage carries
@@ -79,10 +79,12 @@ passed, and the weekly quota is not touched.
 
 ### Ceilings are denominated in cost, not tokens
 
-A Claude Code workload is **~98% cache reads**, which bill at 0.1×. A raw-token
+A Claude Code workload is **~98% cache reads**, which bill at a tenth of the
+input rate or less, depending on the model. A raw-token
 ceiling therefore measures conversation length far more than it measures work,
 and its ratio to any real limit drifts with context size. Cost already applies
-the 0.1× / 1.25× / 2× multipliers, so it is the stabler proxy.
+each model's cache-read rate and the 1.25× / 2× write multipliers, so it is the
+stabler proxy.
 
 This is not a theoretical concern. On the same real usage, with two
 plausible-looking ceilings:
@@ -98,7 +100,10 @@ are set.
 
 ### Where percentages come from
 
-Token counts and dollar costs come straight from your transcripts and are exact.
+Token counts come straight from your transcripts and are exact for what is on
+this disk. Dollar costs are those tokens at the price table's rates: exact for a
+model the table knows, and a floor where it leaves a price undecided (an unknown
+model, or a cache write with no TTL split; see *Cache TTL pricing* below).
 A *percentage* needs a denominator, and Anthropic still publishes no numeric
 value for a Max quota in any unit — but it will tell you the percentage itself.
 
@@ -179,7 +184,8 @@ On the transcripts this was developed against, **99 raw records deduplicated to
 **Cache TTL pricing.** `cache_creation` splits into `ephemeral_5m` and
 `ephemeral_1h`, which bill at **1.25×** and **2×** input respectively. Claude
 Code leans on 1h writes, so collapsing both into one number understates spend on
-exactly this workload. Cache reads are billed at 0.1×. Older records with no TTL
+exactly this workload. Cache reads bill at the model's own rate: 0.1× input
+unless its entry in `src/lib/pricing.ts` sets a lower one. Older records with no TTL
 split are attributed to the cheaper 5m bucket, so an unsplit record understates
 rather than overstates.
 
