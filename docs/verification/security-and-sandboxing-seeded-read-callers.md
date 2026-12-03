@@ -2,7 +2,7 @@
 
 [← Verification index](../verification.md)
 
-Split from [security-and-sandboxing-land-and-resolver-rechecks.md](security-and-sandboxing-land-and-resolver-rechecks.md), which was past 20,000 bytes. Its entry for board task `ab8ff82c` drove each caller's argument at the callee's first ask; this continues it to the two asks after.
+Split from [security-and-sandboxing-land-and-resolver-rechecks.md](security-and-sandboxing-land-and-resolver-rechecks.md), which was past 20,000 bytes. Its entry for board task `ab8ff82c`, since moved to [security-and-sandboxing-seeded-read-and-card-preview.md](security-and-sandboxing-seeded-read-and-card-preview.md), drove each caller's argument at the callee's first ask; this continues it to the two asks after.
 
 ## Verified
 
