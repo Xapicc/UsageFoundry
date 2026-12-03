@@ -356,3 +356,41 @@ nothing about it.
   with a second one keyed on the tab. Checked in Chromium with a stream event
   that throws in `describeEvent` (Stop drawn and answered) and a tab whose
   fetch answered a shape `RunDiff` did not expect.
+- **2026-12-03, audit L65, class A, arguably E.** The dashboard's *Nothing
+  to measure yet* card told an operator who had already used Claude Code that
+  `CLAUDE_HOME` pointed somewhere else, and `configCheck`'s two warnings said
+  the same; compose pins `CLAUDE_HOME` to `/home/node/.claude`, so a container
+  operator was sent to a line they cannot change, while what is mounted there
+  is `UF_CLAUDE_DIR` or the home of whoever ran compose. A because the copy and
+  `docker-compose.yml`'s pinned value are both source text; arguably E because
+  only a reader who knows which file an operator edits sees the two disagree.
+  Found by the audit, reading the card against compose; fixed by naming
+  `UF_CLAUDE_DIR`, `docker compose up -d` and, outside a container,
+  `CLAUDE_HOME`. The card moved to `src/components/FirstRun.tsx` so a rendering
+  test could hold it.
+- **2026-12-03, audit L65, class A, arguably E.** The dashboard's *No
+  percentages available* notice, for a utilisation read that did not answer,
+  said "Sign in with `claude`". The credential that read uses is this app's
+  own Claude Code's, which in a container is not what a terminal on the host
+  signs in, and Settings → Claude account is where it is signed in. Found by
+  the audit; fixed by naming that row and linking `/settings`.
+- **2026-12-03, audit L65, class B, arguably E.** The new-run form offered
+  *Own branch* on a repository at, or below, a mount root that is a repository
+  not ignoring `.uf-worktrees/`, where `probeIsolation` puts the run in the
+  folder instead; the only notice was a line in the run's log once the agent
+  was already in the operator's checkout. B once the listing carries the
+  probe's answer, since the markup for given props is then decidable; E before
+  it, because nothing the page had could tell. Found by the audit; fixed by
+  carrying `checkoutStoreUnignored` on each mount and saying, under *Where
+  Claude writes*, that the run works in the folder and which line to add.
+- **2026-12-03, audit finding L43, class E, arguably B.** A proposal card in
+  the orchestrator panel clamped its task to three lines with `line-clamp-3`
+  and said nothing, so a brief whose first lines were routine and whose rest
+  ran to any length looked like a short one, and "Approve N" approved the rest
+  unread — the text a prompt injection would ride. Arguably B because the clamp
+  is in the markup; E because that a silent cut matters here, and not on the
+  dozens of other clamps, turns on what the text is for, which only a person
+  weighs. Found by the audit, reading the card against the tool that writes it;
+  fixed by drawing `taskPreview`'s first 200 characters with "… N more
+  characters in Full task" beside them, and by a cap on the text at the door.
+  Checked in Chromium at 390 and 1280.

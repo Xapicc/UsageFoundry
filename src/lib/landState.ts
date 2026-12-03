@@ -1996,6 +1996,34 @@ export function gitFailureLine(stderr: string): string {
   return lines.find((line) => /^(fatal|error):/.test(line)) ?? lines[lines.length - 1] ?? "";
 }
 
+/**
+ * Why git refused a commit or a merge for want of an identity to write it
+ * under, or null when that is not why it refused.
+ *
+ * The commits this app makes — a land's squash and merge, a resolution's, the
+ * Commit button's — carry whatever identity git resolves for the repository:
+ * its own config, `~/.gitconfig`, the image's system-wide one, or
+ * `GIT_AUTHOR_*`/`GIT_COMMITTER_*`. None is ever named on the command line,
+ * because a `-c user.name` outranks the repository's own and the author is what
+ * blame, `shortlog` and a forge's account mapping read (`commit-trailers.md`).
+ * The image sets one with `--system` so that a checkout's own still wins
+ * (Dockerfile); outside it a host can have none, and git's first line,
+ * "Committer identity unknown", says neither what to set nor that this app will
+ * not set it. git prints that line, or its "Author" twin, ahead of every
+ * refusal of a strict identity: no name, no email, or an email it would only
+ * have guessed (measured on 2.39.5). A fast-forward needs no identity and is
+ * never refused for one.
+ */
+export function missingIdentityLine(stderr: string): string | null {
+  if (!/^(Author|Committer) identity unknown$/m.test(stderr)) return null;
+  return (
+    "git has no user.name and user.email to commit under in this repository. This app commits " +
+    "under your own git identity and never makes one up, so set them there " +
+    '(git config user.name "Your Name" and git config user.email you@example.com, ' +
+    "or with --global for every repository) and try again"
+  );
+}
+
 /** How many dirty paths a refusal names before it counts the rest. */
 export const DIRT_NAMED = 3;
 

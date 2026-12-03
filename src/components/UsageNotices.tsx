@@ -7,6 +7,16 @@ import type { UsageResponse } from "../lib/apiTypes";
 import { fmtTokens } from "../lib/format";
 import { Notice } from "./ui/Notice";
 
+/** What each share in `meta.records.drift` says, after "N of M". */
+const DRIFT_WORDS: Record<
+  UsageResponse["meta"]["records"]["drift"][number]["kind"],
+  string
+> = {
+  rejected: "turn records could not be read",
+  zeroTokens: "turns carried no token counts",
+  unkeyed: "turns carried no request id",
+};
+
 /** Which page is drawing the notices; each carries one the other does not. */
 export type UsageNoticesPage = "dashboard" | "usage";
 
@@ -23,7 +33,10 @@ type NoticesMeta = Pick<
   | "unpricedModels"
   | "readFailures"
   | "readFailureCount"
-> & { memory: { cache: { evictions: number } } };
+> & {
+  memory: { cache: { evictions: number } };
+  records: Pick<UsageResponse["meta"]["records"], "drift">;
+};
 
 interface CacheWriteReading {
   agg: { tokens: { cacheWriteUnattributed: number } };
@@ -33,7 +46,7 @@ interface CacheWriteReading {
  * The conditional notices `/` and `/usage` both carry, written once so the two
  * pages cannot drift apart on a condition or a word.
  *
- * Three render on both, because each qualifies every figure drawn from the
+ * Four render on both, because each qualifies every figure drawn from the
  * transcripts and both pages draw those. One belongs to each page alone.
  * "No percentages available" explains the hatched meters, and the meters are on
  * `/`. The transcript-cache bound is a fact about what a refresh costs rather
@@ -75,11 +88,15 @@ export function UsageNotices({
       {page === "dashboard" && noCeilings && (
         <Notice tone="warn">
           <strong>No percentages available.</strong>{" "}
+          {/* Settings rather than "run `claude`": the credential read is this
+              app's own Claude Code's, which in a container is not the one a
+              terminal on the host signs in, and Settings is where it is. */}
           {meta.planUsageFromApi ? (
             <>
               The account&rsquo;s utilisation read did not answer: Claude
               Code&rsquo;s credential here is missing or expired, or the request
-              failed. Sign in with <span className="mono">claude</span> and it
+              failed. Sign in under{" "}
+              <Link href="/settings">Settings → Claude account</Link> and it
               resumes by itself.
             </>
           ) : (
@@ -146,6 +163,39 @@ export function UsageNotices({
           )}
           . Every figure here, and every run&rsquo;s budget guard, is short by
           whatever those hold.
+        </Notice>
+      )}
+
+      {/* The canary for a Claude Code update this reader has not caught up
+          with. A renamed field does not fail a parse: it reads as a quiet
+          week, which is why this is a count against a threshold rather than
+          an error. Nothing a guard reads moves with it. */}
+      {meta.records.drift.length > 0 && (
+        <Notice tone="warn">
+          <strong>Transcripts may be in a format this app does not read:</strong>{" "}
+          {meta.records.drift.map((d, i) => (
+            <span key={d.kind}>
+              {i > 0 && "; "}
+              <span className="tabular-nums">
+                {d.count.toLocaleString()} of {d.of.toLocaleString()}
+              </span>{" "}
+              {DRIFT_WORDS[d.kind]}
+            </span>
+          ))}
+          .{" "}
+          {meta.records.drift.some((d) => d.kind !== "unkeyed") && (
+            <>
+              Those count as nothing, so every figure here, and every run&rsquo;s
+              budget guard, may be short.{" "}
+            </>
+          )}
+          {meta.records.drift.some((d) => d.kind === "unkeyed") && (
+            <>
+              A turn with no request id cannot be told from its copies, so it
+              may be counted more than once.{" "}
+            </>
+          )}
+          A Claude Code update that renamed a field would do this.
         </Notice>
       )}
 

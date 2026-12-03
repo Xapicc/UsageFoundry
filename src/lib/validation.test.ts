@@ -149,6 +149,27 @@ describe("parseVerdict", () => {
     assert.equal(parsed?.verdict, "finished");
   });
 
+  it("reads a bare object whose strings hold braces", () => {
+    // The judge reads code, so its reason quotes code: "returns {} on error".
+    // The bare pattern used to end the candidate at the first `}` after
+    // "verdict", which cut the object inside that string, so the reply parsed
+    // to no verdict — and no verdict closes the task, `not-finished` included.
+    const notFinished = parseVerdict(
+      'Reasoning.\n{ "verdict": "not-finished", "reason": "the handler still returns {} on error", "evidence": ["route.ts: return {}"] }',
+    );
+    assert.equal(notFinished?.verdict, "not-finished");
+    assert.equal(notFinished?.reason, "the handler still returns {} on error");
+    assert.deepEqual(notFinished?.evidence, ["route.ts: return {}"]);
+
+    // The same with the reason written ahead of the verdict, and with a brace
+    // and an escaped quote that do not pair up inside the strings.
+    const reordered = parseVerdict(
+      'Reasoning.\n{ "reason": "adds the \\"{\\" guard and a {} default", "verdict": "finished" }',
+    );
+    assert.equal(reordered?.verdict, "finished");
+    assert.equal(reordered?.reason, 'adds the "{" guard and a {} default');
+  });
+
   it("is null for everything that is not one of the three", () => {
     // Null is **no verdict**, which closes the task. That is the safe direction
     // and it is why an unknown value must never be coerced: a verdict of

@@ -1018,6 +1018,7 @@ describe("decisionNote", () => {
     saved: 0,
     scheduled: 0,
     startedWorkflows: 0,
+    rewritten: [],
     waiting: [],
     decided: 0,
     foreign: 0,

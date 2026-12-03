@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { runDiff } from "@/lib/diff";
 import { getRun } from "@/lib/orchestrator";
-import { jsonMaybeGzipped } from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,9 +22,5 @@ export async function GET(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   if (!getRun(id)) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  // Gzipped: a unified diff is the most compressible thing this app produces —
-  // every hunk repeats the surrounding file — and the docblock above says it
-  // can run to megabytes. The `kind: "none"` answers are a couple of hundred
-  // bytes and fall under the floor, which is what the floor is for.
-  return jsonMaybeGzipped(req, { diff: await runDiff(id) });
+  return NextResponse.json({ diff: await runDiff(id) });
 }

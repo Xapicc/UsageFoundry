@@ -48,6 +48,16 @@ const git = (cwd: string, ...args: string[]) =>
 
 before(async () => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-land-after-squash-")));
+  // What this app commits — a land's squash or merge, a resolution's merge —
+  // carries the operator's own identity and never one it names
+  // (`missingIdentityLine`), so the suite supplies one rather than borrowing
+  // the machine's, which may have none (audit L56).
+  Object.assign(process.env, {
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.com",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.com",
+  });
   process.env.DATA_DIR = path.join(root, "data");
   process.env.CLAUDE_HOME = path.join(root, "claude");
   process.env.WORKSPACE_ROOT = path.join(root, MOUNT_DIR);
@@ -210,6 +220,23 @@ describe("landing a branch again after a squash", () => {
       git(c.repo, "log", "-1", "--format=%B", "HEAD").trim(),
       `Merge branch '${c.branch}'\n\nUF-Run: ${b}`,
     );
+  });
+
+  it("runs no trailer command the repository's config names when it merges past the squash", async () => {
+    // `trailer.<x>.command` runs on every `git commit --trailer`, and a work
+    // cycle can write `.git/config` (audit H1, measured on 2.39.5).
+    const c = await squashedLinkA("merged-planted");
+    git(c.repo, "revert", "--no-edit", "HEAD");
+    const b = linkB("merged-planted", c);
+    const marker = path.join(root, "merged-planted-trailer-command.ran");
+    git(c.repo, "config", "trailer.x.command", `touch '${marker}'; echo planted`);
+
+    const landed = await land.landRun(b, "merge");
+
+    assert.equal(landed.ok, true, landed.ok ? "" : landed.reason);
+    assert.equal(fs.existsSync(marker), false, "a planted trailer command ran");
+    const object = git(c.repo, "cat-file", "commit", "HEAD");
+    assert.equal(object.slice(object.indexOf("\n\n") + 2), `Merge branch '${c.branch}'\n\nUF-Run: ${b}\n`);
   });
 
   it("refuses to land, and lands nothing, when the target has since conflicted with the new link", async () => {

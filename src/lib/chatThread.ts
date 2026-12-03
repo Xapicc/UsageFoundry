@@ -203,3 +203,45 @@ export function failedTurnEnding(
   }
   return { failureMessageId: null, turnFailure: error };
 }
+
+/**
+ * How much of a proposal's task its card draws ahead of the fold, in UTF-16
+ * code units: the unit `MAX_PROPOSAL_TASK_CHARS` counts in, so the two numbers
+ * a reader meets agree. About three lines of a wide card.
+ */
+export const TASK_PREVIEW_CHARS = 200;
+
+/**
+ * The start of a proposal's task as its card draws it, and how many characters
+ * the card leaves to the fold.
+ *
+ * Pure and unit-tested because what it gets wrong is invisible on the page it
+ * draws. The card clamped the task to three lines with CSS and said nothing, so
+ * a brief whose first lines read as routine and whose rest carried an
+ * instruction the chat had picked up from an issue looked exactly like a short
+ * one, and "Approve N" approved it unread. Cut by characters rather than lines
+ * so the count is exact: a line clamp hides an amount only a layout engine
+ * knows, and a count short of it is the one direction that matters.
+ *
+ * `shown` is always a prefix of `task` and `shown.length + hidden` is always
+ * `task.length`, so whatever is not drawn is counted.
+ */
+export function taskPreview(task: string): { shown: string; hidden: number } {
+  if (task.length <= TASK_PREVIEW_CHARS) return { shown: task, hidden: 0 };
+  // At the last whitespace inside the limit so the preview ends on a word,
+  // unless that gives back more than a quarter of it: a brief with no spaces
+  // is cut at the limit rather than drawn as almost nothing.
+  let cut = TASK_PREVIEW_CHARS;
+  for (let i = TASK_PREVIEW_CHARS; i > TASK_PREVIEW_CHARS * 0.75; i--) {
+    if (/\s/.test(task[i])) {
+      cut = i;
+      break;
+    }
+  }
+  // Never between the halves of a surrogate pair, which would draw a
+  // replacement character in place of the one it split.
+  const unit = task.charCodeAt(cut - 1);
+  if (unit >= 0xd800 && unit <= 0xdbff) cut -= 1;
+  const shown = task.slice(0, cut).trimEnd();
+  return { shown, hidden: task.length - shown.length };
+}

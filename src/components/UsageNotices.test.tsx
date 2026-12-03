@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { UsageNotices, type UsageNoticesPage } from "./UsageNotices";
 
 /**
- * Five notices, two pages, one component — and the risk is a notice that
+ * Six notices, two pages, one component — and the risk is a notice that
  * stops rendering where it is owed.
  *
  * Each one explains a figure that otherwise looks right: a hatched meter with
@@ -19,6 +19,9 @@ const UNPRICED = /Unpriced models seen:/;
 const CACHE_WRITE = /Cache writes with no declared lifetime:/;
 const READ_FAILURE = /could not be read:/;
 const CACHE_BOUND = /Transcript cache at its bound\./;
+const DRIFT = /Transcripts may be in a format this app does not read:/;
+
+type Drift = { kind: "rejected" | "zeroTokens" | "unkeyed"; count: number; of: number };
 
 interface Conditions {
   noCeilings?: boolean;
@@ -27,6 +30,7 @@ interface Conditions {
   weeklyCacheWrite?: number;
   readFailureCount?: number;
   evictions?: number;
+  drift?: Drift[];
 }
 
 function render(page: UsageNoticesPage, c: Conditions = {}): string {
@@ -48,6 +52,7 @@ function render(page: UsageNoticesPage, c: Conditions = {}): string {
         })),
         readFailureCount: c.readFailureCount ?? 0,
         memory: { cache: { evictions: c.evictions ?? 0 } },
+        records: { drift: c.drift ?? [] },
       }}
       snapshot={{
         session: reading(c.sessionCacheWrite ?? 0),
@@ -63,19 +68,28 @@ const EVERYTHING: Conditions = {
   sessionCacheWrite: 1_000,
   readFailureCount: 1,
   evictions: 3,
+  drift: [{ kind: "zeroTokens", count: 1_200, of: 40_000 }],
 };
 
 test("the dashboard carries the ceiling notice and not the cache bound", () => {
   const html = render("dashboard", EVERYTHING);
-  for (const notice of [NO_PERCENTAGES, UNPRICED, CACHE_WRITE, READ_FAILURE]) {
+  for (const notice of [NO_PERCENTAGES, UNPRICED, CACHE_WRITE, READ_FAILURE, DRIFT]) {
     assert.match(html, notice);
   }
   assert.doesNotMatch(html, CACHE_BOUND);
 });
 
+test("an unanswered utilisation read sends the operator to the container's own sign-in", () => {
+  // Audit L65: it said "Sign in with `claude`", which in a container is a
+  // terminal on the host signing in a credential this app never reads.
+  const html = render("dashboard", { noCeilings: true });
+  assert.match(html, /Sign in under <a href="\/settings">Settings → Claude account<\/a>/);
+  assert.doesNotMatch(html, /Sign in with/);
+});
+
 test("/usage carries the cache bound and not the ceiling notice", () => {
   const html = render("usage", EVERYTHING);
-  for (const notice of [UNPRICED, CACHE_WRITE, READ_FAILURE, CACHE_BOUND]) {
+  for (const notice of [UNPRICED, CACHE_WRITE, READ_FAILURE, CACHE_BOUND, DRIFT]) {
     assert.match(html, notice);
   }
   assert.doesNotMatch(html, NO_PERCENTAGES);
@@ -112,6 +126,7 @@ test("one ceiling is enough to withhold the no-percentages notice", () => {
         readFailures: [],
         readFailureCount: 0,
         memory: { cache: { evictions: 0 } },
+        records: { drift: [] },
       }}
       snapshot={{
         session: { agg: { tokens: { cacheWriteUnattributed: 0 } } },
@@ -147,4 +162,26 @@ test("read failures past the listed ones are counted, not dropped", () => {
   assert.match(html, /p0\.jsonl/);
   assert.match(html, /p1\.jsonl/);
   assert.match(html, /, and 3\s+more/);
+});
+
+test("a drifted share says which way the figures are wrong", () => {
+  // Unread and zero-token records make every figure short, the direction a
+  // guard fails open in; an unkeyed one makes it long. Saying "short" for the
+  // second, or nothing for the first, misleads in the direction that matters.
+  const short = render("dashboard", {
+    drift: [
+      { kind: "rejected", count: 300, of: 50_000 },
+      { kind: "zeroTokens", count: 1_200, of: 40_000 },
+    ],
+  });
+  assert.match(short, DRIFT);
+  assert.match(short, /300 of 50,000<\/span> turn records could not be read/);
+  assert.match(short, /1,200 of 40,000<\/span> turns carried no token counts/);
+  assert.match(short, /may be short/);
+  assert.doesNotMatch(short, /more than once/);
+
+  const long = render("usage", { drift: [{ kind: "unkeyed", count: 900, of: 40_000 }] });
+  assert.match(long, /900 of 40,000<\/span> turns carried no request id/);
+  assert.match(long, /more than once/);
+  assert.doesNotMatch(long, /may be short/);
 });

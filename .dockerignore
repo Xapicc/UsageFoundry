@@ -23,3 +23,14 @@ Dockerfile
 # `security_opt` line in docker-compose.yml. Nothing inside the container ever
 # opens it, and a copy in the image would only look like something that did.
 uf-seccomp.json
+# Prose, measurements and experiments: the builder stage's `COPY . .` is the
+# layer `npm run build` sits on, so a commit touching only these rebuilt the
+# Next bundle. Nothing the Dockerfile copies lives here, `next build` reads
+# none of it (Tailwind scans `src/` only, see `globals.css`'s `@source`), and
+# the tests that read `docs/` run under `npm test` on a checkout, never in the
+# image. `scripts/` itself stays: the runner stage copies four files from it.
+docs
+proposals
+scratch
+bench
+scripts/validator-spike

@@ -11,11 +11,12 @@ import { after, before, describe, it } from "node:test";
  *
  * It is not a pure function, and it earns a place here the way the rest of the
  * non-pure files do — two silent failures with no other way out. `runScan` fanned
- * every file out through one `Promise.all`, and `readAppended` holds a descriptor
- * and a buffer sized to the file's whole unread remainder until its read
- * finishes, so peak memory was the size of the tree and peak descriptors its file
- * count. Every restart pays that: the cache is process-local, so the first scan
- * after one reads every file from byte 0. Past a container's `nofile` limit the
+ * every file out through one `Promise.all`, and `readAppended` held a descriptor
+ * and (until `TRANSCRIPT_READ_CHUNK_BYTES` bounded it) a buffer sized to the
+ * file's whole unread remainder until its read finished, so peak memory was the
+ * size of the tree and peak descriptors its file count. Every restart pays that:
+ * the cache is process-local, so the first scan after one reads every file from
+ * byte 0. Past a container's `nofile` limit the
  * excess opens simply failed — and `.catch(() => null)` made a file that could
  * not be opened indistinguishable from a file with nothing new in it, so the scan
  * answered with a short entry list and the budget guard measured against a total

@@ -9,7 +9,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 
 ## [Path containment, spawn argv and permission modes](security/path-containment-and-spawn-argv.md)
 
-- `resolveInMount()` (`orchestrator.ts`) checks containment on the lexically resolved path **before** touching the filesystem, then **again** after `realpathSync` — a symlink inside the root can still… (was line 11)
+- `resolveInMount()` (`workspaceFolder.ts`) checks containment on the lexically resolved path **before** touching the filesystem, then **again** after `realpathSync` — a symlink inside the root can still… (was line 11)
 - Containment stays **per mount**, while collision detection is deliberately **cross-mount**: `conflictKey`/`overlaps` see two mounts onto one directory as one folder. (was line 12)
 - Worktrees live at `<mountRoot>/.uf-worktrees/<repo>-<slot>` so the unmodified `resolveInMount` validates the agent's cwd. (was line 13)
 - The folder and repository root a run recorded are proved again by every reader that runs git or a child there after creation, not only the slot.
@@ -132,4 +132,4 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 
 ## The sections on the second page
 
-The rest of this index is on a second page, [security-boundaries-and-sessions.md](security-boundaries-and-sessions.md), because this one outgrew the size every other doc keeps to: what a run left in its repository's git directory, the knowledge vault's and the file tools' write boundaries, what a work cycle's `Grep`, `Glob` and `Bash` and a reviewer's or validator's tools may read and run, what a work cycle loads from directories that are not its own, middleware, login and sessions, the audit trail and stacks.
+The rest of this index is on a second page, [security-boundaries-and-sessions.md](security-boundaries-and-sessions.md), because this one outgrew the size every other doc keeps to: what a run left in its repository's git directory, the knowledge vault's and the file tools' write boundaries, what a work cycle's `Grep`, `Glob` and `Bash` and a reviewer's or validator's tools may read and run, what a work cycle loads from directories that are not its own, middleware, login and sessions, an install with no token, the audit trail and stacks.

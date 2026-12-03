@@ -26,6 +26,7 @@ This page is the third part of the index at [testing.md](testing.md), which hold
 | `landMovedBranch.test.ts` |  |
 | `landUnwind.test.ts` | [contention] |
 | `landView.test.ts` | [cards] |
+| `landWithoutIdentity.test.ts` |  |
 | `repoLock.test.ts` |  |
 
 ## [A link planted while a door of land.ts awaited](testing/link-rechecks.md)

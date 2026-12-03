@@ -6,7 +6,7 @@ import {
 import { randomUUID } from "node:crypto";
 import type { ConfigProblemDTO } from "./apiTypes";
 import { CLAUDE_BIN, spawnCommand } from "./config";
-import { cycleEnvPins } from "./cycleInvocation";
+import { PINNED_CYCLE_ENV, cycleEnvPins } from "./cycleInvocation";
 import { loginExpiry, loginExpiryMessage } from "./loginExpiry";
 import { childCredentials } from "./privsep";
 import { agentEnvironment } from "./stacks";
@@ -121,6 +121,11 @@ const store = globalThis as typeof globalThis & {
   __ufClaudeLogin?: PendingLogin | null;
   __ufClaudeAuthRead?: Promise<ClaudeAuthResult<ClaudeAuthStatus>> | null;
   __ufClaudeLoginEndsAt?: { endsAt: number | null; triedAt: number } | null;
+};
+
+/** `loggedIn` from the last status read that answered; see `signedOutRunRefusal`. */
+const signInHeld = globalThis as typeof globalThis & {
+  __ufClaudeLoggedInHeld?: boolean | null;
 };
 
 /**
@@ -509,8 +514,47 @@ async function statusOnce(): Promise<ClaudeAuthResult<ClaudeAuthStatus>> {
       endsAt: parsed.value.loginExpiresAt,
       triedAt: Date.now(),
     };
+    signInHeld.__ufClaudeLoggedInHeld = parsed.value.loggedIn;
   }
   return parsed;
+}
+
+/**
+ * The provider switches a work cycle is pinned to. With one of them set the
+ * cycle signs in to that provider, and what `auth status` says about such an
+ * install has not been measured, so the door below refuses nothing there
+ * rather than every run on an install whose cycles would have worked.
+ */
+const PROVIDER_SWITCHES = PINNED_CYCLE_ENV.filter((name) => name.startsWith("CLAUDE_CODE_USE_"));
+
+/**
+ * Why `POST /api/runs` refuses a Claude run, when the container's Claude Code
+ * is signed out — or null.
+ *
+ * Without it a signed-out install admitted the run, wrote the operator's
+ * prompt, and ended the first cycle on `Not logged in`, which on a first run is
+ * the whole experience. The status read is the one cycles bill against
+ * (`authArgv`), so `loggedIn: false` here is a cycle refused there.
+ *
+ * Asked of the held answer first, because the read is a CLI start and a
+ * connection to Anthropic, and the form's every press should not wait on one:
+ * the dashboard's poll and the Settings row keep that answer current. Only a
+ * held "signed out" is checked again, fresh, before refusing, since the
+ * operator may have signed in from a terminal since. Nothing held, a read that
+ * fails, or a provider switch set all admit: each is a state this cannot
+ * vouch for, and refusing on a guess would stop runs that would have worked.
+ */
+export async function signedOutRunRefusal(): Promise<string | null> {
+  if (signInHeld.__ufClaudeLoggedInHeld !== false) return null;
+  const env = authEnv();
+  if (PROVIDER_SWITCHES.some((name) => (env[name] ?? "") !== "")) return null;
+  const status = await readAuthStatus();
+  if (!status.ok || status.value.loggedIn) return null;
+  return (
+    "Claude Code in this container is signed out, so this run's first work " +
+    "cycle would end on `Not logged in`. Sign in under Settings → Claude " +
+    "account, then start it again."
+  );
 }
 
 /** A sign-in's end moves in days, so a day-scale answer is as good as a fresh one. */

@@ -127,6 +127,8 @@
   config-directory lists still match what that build binds. Caveat: the
   darwin build, whose bundled JavaScript is assumed to be the linux one's.
 
+- **The bind-list canary skips off the pin and counts a failure at it (2026-12-03, pin 2.1.319, Node 22.23.5).** Run with `CLAUDE_BIN` at stand-ins, 52 MB shell scripts answering `--version`: before audit L56's change, a 2.1.400 stand-in and a 2.1.319 one with nothing to extract each ended "1 suite failed outside any test" with `# fail 0` and exit 1. After it, the 2.1.400 one skips with "the installed Claude Code is 2.1.400 and Dockerfile pins 2.1.319…" and exits 0, the 2.1.319 one fails 4 counted tests, the installed 2.1.319 passes 27 of 27, and a `Dockerfile` with the ARG renamed fails "the CLI the lists are held to". Caveat: stand-ins, not a real CLI of another version.
+
 ## Not yet verified by hand
 
 None yet.

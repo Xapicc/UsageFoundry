@@ -469,6 +469,28 @@ export function getTemplate(id: string): RunTemplate | null {
   return row ? rowToTemplate(row) : null;
 }
 
+/**
+ * The template other than `exceptId` that holds `name`, compared as
+ * `idx_run_templates_name` compares it, or null.
+ *
+ * Asked by a chat's template rewrite at the tool and again at the click, so a
+ * card that renames a template is refused in a sentence before the index
+ * refuses the write — and the catch around that write is never asked to tell
+ * a taken name from a failure it cannot handle.
+ */
+export function templateHoldingName(
+  name: string,
+  exceptId: string | null,
+): RunTemplate | null {
+  const row = db()
+    .prepare(
+      `SELECT ${COLUMNS} FROM run_templates
+        WHERE name = ? COLLATE NOCASE AND id IS NOT ?`,
+    )
+    .get(name, exceptId) as TemplateRow | undefined;
+  return row ? rowToTemplate(row) : null;
+}
+
 export function createTemplate(input: TemplateInput): RunTemplate {
   const id = randomUUID();
   const now = Date.now();
