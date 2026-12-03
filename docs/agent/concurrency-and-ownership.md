@@ -5,7 +5,7 @@
 > whose violation is silent — nothing throws, nothing fails to typecheck.
 > **Read before editing createRun/promoteQueued in orchestrator.ts, serverLock.ts, db.ts, instrumentation.ts.**
 
-This file is an index. Each line below is the lead claim of one paragraph, and the paragraph itself is in the topic file its heading links to. The shutdown paragraph is one ordered procedure, long enough that its bolded steps are listed beneath it. A line number cited elsewhere as `docs/agent/concurrency-and-ownership.md:N` counts lines of this file before it was split on 2026-09-29; each entry ends with the line its paragraph started on at the split.
+This file is an index. Each line below is the lead claim of one paragraph, and the paragraph itself is in the topic file its heading links to. The shutdown paragraph is one ordered procedure, long enough that its bolded steps are listed beneath it. A line number cited elsewhere as `docs/agent/concurrency-and-ownership.md:N` counts lines of this file before it was split on 2026-09-29; each entry ends with the line its paragraph started on at the split, or with the date it was added after it.
 
 ## [The folder claim, the slot walk and the worktree registry](concurrency-and-ownership/folder-claim-and-slot-walk.md)
 
@@ -18,6 +18,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 
 - …and exactly one process may write, which is enforced rather than assumed. (was line 14)
 - The owner asks every beat whether the directory is still its own. (was line 18)
+- An equal pid is ours only when the lock was written in this container, on this boot. (added 2026-12-03, after the split)
 - `server.lock` has a second writer, and it is not a server.
 - What `migrate()` finds wrong with the file it opened is a row, not just a line. (was line 22)
 

@@ -255,9 +255,9 @@ describe("the retention sweeper's ownership", () => {
     settings.saveSettings({ eventRetentionDays: 30 });
     seed({ id: "not-ours", status: "completed", oldEvents: 6, freshEvents: 0 });
 
-    // `process.ppid` because it is alive and can never be our own pid — which
-    // `lockVerdict` reads as this server's predecessor across a restart and
-    // claims outright.
+    // `process.ppid` because it is alive and can never be our own pid, which
+    // `lockVerdict` never reads as a live owner: it claims it as this server's
+    // predecessor, or watches it and then claims.
     fs.writeFileSync(
       lockFile,
       JSON.stringify({

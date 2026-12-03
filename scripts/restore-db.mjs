@@ -213,7 +213,14 @@ function refusal(owner, dataDir, now) {
  *
  * The server's own mechanism rather than a second one, because a server
  * starting while this runs asks that file and nothing else. The record is the
- * one `writeLock` writes, with this process's real pid: in the documented
+ * one `writeLock` writes less `hostname` and `bootId`, and leaving those two
+ * out is deliberate. They are what lets a server claim a lock carrying its own
+ * pid outright, as its predecessor's; a restore is never that, and with them a
+ * server at this pid in another PID namespace on the same host — a nested one,
+ * or a container sharing the host's name — would claim the directory mid-swap.
+ * Without them `parseLock` reads the record as written elsewhere, an equal pid
+ * is `observe`, and the beat makes that `held`. Otherwise it is the same
+ * record, with this process's real pid: in the documented
  * invocation the restore is pid 1 of its own container, and a pid 1 exists in
  * every namespace, so a server reads the claim as a live owner and boots
  * read-only (`lockVerdict` answers `held`, and `heldByAnotherProcess` keeps its
