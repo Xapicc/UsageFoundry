@@ -24,6 +24,20 @@
   and each shell has its own network namespace, so boot, seed, drive and tear
   down in one command.
 
+- **`npm audit` before and after the in-range Next bump, 2026-12-03**, at
+  `4a0707ea`, against the public registry. Before (`next` 15.5.24, `sharp`
+  0.35.4, `source-map-js` 1.2.1) it reported
+  `3 vulnerabilities (2 high, 1 critical)`, and `--audit-level=critical`, the
+  CI gate, exited 1. After `npm update next sharp source-map-js` moved them to
+  15.5.29, 0.35.6 and 1.3.0 (`semver` 7.8.5 → 7.8.6 came along under `sharp`),
+  it reported `found 0 vulnerabilities` and the gate exited 0. On the new
+  lockfile: `npm ci`, typecheck and build exit 0, and `smoke-pages` is
+  144/144 on the standalone bundle. `npm test` has 2 failures, both also
+  failing on the old lockfile in this sandbox. **Caveat:** no
+  `docker compose up --build` was run.
+
 ## Not yet verified by hand
 
-None yet.
+- **The image on `next` 15.5.29.** Only the standalone bundle was built and
+  served. Settle with `docker compose up --build`, then load `/` and `/runs`
+  signed in and expect the meters and the run list to draw.
