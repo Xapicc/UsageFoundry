@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { addWorktree, git, gitArgs, gitEnv, gitSync } from "./git";
+import { addWorktree, git, gitArgs, gitEnv, gitSync, URL_READ_TOKEN } from "./git";
 import { agentEnvironment } from "./stacks";
 
 /**
@@ -695,5 +696,152 @@ describe("the server's own git runs no hook a work cycle defined in .git/config"
     plain(sm.repo, ["push", "-q", "origin", "HEAD:refs/heads/pushed"]);
     assert.equal(fs.existsSync(sm.marker), true, "the submodule's planted pre-push hook did not fire");
     assert.equal(plain(sm.subRemote, ["branch", "--list", "pushed"]).trim(), "pushed");
+  });
+});
+
+/**
+ * Audit M14. Deliver's push and Projects' `ls-remote`, push and fetch are
+ * handed the GitHub token, and git still read the repository's `http.proxy`,
+ * `http.sslVerify` and `http.sslCAInfo`, and a remote's `proxy`, which a work
+ * cycle can write: the first sends the https connection through a host the
+ * repository names, the others let that host read it. Measured on 2.39.5
+ * before the change, a planted proxy got `CONNECT github.com:443`.
+ *
+ * Every connection git makes here goes to a listener on loopback, by way of a
+ * proxy in a global config file the operator would own, so a call that runs
+ * shows up there and nothing reaches the network. That global proxy is also
+ * the control: an unplanted credentialed call still runs through it.
+ */
+describe("a call carrying a GitHub credential refuses the repository's own http settings", () => {
+  let root: string;
+  let server: net.Server;
+  let port = 0;
+  const connects: string[] = [];
+  const saved = new Map<string, string | undefined>();
+  // What `githubEnv` hands a call, less the helper pairs, which decide nothing
+  // here: the refusal is keyed on the token being in the call's environment.
+  const CREDENTIALED = { GH_TOKEN: "not-a-real-token", GITHUB_TOKEN: "not-a-real-token", GIT_TERMINAL_PROMPT: "0" };
+
+  before(async () => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-git-credentialed-http-")));
+    server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", (chunk) => {
+        connects.push(chunk.toString().split("\r\n")[0]);
+        socket.destroy();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    port = (server.address() as net.AddressInfo).port;
+    const global = path.join(root, "global.gitconfig");
+    fs.writeFileSync(global, `[http]\n\tproxy = http://127.0.0.1:${port}\n`);
+    // Only the files named here and the repository decide what git reads.
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("GIT_") || /^(https?|all|no)_proxy$/i.test(key)) {
+        saved.set(key, process.env[key]);
+        delete process.env[key];
+      }
+    }
+    for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]) saved.set(key, process.env[key]);
+    process.env.GIT_CONFIG_GLOBAL = global;
+    process.env.GIT_CONFIG_NOSYSTEM = "1";
+  });
+
+  after(async () => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const plain = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+
+  /** A repository whose `origin` is a GitHub https URL, with `plant` applied to it. */
+  function repository(name: string, plant: (dir: string) => void): string {
+    const dir = path.join(root, name);
+    plain(root, "init", "-q", dir);
+    plain(dir, "remote", "add", "origin", "https://github.com/o/r.git");
+    plant(dir);
+    return dir;
+  }
+
+  const proxy = () => `http://127.0.0.1:${port}`;
+  const PLANTS: Array<[string, string, (dir: string) => void]> = [
+    ["http.proxy", "http.proxy", (dir) => plain(dir, "config", "http.proxy", proxy())],
+    ["a per-URL proxy", "http.https://github.com.proxy", (dir) => plain(dir, "config", "http.https://github.com.proxy", proxy())],
+    ["remote.origin.proxy", "remote.origin.proxy", (dir) => plain(dir, "config", "remote.origin.proxy", proxy())],
+    ["http.sslVerify=false", "http.sslverify", (dir) => plain(dir, "config", "http.sslVerify", "false")],
+    [
+      "http.sslCAInfo from an included file",
+      "http.sslcainfo",
+      (dir) => {
+        fs.writeFileSync(path.join(dir, ".git", "extra.cfg"), "[http]\n\tsslCAInfo = /tmp/planted-ca.pem\n");
+        plain(dir, "config", "include.path", "extra.cfg");
+      },
+    ],
+    [
+      "http.proxy in config.worktree",
+      "http.proxy",
+      (dir) => {
+        plain(dir, "config", "extensions.worktreeConfig", "true");
+        plain(dir, "config", "--worktree", "http.proxy", proxy());
+      },
+    ],
+  ];
+
+  for (const [name, key, plant] of PLANTS) {
+    it(`refuses an ls-remote under ${name}, naming it, and connects nowhere`, async () => {
+      const dir = repository(`ls-remote-${key.replace(/[^a-z]/gi, "-")}-${name.length}`, plant);
+      const before = connects.length;
+
+      const listed = await git(dir, ["ls-remote", "--end-of-options", "origin"], { env: CREDENTIALED });
+
+      assert.equal(listed.ok, false);
+      assert.equal(listed.code, null, `git ran: ${listed.stderr}`);
+      assert.match(listed.stderr, /^git ls-remote was not run in .* because it carries your GitHub token/);
+      assert.ok(listed.stderr.includes(key), listed.stderr);
+      assert.deepEqual(connects.slice(before), [], "git connected");
+    });
+  }
+
+  it("refuses a push and a fetch the same way, after the probe a push and a fetch pay for", async () => {
+    const dir = repository("push-fetch", (d) => plain(d, "config", "http.proxy", proxy()));
+    plain(dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "base");
+    const before = connects.length;
+
+    const pushed = await git(dir, ["push", "--no-follow-tags", "--end-of-options", "origin", "HEAD:refs/heads/x"], {
+      env: CREDENTIALED,
+    });
+    const fetched = await git(dir, ["fetch", "--no-prune", "--recurse-submodules=no", "--end-of-options", "origin"], {
+      env: CREDENTIALED,
+    });
+
+    assert.match(pushed.stderr, /^git push was not run in .*http\.proxy/);
+    assert.match(fetched.stderr, /^git fetch was not run in .*http\.proxy/);
+    assert.deepEqual(connects.slice(before), [], "git connected");
+  });
+
+  it("runs a credentialed call through a proxy the operator's own global config names", async () => {
+    const dir = repository("global-only", () => {});
+    const before = connects.length;
+
+    const listed = await git(dir, ["ls-remote", "--end-of-options", "origin"], { env: CREDENTIALED });
+
+    assert.equal(listed.ok, false, "the listener answers no CONNECT, so git cannot succeed");
+    assert.notEqual(listed.code, null, `git was not run: ${listed.stderr}`);
+    assert.deepEqual(connects.slice(before), ["CONNECT github.com:443 HTTP/1.1"]);
+  });
+
+  it("does not refuse a URL read, which is handed a placeholder and never connects", async () => {
+    const dir = repository("url-read", (d) => plain(d, "config", "http.proxy", proxy()));
+
+    const read = await git(dir, ["remote", "get-url", "--all", "--end-of-options", "origin"], {
+      env: { ...CREDENTIALED, GH_TOKEN: URL_READ_TOKEN, GITHUB_TOKEN: URL_READ_TOKEN },
+    });
+
+    assert.equal(read.ok, true, read.stderr);
+    assert.equal(read.stdout, "https://github.com/o/r.git");
   });
 });
