@@ -391,6 +391,23 @@ export const MAX_QUESTION_CHARS = 2_000;
 export const MAX_CHOICE_CHARS = 150;
 
 /**
+ * How long the text a proposal card shows as its task may be, in UTF-16 code
+ * units (`String.length`): `propose_run`'s `task` and `propose_workflow`'s
+ * `summary`.
+ *
+ * Not a style limit either. The card is the one place a person reads what an
+ * agent will be told before agreeing to it, and that text is the part of a
+ * proposal most likely to carry something the chat read in an issue, a pull
+ * request or a file and passed on. Unbounded, a brief could be any length while
+ * the card showed its first lines and "Approve N" took the rest on trust, so
+ * the place an injected instruction would ride was exactly the place nobody
+ * read. Eight thousand is a few minutes' reading and several times a long
+ * brief; past it, the work is either several proposals or a brief pasting what
+ * the run could read for itself, and the refusal says both.
+ */
+export const MAX_PROPOSAL_TASK_CHARS = 8_000;
+
+/**
  * How many undecided proposals one chat may hold.
  *
  * The failure this bounds is specific and cheap to reach: "open a run for every

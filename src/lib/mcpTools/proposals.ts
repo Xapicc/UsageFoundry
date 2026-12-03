@@ -7,6 +7,7 @@ import {
   MAX_CHOICE_CHARS,
   MAX_OPEN_QUESTIONS,
   MAX_PENDING_PROPOSALS,
+  MAX_PROPOSAL_TASK_CHARS,
   MAX_QUESTION_CHARS,
   MAX_QUESTION_CHOICES,
   normalizeChoices,
@@ -171,6 +172,13 @@ export function proposeWorkflow(args: Record<string, unknown>, chatId: string) {
   if (notString) return notString;
   const name = String(args.name ?? "").trim();
   if (!name) return text("A workflow needs a name.", true);
+  const summary = String(args.summary ?? "").trim();
+  const longSummary = cardTextRefusal(
+    "summary",
+    summary,
+    "Say in a line what the graph does; each block's own task carries its brief.",
+  );
+  if (longSummary) return longSummary;
 
   const blocks = Array.isArray(args.blocks) ? args.blocks : null;
   if (!blocks || blocks.length === 0) {
@@ -362,7 +370,7 @@ export function proposeWorkflow(args: Record<string, unknown>, chatId: string) {
     kind: "workflow",
     templateId: null,
     title: name,
-    task: String(args.summary ?? "").trim() || `A workflow of ${parsed.value.graph.nodes.length} block(s).`,
+    task: summary || `A workflow of ${parsed.value.graph.nodes.length} block(s).`,
     promptOverride: null,
     mountId: null,
     folder: null,
@@ -945,6 +953,25 @@ function supersedeTarget(
   };
 }
 
+/**
+ * The refusal for a card's task text past `MAX_PROPOSAL_TASK_CHARS`, or null.
+ *
+ * Names the field and how long it was rather than quoting it, `ask_operator`'s
+ * rule: quoting it is sending it back. Refused rather than cut, because a cut
+ * brief is a different brief from the one the model wrote and nobody would be
+ * told which half the run got.
+ */
+function cardTextRefusal(field: string, value: string, instead: string) {
+  if (value.length <= MAX_PROPOSAL_TASK_CHARS) return null;
+  return text(
+    `"${field}" is ${value.length.toLocaleString("en-US")} characters, and it can be ` +
+      `at most ${MAX_PROPOSAL_TASK_CHARS.toLocaleString("en-US")} characters: the ` +
+      `operator reads all of it on the card before approving. ${instead} Nothing ` +
+      "was proposed.",
+    true,
+  );
+}
+
 /** One sentence, shared by every proposal tool, because the limit is shared. */
 function pendingLimitMessage(count: number): string {
   return (
@@ -1144,6 +1171,13 @@ export function proposeRun(args: Record<string, unknown>, chatId: string, decisi
       true,
     );
   }
+  const longTask = cardTextRefusal(
+    "task",
+    task,
+    "Point the run at the files, issue or log to read rather than pasting " +
+      "them, or split the work into several proposals.",
+  );
+  if (longTask) return longTask;
 
   // Null means "whatever the template says". "" is a real answer — the mount
   // root — so the two are never collapsed. See the same note in planProposal.
@@ -1711,7 +1745,8 @@ export async function proposalModelDecision(args: Record<string, unknown>): Prom
   });
   const title = String(args.title ?? "").trim();
   const task = String(args.task ?? "").trim();
-  if (!applies || !task) return null;
+  // And a task past the cap, which `proposeRun` refuses for the same reason.
+  if (!applies || !task || task.length > MAX_PROPOSAL_TASK_CHARS) return null;
   return decideRunModel({
     task: title ? `${title}\n\n${task}` : task,
     agent: agent?.name ?? null,

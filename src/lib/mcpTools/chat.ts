@@ -1,6 +1,7 @@
 import {
   MAX_CHOICE_CHARS,
   MAX_OPEN_QUESTIONS,
+  MAX_PROPOSAL_TASK_CHARS,
   MAX_QUESTION_CHARS,
   PAST_PROPOSALS_DEFAULT,
   PAST_PROPOSALS_MAX,
@@ -542,7 +543,10 @@ export const CHAT_TOOLS = [
             "in it by its full 36-character id, never the first eight " +
             "characters: the agent reading it cannot look up a shortened one. " +
             "If it names a board task, tell the run to read it with " +
-            "get_my_task on that full id: a run has no get_task.",
+            "get_my_task on that full id: a run has no get_task. At most " +
+            `${MAX_PROPOSAL_TASK_CHARS.toLocaleString("en-US")} characters, all of ` +
+            "which the operator reads before approving: point the run at the " +
+            "files, issue or log to read rather than pasting them.",
         },
         mountId: {
           type: "string",
@@ -654,7 +658,8 @@ export const CHAT_TOOLS = [
         summary: {
           type: "string",
           description:
-            "One line on what the graph does, shown on the approval card.",
+            "One line on what the graph does, shown on the approval card. At " +
+            `most ${MAX_PROPOSAL_TASK_CHARS.toLocaleString("en-US")} characters.`,
         },
         blocks: {
           type: "array",

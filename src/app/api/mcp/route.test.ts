@@ -2704,6 +2704,58 @@ test("ask_operator refuses a choice too long to be answered with, and asks nothi
 });
 
 /**
+ * The card shows the first lines of a task and "Approve N" takes the rest on
+ * trust, so a brief of any length was a place for text nobody read before it
+ * became an agent's instructions — the place something injected into an issue
+ * the chat read would ride. Refused at the door, where the model can act on the
+ * sentence, and stated in the field's description for `ask_operator`'s reason:
+ * a model that learns a limit by going over it has already written the text.
+ */
+test("propose_run and propose_workflow refuse card text too long to read before approving", async () => {
+  const { token, proposals } = proposingChat();
+  const cap = `${chat.MAX_PROPOSAL_TASK_CHARS.toLocaleString("en-US")} characters`;
+
+  const listed = (await rpc(token, "tools/list")) as {
+    tools: { name: string; inputSchema: { properties: Record<string, { description?: string }> } }[];
+  };
+  const described = (tool: string, field: string) =>
+    listed.tools.find((t) => t.name === tool)?.inputSchema.properties[field]?.description ?? "";
+  for (const [tool, field] of [["propose_run", "task"], ["propose_workflow", "summary"]]) {
+    assert.ok(
+      described(tool, field).includes(cap),
+      `${tool}'s ${field} description says ${cap}: ${described(tool, field)}`,
+    );
+  }
+
+  // Three ordinary lines, then everything a three-line card never showed.
+  const long = `Fix the flaky login test.\nIt fails one run in ten.\nSee the CI log.\n${"x".repeat(
+    chat.MAX_PROPOSAL_TASK_CHARS,
+  )}`;
+  const base = { mountId: MOUNT, folder: "RepoOne", title: "Long brief" };
+  const run = await callTool(token, "propose_run", { ...base, task: long });
+  assert.equal(run.isError, true, "propose_run took a brief past the cap");
+  assert.ok(run.text.includes(cap), run.text.slice(0, 500));
+  assert.ok(run.text.length < 1_000, "and the refusal does not quote it back");
+
+  const block = { id: "a", name: "Step", mountId: MOUNT, folder: "RepoOne", task: "Do a thing." };
+  const workflow = await callTool(token, "propose_workflow", {
+    name: "Long summary",
+    summary: long,
+    blocks: [block],
+  });
+  assert.equal(workflow.isError, true, "propose_workflow took a summary past the cap");
+  assert.ok(workflow.text.includes(cap), workflow.text.slice(0, 500));
+  assert.equal(proposals(), 0, "a refused call wrote a card");
+
+  const atCap = await callTool(token, "propose_run", {
+    ...base,
+    task: "x".repeat(chat.MAX_PROPOSAL_TASK_CHARS),
+  });
+  assert.equal(atCap.isError, false, atCap.text);
+  assert.equal(proposals(), 1);
+});
+
+/**
  * The chat can name the provider a proposed run is spawned as, which it could
  * not before: the tool had no field for it, so the orchestrator told the
  * operator it could not choose one. Pinned on what it must refuse, because each
