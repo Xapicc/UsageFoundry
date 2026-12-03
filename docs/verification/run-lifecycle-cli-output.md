@@ -113,6 +113,18 @@ the CLI's `Bash` cannot start inside this sandbox, so no command ran.
   `discarded` and `refused`, any other `attachment` subtype and an `errors` of
   more than one entry were not seen.
 
+- **A stdout line that is the JSON literal `null`, or a parser that throws,
+  cost the rest of its chunk, 2026-12-03.** Run through `runIteration` and the
+  three adapters' `parseLine` under `node --test`, on the tree before the fix.
+  All three parsers threw `Cannot read properties of null (reading 'type')` on
+  the line `null`. A real child writing three lines in one chunk, with an
+  `onSession` that throws on the first, sent the throw out of the stdout
+  handler, so the `result` line after it was never read. After the fix none of
+  the three throws, each such line is logged as its bytes, and the throwing
+  line is named on the run's log while the `result` after it is read. Caveat:
+  no pinned CLI was seen writing such a line. What was measured is this app's
+  reader, not any CLI's output.
+
 ## Not yet verified by hand
 
 - **What else `attachment` and `command_lifecycle` carry.** A hook that

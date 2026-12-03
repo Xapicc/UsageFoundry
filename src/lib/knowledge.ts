@@ -218,7 +218,7 @@ export type KnowledgeRoot =
  * Containment inside a mount, both phases.
  *
  * This mirrors `containedIn` in `plugins.ts` (which itself mirrors
- * `resolveInMount` in `orchestrator.ts`) rather than calling it, and for the
+ * `resolveInMount` in `workspaceFolder.ts`) rather than calling it, and for the
  * same reason that one gives: the duplication buys a module that does not have
  * to import a stranger's internals, and both phases are load-bearing exactly as
  * they are there — the lexical check first, so an escape reports as an escape

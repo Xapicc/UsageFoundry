@@ -307,20 +307,35 @@ export const CHAT_TOOLS = [
   {
     name: "save_template",
     description:
-      "Save a reusable task prompt as a template, or rewrite an existing " +
-      "one's. It writes three things and no fourth: the name, the prompt, and " +
-      "the model runs from it start on. The guards — budget, work-cycle " +
-      "limit, permission mode, whether the run gets its own checkout — are " +
-      "the operator's default set on a new template and are left exactly as " +
-      "they are on an existing one, and nothing on this tool can change them. " +
-      "The model is not one of them: it decides what a run costs and never " +
-      "what it may do.",
+      "Save a reusable task prompt as a new template, or propose rewriting an " +
+      "existing one. It touches three things and no fourth: the name, the " +
+      "prompt, and the model runs from it start on. A new template is saved " +
+      "at once. A rewrite is NOT: it files a card showing the template as it " +
+      "is now beside what you wrote, and the template changes only when the " +
+      "operator approves that card — every workflow block and schedule that " +
+      "names the template would otherwise start with text nobody read. The " +
+      "guards — budget, work-cycle limit, permission mode, whether the run " +
+      "gets its own checkout — are the operator's default set on a new " +
+      "template and are left exactly as they are on an existing one, and " +
+      "nothing on this tool can change them. The model is not one of them: it " +
+      "decides what a run costs and never what it may do.",
     inputSchema: {
       type: "object",
       properties: {
         templateId: {
           type: "string",
-          description: "Omit to create. Given, rewrites that template.",
+          description:
+            "Omit to create. Given, proposes a rewrite of that template for " +
+            "the operator to approve.",
+        },
+        supersedes: {
+          type: "string",
+          description:
+            "A rewrite card in this conversation that this one replaces — the " +
+            "proposalId that came back when you made it. Use it when a " +
+            "rewrite still waiting turned out to be wrong; a second rewrite " +
+            "of the same template is refused without it. It names only a " +
+            "rewrite card, and only one still waiting.",
         },
         name: {
           type: "string",

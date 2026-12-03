@@ -12,6 +12,7 @@ import type {
   ChatQuestionDTO,
   ProposedBlockDTO,
   ProposedScheduleDTO,
+  ProposedTemplateEditDTO,
   ProposedWorkflowRunDTO,
   RunProviderDTO,
 } from "@/lib/apiTypes";
@@ -250,6 +251,10 @@ function approvalRefused(proposal: ChatProposalDTO): boolean {
     // own verdict.
     case "workflow-run":
       return proposal.workflowRun === null || proposal.workflowRun.refusal !== null;
+    // The same arrangement: whether the template still reads as the card says
+    // is a live fact, so the DTO carries `planTemplateEditProposal`'s verdict.
+    case "template-edit":
+      return proposal.templateEdit === null || proposal.templateEdit.refusal !== null;
     case "run":
       return proposal.guardsSource === "missing" || proposal.agentMissing;
   }
@@ -267,6 +272,7 @@ const SETTLED_SUFFIX: Record<ChatProposalDTO["kind"], string> = {
   workflow: " — saved, not started",
   schedule: " — scheduled",
   "workflow-run": " — started",
+  "template-edit": " — template rewritten",
 };
 
 /**
@@ -1226,9 +1232,12 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
   // starts is a whole saved graph, under that workflow's guards rather than
   // any shown on the card, and "one unattended run" would be false twice.
   const pressCount = chosen.filter((p) => p.kind === "workflow-run").length;
+  // Apart from the saves although it starts nothing either: what it writes is
+  // read live by every workflow block naming the template, schedules included.
+  const rewriteCount = chosen.filter((p) => p.kind === "template-edit").length;
   const approveConsequence =
     chosen.length === 0
-      ? "Approving starts each run under the guards shown on it, saves each workflow without starting it, puts each schedule in place, and starts each saved workflow a card fills in the inputs of."
+      ? "Approving starts each run under the guards shown on it, saves each workflow without starting it, puts each schedule in place, starts each saved workflow a card fills in the inputs of, and rewrites each template as its card shows."
       : [
           runCount === 1
             ? "Approve starts one unattended run that spends real money, under the guards shown on it."
@@ -1249,6 +1258,11 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
             ? "It starts one saved workflow now with the inputs shown, and its agents spend real money under that workflow's own guards and limits."
             : pressCount > 1
               ? `It starts ${pressCount} saved workflows now with the inputs shown, and their agents spend real money under each workflow's own guards and limits.`
+              : "",
+          rewriteCount === 1
+            ? "It rewrites one template, and every run started from it after that — workflow blocks and schedules included — begins with the new text."
+            : rewriteCount > 1
+              ? `It rewrites ${rewriteCount} templates, and every run started from one after that — workflow blocks and schedules included — begins with the new text.`
               : "",
         ]
           .filter(Boolean)
@@ -2504,6 +2518,7 @@ function Proposal({
   const workflow = proposal.kind === "workflow";
   const schedule = proposal.kind === "schedule";
   const press = proposal.kind === "workflow-run";
+  const templateEdit = proposal.kind === "template-edit";
   const missing = proposal.guardsSource === "missing";
   const folder = proposal.folderLabel ?? "folder from the template";
   // A schedule's task is its recurrence, one generated line with no fold below
@@ -2560,17 +2575,19 @@ function Proposal({
           {workflow && <Badge tone="neutral">workflow</Badge>}
           {schedule && <Badge tone="neutral">schedule</Badge>}
           {press && <Badge tone="neutral">start workflow</Badge>}
+          {templateEdit && <Badge tone="neutral">rewrite template</Badge>}
         </div>
         {/* Not on a card that starts a saved workflow: its "task" is the
             values the chat wrote, and `ProposedWorkflowRun` draws every one of
-            them whole. Cut short above that list it would be the same text
-            again.
+            them whole. Nor on a template rewrite, whose "task" is the new
+            prompt that `ProposedTemplateEdit` draws whole beside the old one.
+            Cut short above either it would be the same text again.
 
             Elsewhere the start of the task, and when that is not all of it, how
             much is not, in the ink rather than the muted grey: the text past a
             silent three-line clamp is where something the chat read in an issue
             and passed on would sit, approved unread with the rest of a batch. */}
-        {!press && (
+        {!press && !templateEdit && (
           <p className="mt-1 text-xs leading-normal text-ink-muted [overflow-wrap:anywhere]">
             {preview.shown}
             {preview.hidden > 0 && (
@@ -2588,6 +2605,8 @@ function Proposal({
           <ProposedSchedule schedule={proposal.schedule} />
         ) : press ? (
           <ProposedWorkflowRun run={proposal.workflowRun} />
+        ) : templateEdit ? (
+          <ProposedTemplateEdit edit={proposal.templateEdit} />
         ) : (
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-ink-muted">
             <span className="inline-flex min-w-0 max-w-full items-center gap-1" title={folder}>
@@ -2791,8 +2810,9 @@ function Proposal({
 
             Not on a schedule card, whose "task" is the recurrence in one line
             that is never clipped: the fold would only repeat it. Nor on a card
-            that starts a saved workflow, which draws its values unfolded. */}
-        {!schedule && !press && (
+            that starts a saved workflow, which draws its values unfolded, or on
+            a template rewrite, which draws both prompts whole. */}
+        {!schedule && !press && !templateEdit && (
           <Disclosure className="mt-2 text-2xs text-ink-muted" summary={folded}>
             <div className="mt-1.5 flex flex-col gap-2 border-l border-line pl-2.5">
               <p className="leading-normal whitespace-pre-wrap">{proposal.task}</p>
@@ -2971,6 +2991,90 @@ function ProposedWorkflowRun({ run }: { run: ProposedWorkflowRunDTO | null }) {
 }
 
 /**
+ * What approving a template rewrite writes, beside what it replaces.
+ *
+ * `ProposedWorkflowRun`'s lead and for its reason, one step removed: nothing
+ * starts at the click, but the text approved here is read live by every
+ * workflow block naming the template, scheduled ones included, so it reaches
+ * agents nobody is watching. So the reach is said first, counted, and both
+ * prompts are drawn whole — the approval writes the right-hand one only while
+ * the template still reads as the left-hand one.
+ */
+function ProposedTemplateEdit({ edit }: { edit: ProposedTemplateEditDTO | null }) {
+  if (edit === null) {
+    return (
+      <Hint tone="danger">
+        This proposal&rsquo;s template change could not be read, so approving it
+        will be refused.
+      </Hint>
+    );
+  }
+
+  return (
+    <div className="mt-2 flex flex-col gap-1.5 text-2xs leading-normal text-ink-muted">
+      <p className="font-medium text-warn">
+        Approving rewrites this template for every run started from it
+        {edit.workflowCount
+          ? `, including the blocks of ${edit.workflowCount} saved workflow${
+              edit.workflowCount === 1 ? "" : "s"
+            } that name it`
+          : ""}
+        .
+      </p>
+      <TemplateTexts edit={edit} />
+      {edit.refusal && (
+        <Hint tone="danger">{edit.refusal} Approving it will be refused.</Hint>
+      )}
+    </div>
+  );
+}
+
+/** A template's name, model and prompt as they were and as they would be, naming only what changes. */
+function TemplateTexts({ edit }: { edit: ProposedTemplateEditDTO }) {
+  const { before, after } = edit;
+  const model = (id: string | null) =>
+    id ? <span className="mono">{id}</span> : "your default model";
+  return (
+    <div className="flex flex-col gap-1.5">
+      {before.name !== after.name && (
+        <p className="[overflow-wrap:anywhere]">
+          Name: {before.name} → <span className="text-ink">{after.name}</span>
+        </p>
+      )}
+      {before.model !== after.model && (
+        <p className="[overflow-wrap:anywhere]">
+          Model: {model(before.model)} → <span className="text-ink">{model(after.model)}</span>
+        </p>
+      )}
+      {before.prompt === after.prompt ? (
+        <p>Prompt unchanged.</p>
+      ) : (
+        <div className="grid min-w-0 gap-1.5 md:grid-cols-2">
+          <TemplatePrompt label="Prompt now" text={before.prompt} />
+          <TemplatePrompt label="Prompt after approval" text={after.prompt} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One prompt, whole. `pre-wrap` and the released cap for the reasons
+ * `ProposedWorkflowRun` gives for a value: the agent is sent every space and
+ * line break, and a nested scroller on touch is a trap inside a list.
+ */
+function TemplatePrompt({ label, text }: { label: string; text: string }) {
+  return (
+    <div className="min-w-0">
+      <div className="font-medium text-ink">{label}</div>
+      <div className="max-h-52 overflow-y-auto rounded-sm bg-inset p-1.5 whitespace-pre-wrap [overflow-wrap:anywhere] max-md:max-h-none max-md:overflow-visible">
+        {text}
+      </div>
+    </div>
+  );
+}
+
+/**
  * A proposed workflow's blocks, and what approving it does.
  *
  * Every guard-shaped fact on one line per block, for the reason the run card
@@ -3142,7 +3246,19 @@ function Decided({
                 the agents did start; what changed is that there is no record
                 left to open. */}
             {pressGone && " — started, since deleted"}
+            {proposal.kind === "template-edit" &&
+              proposal.status === "approved" &&
+              SETTLED_SUFFIX["template-edit"]}
           </div>
+        )}
+        {/* The record of what was approved, or refused: a template keeps no
+            history of its own, so this row is the one place the text it was
+            rewritten from is still written down. Folded, because the decided
+            list is read for what happened and this is the detail of one. */}
+        {proposal.templateEdit && (
+          <Disclosure className="mt-1 text-2xs text-ink-muted" summary="Before and after">
+            <TemplateTexts edit={proposal.templateEdit} />
+          </Disclosure>
         )}
         {/* The direction that matters, and only that direction: from the card
             that is gone to the card that answers it. The replacement carries the

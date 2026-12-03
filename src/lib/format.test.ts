@@ -4,6 +4,7 @@ import {
   EDGE_CHIP_LABEL,
   EDGE_OPTION_LABEL,
   fmtBytes,
+  fmtClock,
   fmtCycleInFlight,
   fmtCycles,
   fmtDateTimeInZone,
@@ -28,6 +29,7 @@ import {
   resolveLiveModel,
   runPageNotes,
   runTokenFigures,
+  signInRefusalMessage,
   storedFolderState,
   taskProjectDraft,
   taskProjectPayload,
@@ -181,6 +183,38 @@ test("the message says the page is no longer current", () => {
   // that has stopped tracking the thread, which is what the operator acts on.
   assert.match(pollFailureMessage(500, "boom"), /out of date/);
   assert.match(pollFailureMessage(401, "Unauthorized"), /out of date/);
+});
+
+/**
+ * The sign-in page's line for a refused attempt. A 429 carries a wrong token's
+ * body on purpose, so the page has only the status and `Retry-After` to go on,
+ * and it read neither: a lockout said "Invalid token", and the operator retyped
+ * a correct one into a lock that refused it unread.
+ */
+test("a sign-in lockout says it is one, and when it lifts", () => {
+  const now = new Date(2026, 11, 3, 14, 17, 40).getTime();
+
+  const locked = signInRefusalMessage(429, "900", now);
+  assert.doesNotMatch(locked, /Invalid token/);
+  // 14:17:40 plus fifteen minutes is 14:32:40; the minute named is the first
+  // one wholly past it, so retrying at the time shown is never refused.
+  assert.ok(
+    locked.includes(fmtClock(new Date(2026, 11, 3, 14, 33).getTime())),
+    `"${locked}" does not name 14:33`,
+  );
+  assert.match(locked, /not checked/);
+
+  // The install-wide lockout is a minute; under one it is counted in seconds.
+  assert.match(signInRefusalMessage(429, "45", now), /45 more seconds/);
+  // A lockout with no usable header is still a lockout.
+  for (const header of [null, "", "Wed, 03 Dec 2026 14:33:00 GMT"]) {
+    assert.match(signInRefusalMessage(429, header, now), /locked/);
+  }
+
+  // Everything else stays the one answer the route gives a caller without the token.
+  for (const status of [401, 403, 500]) {
+    assert.equal(signInRefusalMessage(status, "900", now), "Invalid token");
+  }
 });
 
 test("a one-shot read keeps the heads and drops the claim that a page went stale", () => {

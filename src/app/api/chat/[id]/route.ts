@@ -2,7 +2,7 @@
 // rewrites the path alias at runtime, so a module a test loads has to import
 // the way src/lib and Meter.tsx already do.
 import { getChat } from "../../../../lib/chat";
-import { jsonMaybeGzipped, jsonNoStore } from "../../../../lib/http";
+import { jsonNoStore } from "../../../../lib/http";
 import { chatDTO, chatListDTO } from "../dto";
 
 export const runtime = "nodejs";
@@ -39,14 +39,5 @@ export async function GET(req: Request, ctx: Ctx) {
   // thread — the same body this route sent before the parameter existed.
   const after = Number(new URL(req.url).searchParams.get("after"));
   const afterSeq = Number.isSafeInteger(after) && after > 0 ? after : 0;
-  // Gzipped: 73,565 bytes to 20,136, measured — the same body `GET /api/chat`
-  // answers with, on the poll that runs for the life of the page. That figure
-  // is now the *first* read of a thread; every poll after it carries only what
-  // has arrived since. `Cache-Control` written out for the reason that route
-  // gives.
-  return jsonMaybeGzipped(
-    req,
-    { chat: chatDTO(chat, afterSeq), chats: chatListDTO() },
-    { headers: { "Cache-Control": "no-store" } },
-  );
+  return jsonNoStore({ chat: chatDTO(chat, afterSeq), chats: chatListDTO() });
 }
