@@ -177,6 +177,25 @@ What `npm run smoke-pages` has drawn of the dashboard (`/`) is in
   rendered, and the console was clean. **Caveat:** a 30-day install keeps up to
   48 blocks, so the saving there is larger than this sample's 12 rows show.
 
+- **`error.tsx` and `global-error.tsx` in a browser, 2026-12-03**, the bundle
+  and install of the run-page boundary entry in
+  [interface-run-pages.md](interface-run-pages.md). A run row answered with
+  `prompt` as an object made `RunDetail` throw React's #31: at 1280 and 390
+  "This page could not be drawn" with the source list and toolbar still on
+  screen, the minified React message in the notice and on the console, Try
+  again offered, nothing scrolling sideways; navigating to `/runs` drew that
+  page. `window.matchMedia` replaced by a throwing function before load made
+  `AppShell`'s effect throw on `/tasks`, and `global-error.tsx` drew
+  "UsageFoundry could not be drawn" with the TypeError and no `error.tsx`
+  heading, error on the console. With `uf-theme` stored as `dark` and
+  `uf-skin` as `ascii`, the same throw left `<html>` with neither attribute and
+  the body on the light `--bg` (`rgb(240, 240, 243)`); with `matchMedia`
+  restored, Try again redrew the shell (quick open back, the fallback gone)
+  still without either attribute, so the recovered shell keeps the operating
+  system's theme and the standard skin until the next full load. Caveat: one
+  engine; `next dev` shows its overlay instead of either file and was not
+  opened.
+
 ## Not yet verified by hand
 
 - **No after-change payload from the 2026-08-23 pass has been read from a

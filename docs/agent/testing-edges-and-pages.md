@@ -179,6 +179,7 @@ Units that are about no test file in the tree:
 | `LiveTelemetry.test.tsx` | [cards] |
 | `Markdown.test.tsx` |  |
 | `Meter.test.tsx` |  |
+| `RenderFailure.test.tsx` |  |
 | `Table.test.tsx` |  |
 
 ## [Components: usage, context and run cards](testing/components-usage-and-run-cards.md)

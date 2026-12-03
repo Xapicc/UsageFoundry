@@ -206,7 +206,34 @@ panels and the API payloads are in
   Fleet card's "Pick up N stopped" follows the narrowed day band (2 under
   `?status=failed`, 3 without) — read as the rule it already had, not decided.
 
+- **A throw while drawing the run page's output leaves Stop working, 2026-12-03**,
+  the standalone bundle built from branch `uf/usagefoundry-721638d11c0b-34-*`
+  on `4a0707ea` (next 15.5.24, React 19.2.8), headless Chromium 153, a scratch
+  install with one seeded run whose row and stream Playwright answered: the row
+  as `running`, the stream with one good `assistant` event and one whose
+  `payload.text` was `{"toString":1}`, which makes `describeEvent`'s
+  `String(p.text ?? "")` throw. At 1280 and 390 in the standard skin and 1280
+  in ascii the pane read "This run's output could not be drawn", "TypeError:
+  Cannot convert object to primitive value" and Try again, the tab strip was
+  gone with it, Stop run was visible and enabled, the console held the
+  TypeError once per failure, and `scrollWidth - clientWidth` was 0 on the
+  document and on `main`. Try again drew the same fallback back with one new
+  console line, and Stop pressed afterwards sent one `DELETE /api/runs/[id]`.
+  A Files tab whose diff answered `{"diff":{}}` threw in `RunDiff` ("reading
+  'length'"): "This tab could not be drawn" under a strip still on screen,
+  Log then drew the log, Stop still there. Caveat: the throwing payload was
+  made up to reach the boundary, not seen in a real stream; Stop's `DELETE`
+  was answered by the fixture, not the server; one engine.
+
 ## Not yet verified by hand
+
+- **A run page's output boundary has never recovered.** The stream's events
+  accumulate in `RunDetail` and a reload replays them, so after an event that
+  throws in `describeEvent` or `cycleOutputs`, Try again throws again for the
+  life of that run's log — only seen as the same fallback coming back. Open:
+  whether any event a real CLI writes can throw there at all. The command that
+  settles it: run `describeEvent` and `cycleOutputs` over every `run_events`
+  row of a long-lived install's database and count the throws.
 
 - **The Fleet card has not been watched under `docker compose up --build`.**
   Open: the card's count following a run that a schedule fires or the queue

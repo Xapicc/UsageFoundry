@@ -82,6 +82,7 @@ import { RunOutput } from "@/components/RunOutput";
 import { RunReview } from "@/components/RunReview";
 import { RunTaskComments } from "@/components/RunTaskComments";
 import { RunTasks } from "@/components/RunTasks";
+import { RenderBoundary } from "@/components/RenderFailure";
 
 /* ------------------------------------------------------------------ */
 /* What state the run is in, said once                                 */
@@ -865,46 +866,45 @@ function QueuePriority({
   );
 }
 
-export default function RunDetail({
-  params,
+/**
+ * Everything the run *produced* — the tab strip, the log, the report, the
+ * files, the review, the land tab — and everything read out of the event
+ * stream to draw it.
+ *
+ * Its own component for one reason: the run page wraps it in a
+ * `RenderBoundary` beside the inspector, so that a throw while drawing what the
+ * run produced leaves what the run *is* on screen, Stop included. A boundary
+ * protects only what is outside it and catches only what is thrown inside it,
+ * so the derivations (`describeEvent` over the whole stream, `cycleOutputs`)
+ * have to be computed in here rather than in `RunDetail` and passed down: there
+ * they would throw in the page itself, past every boundary below it, and the
+ * stream would replay the same event into the same throw on every reconnect.
+ *
+ * The tab is the page's rather than this component's, so a retry after a
+ * failure draws the tab the reader was on — nothing switches tabs on its own.
+ * The filter and the scroll position are this component's and start over.
+ */
+function RunPane({
+  run,
+  events,
+  active,
+  connected,
+  liveTools,
+  nowTick,
+  isolated,
+  tab,
+  onSelectTab,
 }: {
-  params: Promise<{ id: string }>;
+  run: RunDTO;
+  events: RunEventDTO[];
+  active: boolean;
+  connected: boolean;
+  liveTools: readonly RunToolActivityDTO[];
+  nowTick: number;
+  isolated: boolean;
+  tab: RunTab;
+  onSelectTab: (next: RunTab) => void;
 }) {
-  const { id } = use(params);
-  const [run, setRun] = useState<RunDTO | null>(null);
-  const [telemetry, setTelemetry] = useState<RunTelemetryDTO | null>(null);
-  // Rides the run poll below rather than a route of its own: this is the row's
-  // own state and arrives with the rest of it, so a second timer would only add
-  // a way for the indicator and the run header to disagree about the same run.
-  const [context, setContext] = useState<ContextOccupancyDTO | null>(null);
-  const [events, setEvents] = useState<RunEventDTO[]>([]);
-  const [connected, setConnected] = useState(false);
-  /**
-   * The tool calls the run has not come back from, as the last live frame said.
-   *
-   * Replaced whole rather than merged: the frame carries the entire open set,
-   * so a dropped one corrects itself on the next rather than leaving a call on
-   * screen that has already answered.
-   */
-  const [liveTools, setLiveTools] = useState<readonly RunToolActivityDTO[]>([]);
-  const [pollError, setPollError] = useState<string | null>(null);
-  const [stopNote, setStopNote] = useState<string | null>(null);
-  // Held apart from `stopNote` rather than folded into it: that one renders in
-  // the accent tone as a statement about the run, and a press that may or may
-  // not have landed is neither.
-  const [actionError, setActionError] = useState<string | null>(null);
-  // Which stack request a Decline is in flight for, so only its button spins.
-  const [decliningStack, setDecliningStack] = useState<string | null>(null);
-  // The reopen form. Held as strings because blank is meaningful — it is what
-  // `normalizePolicy` reads as "no limit" — and a number input cannot hold it.
-  const [reopenOpen, setReopenOpen] = useState(false);
-  const [reopenBusy, setReopenBusy] = useState(false);
-  const [reopenError, setReopenError] = useState<string | null>(null);
-  const [reopenCycles, setReopenCycles] = useState("");
-  const [reopenCost, setReopenCost] = useState("");
-  const [reopenMinutes, setReopenMinutes] = useState("");
-  const [reopenNote, setReopenNote] = useState("");
-  const [tab, setTab] = useState<RunTab>("log");
   // The log's filter. Over the events already in client state and nowhere near
   // the route: this narrows what is drawn, it does not ask for more.
   const [logQuery, setLogQuery] = useState("");
@@ -921,120 +921,6 @@ export default function RunDetail({
   // Which filter `seenLines` was counted under, so a change to it is told apart
   // from lines arriving. Both move the same number.
   const seenFilter = useRef("");
-
-  const status = run?.status;
-  const active = status !== undefined && ACTIVE_STATUSES.has(status);
-
-  /**
-   * Whether this page still has a reason to ask the row again.
-   *
-   * A row nobody has read yet is one of them — the first load is not gated on
-   * anything, or a page opened on a finished run would never read it. A row the
-   * orchestrator still owns is the other.
-   */
-  const polling = run === null || active;
-  // Read by the SSE handler, which is created once per run id and would
-  // otherwise close over the first render's answer for the life of the page.
-  const pollingRef = useRef(true);
-  useEffect(() => {
-    pollingRef.current = polling;
-  }, [polling]);
-  // Bumped to re-arm the poll after it has stood down — see the third edge in
-  // the note below.
-  const [woken, setWoken] = useState(0);
-
-  // Poll the run row for status/spend; the SSE stream carries the log.
-  //
-  // The interval is for a run that can still move. A terminal row cannot change
-  // on its own, and this route is polled every three seconds for as long as the
-  // tab is left open — on a finished run that is an unbounded number of requests
-  // asking a question whose answer was settled hours ago.
-  //
-  // Three edges, and which of them the code relies on rather than hopes for.
-  // The first load sits above the gate, so opening a finished run still reads
-  // it. A run that finishes while the page is open flips `active` false only
-  // *because* a poll said so, and this effect re-runs on that flip and loads
-  // once more before declining to re-arm — that last read is what catches a
-  // `finished_at`, a stop reason or a spend figure written between the two. And
-  // a run picked up again from another tab reaches this page over SSE, which
-  // stays subscribed to the bus whatever the row says: the first event to
-  // arrive after the poll has stood down bumps `woken`, which re-runs this
-  // effect, and the load it does sees the row running again and re-arms. So the
-  // page is never frozen on an ending that has since been undone.
-  useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const res = await fetch(`/api/runs/${id}`, { cache: "no-store" });
-        const json = (await res.json().catch(() => ({}))) as {
-          run?: RunDTO;
-          telemetry?: RunTelemetryDTO | null;
-          context?: ContextOccupancyDTO | null;
-          error?: string;
-        };
-        if (!alive) return;
-        if (!res.ok || !json.run) {
-          // A 404 or a lapsed session used to leave the loading state on screen
-          // for ever, which is indistinguishable from a slow request.
-          setPollError(
-            pollFailureMessage(res.status, json.error ?? (res.ok ? "no run in the response" : null)),
-          );
-          return;
-        }
-        setRun(json.run);
-        setTelemetry(json.telemetry ?? null);
-        setContext(json.context ?? null);
-        setPollError(null);
-      } catch (err) {
-        if (!alive) return;
-        setPollError(
-          pollFailureMessage(null, err instanceof Error ? err.message : String(err)),
-        );
-      }
-    };
-    if (!polling) {
-      void load();
-      return () => {
-        alive = false;
-      };
-    }
-    const stop = startPoll(load, 3000);
-    return () => {
-      alive = false;
-      stop();
-    };
-  }, [id, polling, woken]);
-
-  useEffect(() => {
-    const es = new EventSource(`/api/runs/${id}/stream`);
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
-    es.onmessage = (msg) => {
-      try {
-        const e = JSON.parse(msg.data) as RunEventDTO;
-        if (e.kind === "replay-complete") return;
-        // Live state, not history: it never joins `events`, because everything
-        // downstream of that array — the feed, the filter's counts, the report
-        // tabs, the background-task panel — is a projection of what the run
-        // *did*, and this is a statement about what it is doing that will be
-        // false in a minute.
-        if (e.kind === "tool-activity") {
-          const tools = e.payload?.tools;
-          setLiveTools(Array.isArray(tools) ? (tools as RunToolActivityDTO[]) : []);
-          return;
-        }
-        setEvents((prev) => [...prev, e]);
-        // An event on a run this page had written off means somebody picked it
-        // up. Guarded on the ref rather than sent unconditionally: while the
-        // poll is running this would tear the interval down and re-create it on
-        // every log line the agent writes.
-        if (!pollingRef.current) setWoken((n) => n + 1);
-      } catch {
-        /* malformed frame — skip rather than tear down the stream */
-      }
-    };
-    return () => es.close();
-  }, [id]);
 
   // Rendered once rather than per paint: `describeEvent` runs over the whole
   // stream, and the log's header counts the lines it will draw.
@@ -1149,8 +1035,409 @@ export default function RunDetail({
       pinnedToBottom.current = true;
       setAtLiveEdge(true);
     }
-    setTab(next);
+    onSelectTab(next);
   }
+
+  const handoff = [...events].reverse().find((e) => e.kind === "handoff");
+
+  // Review and Land exist only for a run with a branch, and Report only once
+  // the agent has said something. A tab that would be empty is not offered —
+  // and if the selected one is not on the list, the log is.
+  const tabs: SegmentedOption<RunTab>[] = [
+    { value: "log", label: "Log" },
+    ...(cycles.length > 0
+      ? [{ value: "report" as const, label: "Report" }]
+      : []),
+    // "Files" rather than "Changes": three of the four groups under the diff
+    // are about files that did *not* change — read and never written, changed
+    // by something that named no file, touched outside the checkout — and a
+    // label has to cover what is under it. `ui-density-audit.md` §3.C.2 (C12)
+    // freezes this strip at "five labels, the order", and this changes
+    // neither: the `RunTab` value stays `"changes"`, so every stored
+    // selection and every reader of it is untouched.
+    { value: "changes", label: "Files" },
+    ...(isolated
+      ? [
+          { value: "review" as const, label: "Review" },
+          { value: "land" as const, label: "Land" },
+        ]
+      : []),
+  ];
+  const activeTab = tabs.some((t) => t.value === tab) ? tab : "log";
+
+  return (
+    <>
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <SegmentedControl
+          label="What to show for this run"
+          options={tabs}
+          value={activeTab}
+          onChange={selectTab}
+        />
+        {activeTab === "log" && (
+          <div className="flex items-center gap-2 text-xs tabular-nums text-ink-muted">
+            {/* The filter's own readout, because the count is what says a
+                filter is on: "12 of 431" is the fact, and a bare 12 beside
+                a box with words in it is the same number as a run that
+                only wrote twelve lines. */}
+            {filtering && `${shown.length} of `}
+            {lines.length} line{lines.length === 1 ? "" : "s"}
+            {/* Only while the run can still produce output: a finished run
+                whose stream has closed is not "disconnected", it is over. */}
+            {active &&
+              (connected ? (
+                <Badge tone="ok">live</Badge>
+              ) : (
+                <Badge tone="warn">reconnecting</Badge>
+              ))}
+          </div>
+        )}
+      </div>
+
+      {/* Keyed on the tab, so a tab that threw is left behind by choosing
+          another one: the strip above is outside this boundary and stays
+          usable. A throw in the derivations above it is the page's boundary
+          to catch, and that one takes the strip with it. */}
+      <RenderBoundary key={activeTab} title="This tab could not be drawn">
+        {activeTab === "log" && (
+          <>
+            {/* Above the filter and outside the log's scroll container, both
+                deliberately: the tasks are the log's header rather than lines
+                in it, so Find/Show narrows the feed below and leaves this
+                alone, and it stays put while the feed scrolls. Renders
+                nothing on a run that backgrounded nothing. */}
+            <RunTasks
+              events={events}
+              droppedEvents={droppedEvents}
+              active={active}
+              now={nowTick}
+            />
+
+            {/* Over the events already in client state, and that is the whole
+                of what it is: no route, no query, nothing fetched. The
+                Field's own bottom margin is the gap to the log below it —
+                a caller's `mb-0` on a Field is a no-op, since Tailwind emits
+                a numeric utility's values ascending and the component's own
+                `mb-3.5` wins whatever the call site writes. */}
+            {/* `items-start`, not `items-end`: the text field grows a hint
+                when the replay was truncated, and aligned on their bottoms
+                the picker would drop a line lower the moment it appeared. */}
+            <div className="flex flex-wrap items-start gap-3">
+              <div className="min-w-0 flex-1 basis-56">
+                <Field
+                  label="Find in this log"
+                  htmlFor="log-filter-text"
+                  // Only while a filter is on, and only when the replay was
+                  // cut: the log's own truncation line already says the log
+                  // is not all of it, and what this adds is that the *filter*
+                  // searched only what is here. A filter that finds nothing
+                  // in a truncated log otherwise reads as proof of absence.
+                  hint={
+                    filtering && droppedEvents > 0
+                      ? `${droppedEvents.toLocaleString()} earlier events were never sent to this page, so nothing in them can match`
+                      : undefined
+                  }
+                  hintTone="warn"
+                >
+                  <Input
+                    id="log-filter-text"
+                    type="search"
+                    placeholder="Text in a line"
+                    value={logQuery}
+                    onChange={(e) => setLogQuery(e.target.value)}
+                  />
+                </Field>
+              </div>
+              {/* The width is on a wrapper, never on the control, and it goes
+                  full width once the two have wrapped — a 224px picker on a
+                  390px line reads as a control that failed to stretch. */}
+              <div className="w-56 max-md:w-full">
+                <Field label="Show" htmlFor="log-filter-kind">
+                  <Select
+                    id="log-filter-kind"
+                    value={logKind}
+                    onChange={(e) =>
+                      setLogKind(e.target.value as LogFilterKind)
+                    }
+                  >
+                    {LOG_FILTER_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+            </div>
+
+            {/* The log narrows in place and nothing moves focus, so a reader
+                who cannot see the count in the header above has no signal
+                that the filter did anything. Same sr-only shape as the runs
+                history's own filter. */}
+            <p className="sr-only" aria-live="polite">
+              {filtering
+                ? `${shown.length} of ${lines.length} lines shown`
+                : ""}
+            </p>
+
+            <div className="relative lg:min-h-[18rem] lg:flex-1">
+              <Log
+                ref={logRef}
+                onScroll={onScroll}
+                size="pane"
+                label="Run event log"
+              >
+                {shown.length === 0 && (
+                  <div className="font-sans">
+                    <Empty>
+                      {filtering
+                        ? "No line here matches."
+                        : active
+                          ? "Waiting for the first turn…"
+                          : "This run produced no output."}
+                    </Empty>
+                  </div>
+                )}
+                {shown.map((l) => (
+                  <LogLine
+                    key={l.key}
+                    entry={l.entry}
+                    timestamp={fmtClock(l.ts)}
+                  />
+                ))}
+
+                {/* The last rows of the feed, and the only ones in it that
+                    are not `run_events`: passed beside `shown` rather than
+                    through it, because a filter narrowing the feed must not
+                    be able to hide a call that has not come back. It pins
+                    itself to the pane's bottom edge for the same reason a
+                    scroll position must not either — the component says why
+                    both are load-bearing. */}
+                <RunActivity
+                  tools={liveTools}
+                  active={active}
+                  now={nowTick}
+                />
+              </Log>
+
+              {/* The way back. Autoscroll stops the moment the reader scrolls
+                  up, which is right — but without this the only way to rejoin
+                  the tail of a long log is to drag to the bottom by hand.
+
+                  It floats over the same corner the activity rows pin
+                  themselves to, and the two are shown together exactly when
+                  a call is open and the reader is away from the tail. Later
+                  in the DOM than the pane, so it paints over them rather than
+                  under — losing the way back to the tail behind a bar would
+                  be the worse of the two, and this overlap answers itself:
+                  pressing it is what un-pins those rows and takes the button
+                  away. The rows are packed so that what it can cover is the
+                  right of a command that was already truncating — measured at
+                  390px, where the command is on its own line and the spinner,
+                  the elapsed figure and the tool name are all clear of it.
+
+                  The opaque backing is a wrapper because the ascii skin's
+                  `.uf-button` is unlayered and takes the button's own fill to
+                  `none`, which over a row is text on text. `bg-inset` is the
+                  pane's own colour, so it is invisible except where it clears
+                  the line underneath. */}
+              {!atLiveEdge && shown.length > 0 && (
+                <span className="absolute bottom-3 right-4 flex rounded-sm bg-inset">
+                  <Button
+                    variant="secondary"
+                    className="shadow-e2"
+                    onClick={jumpToLive}
+                  >
+                    Jump to live
+                    {missed > 0 && (
+                      <span className="ml-1.5 tabular-nums text-ink-muted">
+                        {missed} new
+                      </span>
+                    )}
+                  </Button>
+                </span>
+              )}
+            </div>
+          </>
+        )}
+
+        {activeTab === "report" && <RunOutput cycles={cycles} />}
+
+        {activeTab === "changes" && <RunDiff run={run} />}
+
+        {activeTab === "review" && <RunReview run={run} />}
+
+        {activeTab === "land" && (
+          <>
+            <RunLand run={run} />
+
+            {/* The generation of this feature that `RunLand` above replaced,
+                kept whole and moved one click away. Why it is a fold rather
+                than a duplicate, and what it withholds while the operator's
+                checkout is dirty, are stated on the component. */}
+            <RunHandoff handoff={handoff} />
+          </>
+        )}
+      </RenderBoundary>
+    </>
+  );
+}
+
+export default function RunDetail({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = use(params);
+  const [run, setRun] = useState<RunDTO | null>(null);
+  const [telemetry, setTelemetry] = useState<RunTelemetryDTO | null>(null);
+  // Rides the run poll below rather than a route of its own: this is the row's
+  // own state and arrives with the rest of it, so a second timer would only add
+  // a way for the indicator and the run header to disagree about the same run.
+  const [context, setContext] = useState<ContextOccupancyDTO | null>(null);
+  const [events, setEvents] = useState<RunEventDTO[]>([]);
+  const [connected, setConnected] = useState(false);
+  /**
+   * The tool calls the run has not come back from, as the last live frame said.
+   *
+   * Replaced whole rather than merged: the frame carries the entire open set,
+   * so a dropped one corrects itself on the next rather than leaving a call on
+   * screen that has already answered.
+   */
+  const [liveTools, setLiveTools] = useState<readonly RunToolActivityDTO[]>([]);
+  const [pollError, setPollError] = useState<string | null>(null);
+  const [stopNote, setStopNote] = useState<string | null>(null);
+  // Held apart from `stopNote` rather than folded into it: that one renders in
+  // the accent tone as a statement about the run, and a press that may or may
+  // not have landed is neither.
+  const [actionError, setActionError] = useState<string | null>(null);
+  // Which stack request a Decline is in flight for, so only its button spins.
+  const [decliningStack, setDecliningStack] = useState<string | null>(null);
+  // The reopen form. Held as strings because blank is meaningful — it is what
+  // `normalizePolicy` reads as "no limit" — and a number input cannot hold it.
+  const [reopenOpen, setReopenOpen] = useState(false);
+  const [reopenBusy, setReopenBusy] = useState(false);
+  const [reopenError, setReopenError] = useState<string | null>(null);
+  const [reopenCycles, setReopenCycles] = useState("");
+  const [reopenCost, setReopenCost] = useState("");
+  const [reopenMinutes, setReopenMinutes] = useState("");
+  const [reopenNote, setReopenNote] = useState("");
+  // `RunPane`'s, held out here so its boundary's retry does not reset it.
+  const [tab, setTab] = useState<RunTab>("log");
+
+  const status = run?.status;
+  const active = status !== undefined && ACTIVE_STATUSES.has(status);
+
+  /**
+   * Whether this page still has a reason to ask the row again.
+   *
+   * A row nobody has read yet is one of them — the first load is not gated on
+   * anything, or a page opened on a finished run would never read it. A row the
+   * orchestrator still owns is the other.
+   */
+  const polling = run === null || active;
+  // Read by the SSE handler, which is created once per run id and would
+  // otherwise close over the first render's answer for the life of the page.
+  const pollingRef = useRef(true);
+  useEffect(() => {
+    pollingRef.current = polling;
+  }, [polling]);
+  // Bumped to re-arm the poll after it has stood down — see the third edge in
+  // the note below.
+  const [woken, setWoken] = useState(0);
+
+  // Poll the run row for status/spend; the SSE stream carries the log.
+  //
+  // The interval is for a run that can still move. A terminal row cannot change
+  // on its own, and this route is polled every three seconds for as long as the
+  // tab is left open — on a finished run that is an unbounded number of requests
+  // asking a question whose answer was settled hours ago.
+  //
+  // Three edges, and which of them the code relies on rather than hopes for.
+  // The first load sits above the gate, so opening a finished run still reads
+  // it. A run that finishes while the page is open flips `active` false only
+  // *because* a poll said so, and this effect re-runs on that flip and loads
+  // once more before declining to re-arm — that last read is what catches a
+  // `finished_at`, a stop reason or a spend figure written between the two. And
+  // a run picked up again from another tab reaches this page over SSE, which
+  // stays subscribed to the bus whatever the row says: the first event to
+  // arrive after the poll has stood down bumps `woken`, which re-runs this
+  // effect, and the load it does sees the row running again and re-arms. So the
+  // page is never frozen on an ending that has since been undone.
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const res = await fetch(`/api/runs/${id}`, { cache: "no-store" });
+        const json = (await res.json().catch(() => ({}))) as {
+          run?: RunDTO;
+          telemetry?: RunTelemetryDTO | null;
+          context?: ContextOccupancyDTO | null;
+          error?: string;
+        };
+        if (!alive) return;
+        if (!res.ok || !json.run) {
+          // A 404 or a lapsed session used to leave the loading state on screen
+          // for ever, which is indistinguishable from a slow request.
+          setPollError(
+            pollFailureMessage(res.status, json.error ?? (res.ok ? "no run in the response" : null)),
+          );
+          return;
+        }
+        setRun(json.run);
+        setTelemetry(json.telemetry ?? null);
+        setContext(json.context ?? null);
+        setPollError(null);
+      } catch (err) {
+        if (!alive) return;
+        setPollError(
+          pollFailureMessage(null, err instanceof Error ? err.message : String(err)),
+        );
+      }
+    };
+    if (!polling) {
+      void load();
+      return () => {
+        alive = false;
+      };
+    }
+    const stop = startPoll(load, 3000);
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [id, polling, woken]);
+
+  useEffect(() => {
+    const es = new EventSource(`/api/runs/${id}/stream`);
+    es.onopen = () => setConnected(true);
+    es.onerror = () => setConnected(false);
+    es.onmessage = (msg) => {
+      try {
+        const e = JSON.parse(msg.data) as RunEventDTO;
+        if (e.kind === "replay-complete") return;
+        // Live state, not history: it never joins `events`, because everything
+        // downstream of that array — the feed, the filter's counts, the report
+        // tabs, the background-task panel — is a projection of what the run
+        // *did*, and this is a statement about what it is doing that will be
+        // false in a minute.
+        if (e.kind === "tool-activity") {
+          const tools = e.payload?.tools;
+          setLiveTools(Array.isArray(tools) ? (tools as RunToolActivityDTO[]) : []);
+          return;
+        }
+        setEvents((prev) => [...prev, e]);
+        // An event on a run this page had written off means somebody picked it
+        // up. Guarded on the ref rather than sent unconditionally: while the
+        // poll is running this would tear the interval down and re-create it on
+        // every log line the agent writes.
+        if (!pollingRef.current) setWoken((n) => n + 1);
+      } catch {
+        /* malformed frame — skip rather than tear down the stream */
+      }
+    };
+    return () => es.close();
+  }, [id]);
 
   // Only ticks while the run can still move, so a finished run's page does no
   // work. Must sit above the `if (!run)` early return — hooks cannot live
@@ -1437,7 +1724,6 @@ export default function RunDetail({
   // and it changes nothing this page offers — only what the two bulk pick-ups
   // on the runs page will act on.
   const setAsideAt = run.set_aside_at ?? null;
-  const handoff = [...events].reverse().find((e) => e.kind === "handoff");
   const cycleInFlight = fmtCycleInFlight(run);
   const state = describeRun(run, {
     now: nowTick,
@@ -1463,31 +1749,6 @@ export default function RunDetail({
   // Read by the card and by the scroll box inside it, which has to cancel the
   // padding this picks — one local so the two cannot disagree.
   const inspectorEmphasis: CardEmphasis = active ? "primary" : "default";
-
-  // Review and Land exist only for a run with a branch, and Report only once
-  // the agent has said something. A tab that would be empty is not offered —
-  // and if the selected one is not on the list, the log is.
-  const tabs: SegmentedOption<RunTab>[] = [
-    { value: "log", label: "Log" },
-    ...(cycles.length > 0
-      ? [{ value: "report" as const, label: "Report" }]
-      : []),
-    // "Files" rather than "Changes": three of the four groups under the diff
-    // are about files that did *not* change — read and never written, changed
-    // by something that named no file, touched outside the checkout — and a
-    // label has to cover what is under it. `ui-density-audit.md` §3.C.2 (C12)
-    // freezes this strip at "five labels, the order", and this changes
-    // neither: the `RunTab` value stays `"changes"`, so every stored
-    // selection and every reader of it is untouched.
-    { value: "changes", label: "Files" },
-    ...(isolated
-      ? [
-          { value: "review" as const, label: "Review" },
-          { value: "land" as const, label: "Land" },
-        ]
-      : []),
-  ];
-  const activeTab = tabs.some((t) => t.value === tab) ? tab : "log";
 
   return (
     <>
@@ -2348,212 +2609,23 @@ export default function RunDetail({
         </Card>
 
         <div className="min-w-0 lg:col-start-1 lg:row-start-1 lg:flex lg:flex-col">
-          <div className="mb-3 flex flex-wrap items-center gap-3">
-            <SegmentedControl
-              label="What to show for this run"
-              options={tabs}
-              value={activeTab}
-              onChange={selectTab}
+          {/* What the run produced, behind a boundary of its own so that a
+              throw while drawing it leaves the inspector beside it — and its
+              Stop — on screen. `RunPane` says why the event stream is read in
+              there rather than here. */}
+          <RenderBoundary title="This run's output could not be drawn">
+            <RunPane
+              run={run}
+              events={events}
+              active={active}
+              connected={connected}
+              liveTools={liveTools}
+              nowTick={nowTick}
+              isolated={isolated}
+              tab={tab}
+              onSelectTab={setTab}
             />
-            {activeTab === "log" && (
-              <div className="flex items-center gap-2 text-xs tabular-nums text-ink-muted">
-                {/* The filter's own readout, because the count is what says a
-                    filter is on: "12 of 431" is the fact, and a bare 12 beside
-                    a box with words in it is the same number as a run that
-                    only wrote twelve lines. */}
-                {filtering && `${shown.length} of `}
-                {lines.length} line{lines.length === 1 ? "" : "s"}
-                {/* Only while the run can still produce output: a finished run
-                    whose stream has closed is not "disconnected", it is over. */}
-                {active &&
-                  (connected ? (
-                    <Badge tone="ok">live</Badge>
-                  ) : (
-                    <Badge tone="warn">reconnecting</Badge>
-                  ))}
-              </div>
-            )}
-          </div>
-
-          {activeTab === "log" && (
-            <>
-              {/* Above the filter and outside the log's scroll container, both
-                  deliberately: the tasks are the log's header rather than lines
-                  in it, so Find/Show narrows the feed below and leaves this
-                  alone, and it stays put while the feed scrolls. Renders
-                  nothing on a run that backgrounded nothing. */}
-              <RunTasks
-                events={events}
-                droppedEvents={droppedEvents}
-                active={active}
-                now={nowTick}
-              />
-
-              {/* Over the events already in client state, and that is the whole
-                  of what it is: no route, no query, nothing fetched. The
-                  Field's own bottom margin is the gap to the log below it —
-                  a caller's `mb-0` on a Field is a no-op, since Tailwind emits
-                  a numeric utility's values ascending and the component's own
-                  `mb-3.5` wins whatever the call site writes. */}
-              {/* `items-start`, not `items-end`: the text field grows a hint
-                  when the replay was truncated, and aligned on their bottoms
-                  the picker would drop a line lower the moment it appeared. */}
-              <div className="flex flex-wrap items-start gap-3">
-                <div className="min-w-0 flex-1 basis-56">
-                  <Field
-                    label="Find in this log"
-                    htmlFor="log-filter-text"
-                    // Only while a filter is on, and only when the replay was
-                    // cut: the log's own truncation line already says the log
-                    // is not all of it, and what this adds is that the *filter*
-                    // searched only what is here. A filter that finds nothing
-                    // in a truncated log otherwise reads as proof of absence.
-                    hint={
-                      filtering && droppedEvents > 0
-                        ? `${droppedEvents.toLocaleString()} earlier events were never sent to this page, so nothing in them can match`
-                        : undefined
-                    }
-                    hintTone="warn"
-                  >
-                    <Input
-                      id="log-filter-text"
-                      type="search"
-                      placeholder="Text in a line"
-                      value={logQuery}
-                      onChange={(e) => setLogQuery(e.target.value)}
-                    />
-                  </Field>
-                </div>
-                {/* The width is on a wrapper, never on the control, and it goes
-                    full width once the two have wrapped — a 224px picker on a
-                    390px line reads as a control that failed to stretch. */}
-                <div className="w-56 max-md:w-full">
-                  <Field label="Show" htmlFor="log-filter-kind">
-                    <Select
-                      id="log-filter-kind"
-                      value={logKind}
-                      onChange={(e) =>
-                        setLogKind(e.target.value as LogFilterKind)
-                      }
-                    >
-                      {LOG_FILTER_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </Select>
-                  </Field>
-                </div>
-              </div>
-
-              {/* The log narrows in place and nothing moves focus, so a reader
-                  who cannot see the count in the header above has no signal
-                  that the filter did anything. Same sr-only shape as the runs
-                  history's own filter. */}
-              <p className="sr-only" aria-live="polite">
-                {filtering
-                  ? `${shown.length} of ${lines.length} lines shown`
-                  : ""}
-              </p>
-
-              <div className="relative lg:min-h-[18rem] lg:flex-1">
-                <Log
-                  ref={logRef}
-                  onScroll={onScroll}
-                  size="pane"
-                  label="Run event log"
-                >
-                  {shown.length === 0 && (
-                    <div className="font-sans">
-                      <Empty>
-                        {filtering
-                          ? "No line here matches."
-                          : active
-                            ? "Waiting for the first turn…"
-                            : "This run produced no output."}
-                      </Empty>
-                    </div>
-                  )}
-                  {shown.map((l) => (
-                    <LogLine
-                      key={l.key}
-                      entry={l.entry}
-                      timestamp={fmtClock(l.ts)}
-                    />
-                  ))}
-
-                  {/* The last rows of the feed, and the only ones in it that
-                      are not `run_events`: passed beside `shown` rather than
-                      through it, because a filter narrowing the feed must not
-                      be able to hide a call that has not come back. It pins
-                      itself to the pane's bottom edge for the same reason a
-                      scroll position must not either — the component says why
-                      both are load-bearing. */}
-                  <RunActivity
-                    tools={liveTools}
-                    active={active}
-                    now={nowTick}
-                  />
-                </Log>
-
-                {/* The way back. Autoscroll stops the moment the reader scrolls
-                    up, which is right — but without this the only way to rejoin
-                    the tail of a long log is to drag to the bottom by hand.
-
-                    It floats over the same corner the activity rows pin
-                    themselves to, and the two are shown together exactly when
-                    a call is open and the reader is away from the tail. Later
-                    in the DOM than the pane, so it paints over them rather than
-                    under — losing the way back to the tail behind a bar would
-                    be the worse of the two, and this overlap answers itself:
-                    pressing it is what un-pins those rows and takes the button
-                    away. The rows are packed so that what it can cover is the
-                    right of a command that was already truncating — measured at
-                    390px, where the command is on its own line and the spinner,
-                    the elapsed figure and the tool name are all clear of it.
-
-                    The opaque backing is a wrapper because the ascii skin's
-                    `.uf-button` is unlayered and takes the button's own fill to
-                    `none`, which over a row is text on text. `bg-inset` is the
-                    pane's own colour, so it is invisible except where it clears
-                    the line underneath. */}
-                {!atLiveEdge && shown.length > 0 && (
-                  <span className="absolute bottom-3 right-4 flex rounded-sm bg-inset">
-                    <Button
-                      variant="secondary"
-                      className="shadow-e2"
-                      onClick={jumpToLive}
-                    >
-                      Jump to live
-                      {missed > 0 && (
-                        <span className="ml-1.5 tabular-nums text-ink-muted">
-                          {missed} new
-                        </span>
-                      )}
-                    </Button>
-                  </span>
-                )}
-              </div>
-            </>
-          )}
-
-          {activeTab === "report" && <RunOutput cycles={cycles} />}
-
-          {activeTab === "changes" && <RunDiff run={run} />}
-
-          {activeTab === "review" && <RunReview run={run} />}
-
-          {activeTab === "land" && (
-            <>
-              <RunLand run={run} />
-
-              {/* The generation of this feature that `RunLand` above replaced,
-                  kept whole and moved one click away. Why it is a fold rather
-                  than a duplicate, and what it withholds while the operator's
-                  checkout is dirty, are stated on the component. */}
-              <RunHandoff handoff={handoff} />
-            </>
-          )}
+          </RenderBoundary>
         </div>
       </div>
     </>

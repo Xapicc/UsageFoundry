@@ -59,9 +59,10 @@ const SIDEBAR_DOCKED = "(min-width: 48rem)";
  * page needs: it sticks to the bottom of its scroll container, and padding *on*
  * that container would not have moved it. `--pane-h` in globals.css subtracts
  * the vertical pair. The drawer is a `fixed` dialog, so it is outside this box
- * and pads itself.
+ * and pads itself, and `global-error.tsx` draws with no shell at all and pads
+ * its own `<main>` with this.
  */
-const SAFE_AREA: CSSProperties = {
+export const SAFE_AREA: CSSProperties = {
   paddingTop: "env(safe-area-inset-top, 0px)",
   paddingBottom: "env(safe-area-inset-bottom, 0px)",
   paddingLeft: "env(safe-area-inset-left, 0px)",

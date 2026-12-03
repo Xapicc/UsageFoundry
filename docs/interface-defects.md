@@ -342,3 +342,17 @@ nothing about it.
   window's unattributed writes (`windowCardNotes`), with a sentence true of
   every cause for a mix and for the two cards that cannot tell. Checked by
   assertion on built snapshots and on `aria-valuetext` only.
+- **2026-12-03, audit L53, class A, arguably C.** Nothing under `src/app`
+  caught a render-time throw — no `error.tsx`, no `global-error.tsx`, no
+  boundary anywhere — so one TypeError unmounted the whole document, the run
+  page's Stop with it, and the run page read its event stream (`describeEvent`,
+  `cycleOutputs`) in `RunDetail` itself, where no boundary below it could
+  have caught a throw anyway. Class A because both are in the source text: a
+  file that is not there and a memo above the only place a boundary could go;
+  arguably C because what a throw then takes down is a state a DOM shows.
+  Found by the audit reading the tree; fixed with the root `error.tsx` and
+  `global-error.tsx`, and on the run page `RunPane`, which holds the strip, the
+  tabs and those derivations inside a `RenderBoundary` beside the inspector,
+  with a second one keyed on the tab. Checked in Chromium with a stream event
+  that throws in `describeEvent` (Stop drawn and answered) and a tab whose
+  fetch answered a shape `RunDiff` did not expect.
