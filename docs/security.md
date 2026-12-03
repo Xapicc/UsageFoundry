@@ -255,7 +255,10 @@ to read — reaches something that is not this run's business.
     each change to a setting that runs a command: `core.fsmonitor`,
     `core.hooksPath`, filter, diff and merge drivers, `diff.external`,
     credential helpers and the other commands fetch and push run, signing
-    programs, pager and editor, aliases and includes. It also lists any hook
+    programs, pager and editor, aliases and includes. It lists one kind of
+    setting that runs nothing, too: any `http.*` key and a remote's `proxy`,
+    which decide where your own https fetch and push connect and whether the
+    certificate is checked. It also lists any hook
     added, changed or made executable, in `.git/hooks` and in the directory a
     `core.hooksPath` your repository already set names, and any change to
     `.git/info/attributes`. That directory is husky's `.husky/_` in the common
@@ -513,7 +516,14 @@ on may do nothing whatever. `docs/verification.md` carries what would settle it.
   interface a router forwards to.
 - Set `UF_AUTH_TOKEN` (`openssl rand -hex 32`). Leaving it blank makes the
   server refuse to start; the only way past that is `UF_ALLOW_NO_AUTH=1`, which
-  runs with no authentication and puts a banner on every page saying so. A
+  runs with no authentication and puts a banner on every page saying so. That
+  is more than "anyone who can reach the port": every agent this app runs
+  reaches it over the container's loopback, so with no token an agent's `curl`
+  can start runs, change settings and land branches. What still holds without
+  a token is the cross-origin check — a change the browser marks as posted from
+  another page, such as an agent's dev server on another `localhost` port, is
+  refused — but a page that rebinds its own hostname to this machine's address
+  is same-origin to the browser and passes, reads included. A
   token shorter than 32 characters starts, with a warning at every boot and
   above the dashboard's meters once signed in: the limits below bound how fast
   it can be guessed, not whether.
@@ -524,12 +534,17 @@ on may do nothing whatever. `docs/verification.md` carries what would settle it.
   the right of `X-Forwarded-For`, so set that to the number of proxies in
   front; at the default of 0 no header is trusted and only the install-wide
   limit applies. A locked-out attempt answers exactly what a
-  wrong token answers, with a `Retry-After`. Failures are kept in the database
+  wrong token answers, with a `Retry-After`, and the sign-in page reads the
+  status and that header to say it is locked and until when, rather than
+  "Invalid token". Failures are kept in the database
   and **Settings → Failed sign-ins** shows the count and when they started and
   stopped. A correct token clears both counters.
 - The `uf_session` cookie is a **signed session handle, not the token**: 32
   random bytes naming a row in `auth_sessions`, plus an absolute 24-hour expiry,
-  signed with `UF_AUTH_TOKEN`. It cannot be replayed as a bearer credential, and
+  signed with a key derived from `UF_AUTH_TOKEN` through 600,000 rounds of
+  PBKDF2, so a captured cookie is a slow test of a guessed token rather than a
+  one-HMAC one. A long token is out of reach either way; this is what is left
+  between a cookie and a short one. It cannot be replayed as a bearer credential, and
   **Settings → Sign-in** ends one session or all of them without a restart.
   `Secure` is set whenever the request reached the app over HTTPS
   (`x-forwarded-proto` first, then the URL); `UF_COOKIE_SECURE=1`/`0` overrides
@@ -581,14 +596,18 @@ on may do nothing whatever. `docs/verification.md` carries what would settle it.
   not say, and exactly one of it — because any other transport runs a program
   your repository's config can name, with the token in its environment. The
   credential helper is scoped to `https://github.com`, so another host asking
-  for credentials gets none. What none of them overrides is your
-  repository's `http.proxy`, `http.sslVerify` and `http.sslCAInfo`, which
-  still apply to the https push: `http.proxy` sends it through a host the
-  repository names, and `http.sslVerify=false` or an `http.sslCAInfo` it
-  supplies lets that host read the request, token included. A work cycle can
-  write all three into `.git/config`. Before you press Deliver or Push in a
-  repository a run has worked in, `git config --show-origin --get-regexp
-  '^http\.'` shows whether any is set.
+  for credentials gets none. None of them runs while your repository's own
+  configuration (`.git/config`, `config.worktree`, or a file either includes)
+  sets any `http.*` key or a remote's `proxy`: `http.proxy` would send the
+  https push through a host the repository names, and `http.sslVerify=false`
+  or an `http.sslCAInfo` it supplies would let that host read the request,
+  token included, and a work cycle can write all of them. The press is
+  refused with the keys named; `git config --show-origin --get-regexp
+  '^(http|remote)\.'` lists them. The same settings in your global or
+  system git configuration are honoured, so a proxy this host needs to reach
+  GitHub belongs there, and so does a harmless key such as `http.postBuffer`
+  if the press should run with it. A key written in the moment between that
+  read and the push is not caught.
 - *Which* token a work cycle gets is chosen from the repository it is working
   in. `UF_GITHUB_TOKENS` maps a folder to a credential; a run in that folder
   gets that one and no other, and a folder no entry names falls back to

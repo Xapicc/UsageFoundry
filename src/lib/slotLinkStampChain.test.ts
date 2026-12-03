@@ -12,8 +12,8 @@ import { after, describe, it } from "node:test";
  * `commit-tree` calls is not written through.
  *
  * `stampBranchCommits` re-makes each unlabelled commit with `git commit-tree`,
- * one child per commit with a `cat-file` and an `interpret-trailers` before it,
- * and `commit-tree` writes a loose object into whichever repository its cwd
+ * one child per commit with a `cat-file` before it, and `commit-tree` writes a
+ * loose object into whichever repository its cwd
  * names. `slotLinkAfterCycle.test.ts` covers the checks before the first read
  * and before `update-ref`; a plant after one of the stamp's own children and
  * before the next `commit-tree` needs a branch with two commits to have a next
@@ -253,9 +253,12 @@ describe("a link planted at a run's slot while the trailer stamp re-makes a bran
       match: (args: string[]) => args.includes("commit-tree"),
     },
     {
-      name: "while a commit's trailers are being added, before its own commit-tree",
-      slug: "chain-after-trailers",
-      match: (args: string[]) => args.includes("interpret-trailers"),
+      // The stamp's trailers were added by an `interpret-trailers` child here
+      // until audit H1; they are added in this process now, so the child
+      // between a commit's first check and its `commit-tree` is its `cat-file`.
+      name: "once a commit has been read, before its own commit-tree",
+      slug: "chain-after-read",
+      match: (args: string[]) => args.includes("cat-file"),
     },
   ];
 

@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import {
   listProposals,
   proposalDeps,
+  proposedTemplateEditOf,
   subjectForCapability,
   type CapabilitySubject,
 } from "../../../lib/chat";
@@ -34,7 +35,7 @@ import { enabledModels } from "../../../lib/modelCatalogue";
 import { folderKey, githubRemotes, scanWorkspace } from "../../../lib/workspace";
 import { MCP_SELF_URL, PUBLIC_URL } from "../../../lib/config";
 import { fmtUSD } from "../../../lib/format";
-import { isJsonObject } from "../../../lib/http";
+import { isJsonObject, readCappedBody } from "../../../lib/http";
 import { auditMutation, sourceAddress } from "../../../lib/requestLog";
 import { opsLog } from "../../../lib/ops";
 import { SHARED_TOOLS } from "../../../lib/mcpTools/shared";
@@ -473,10 +474,36 @@ export async function POST(req: Request) {
   return auditMutation((request: Request) => postHandler(request, subject))(req);
 }
 
+/**
+ * The most one JSON-RPC message, or batch, may carry.
+ *
+ * This was `req.json()`, unbounded, in the process that runs every agent; the
+ * capability bounds *who* can send one, not how much, and the holder is a model
+ * running unattended. What legitimately arrives is a tool call whose largest
+ * argument is model-written text — a brief, a prompt, a workflow draft — and
+ * nothing in the app caps those, so the number is not derived from them. It is
+ * the 4 MiB the OTLP ingest holds for one request from a run's exporter, which
+ * is the other door a child of this app posts through, and a size no tool call
+ * comes near: a brief is text a model wrote, kilobytes rather than megabytes.
+ */
+const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024;
+
 async function postHandler(req: Request, subject: CapabilitySubject) {
+  const read = await readCappedBody(req, MAX_MCP_BODY_BYTES);
+  if (!read.ok) {
+    return NextResponse.json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: `Request body exceeds ${MAX_MCP_BODY_BYTES} bytes` },
+      },
+      { status: 413 },
+    );
+  }
+
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse(read.text);
   } catch {
     return NextResponse.json(
       { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
@@ -874,6 +901,10 @@ async function callTool(
             // `list_past_proposals`' own terms: the chat that proposed a start
             // is the one asked how it went.
             ...(p.kind === "workflow-run" ? { workflowRun: proposedWorkflowRunOf(p) } : {}),
+            // A proposed rewrite of a template: which one, and the text before
+            // and after, whole for `workflowRun`'s reason — a model correcting
+            // the card with supersedes needs what it sent.
+            ...(p.kind === "template-edit" ? { templateEdit: proposedTemplateEditOf(p) } : {}),
             ...proposedStartOutcome(p),
             dependsOn: proposalDeps(p).map((d) => `${d.specId} (${d.edge})`),
             // By proposalId in both directions, never by label: a replacement

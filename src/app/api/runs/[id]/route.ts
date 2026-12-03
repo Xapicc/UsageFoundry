@@ -19,7 +19,6 @@ import { normalizePolicy } from "@/lib/budget";
 import { auditMutation } from "../../../../lib/requestLog";
 import { readReceipts } from "../../../../lib/stacks";
 import { stackRequestDTOs, stackRequestsOfRun } from "../../../../lib/stackRequests";
-import { jsonMaybeGzipped } from "../../../../lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -67,14 +66,11 @@ export async function GET(req: Request, ctx: Ctx) {
         )
       : undefined;
 
-  // Gzipped: 14,170 bytes to 3,717, measured — the row carries the agent's
-  // whole system prompt and the normalised policy, and this is the three-second
-  // poll every open run page runs. The 404 above stays plain.
   // The two git-directory columns go out as one parsed field: the baseline is
   // only ever compared against, and the page needs when and where it was read.
   const { git_dir_baseline: _gitDirBaseline, git_dir_report: _gitDirReport, ...row } = run;
 
-  return jsonMaybeGzipped(req, {
+  return NextResponse.json({
     run: {
       ...row,
       gitDir: gitDirOf(run),

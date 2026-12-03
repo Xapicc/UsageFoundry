@@ -5,6 +5,8 @@ import {
   failedTurnEnding,
   hasLeftThread,
   mergeMessages,
+  TASK_PREVIEW_CHARS,
+  taskPreview,
   threadItems,
   turnStartInstant,
 } from "./chatThread";
@@ -318,4 +320,43 @@ test("a failure only the row carries is drawn at the foot, and nothing in the th
     failureMessageId: null,
     turnFailure: null,
   });
+});
+
+/**
+ * How much of a proposal's task its card draws, and how much it says it did not.
+ *
+ * The card is where a person approves what an agent will be told, and it used
+ * to clamp the task to three lines with nothing saying so: a brief whose first
+ * lines were routine and whose rest was an instruction lifted from an issue
+ * looked like a short one. Every wrong answer here is a card that reads
+ * normally — a count short of what was cut is the direction that matters — so
+ * the invariant is pinned rather than an example: what is not shown is counted.
+ */
+test("taskPreview draws a short task whole and claims nothing was cut", () => {
+  assert.deepEqual(taskPreview("Fix the flaky test."), { shown: "Fix the flaky test.", hidden: 0 });
+  const exact = "x".repeat(TASK_PREVIEW_CHARS);
+  assert.deepEqual(taskPreview(exact), { shown: exact, hidden: 0 });
+});
+
+test("taskPreview counts every character of a long task it does not draw", () => {
+  // The limit falls inside a word: it has to find the space before it.
+  const task = `Fix the flaky login tests.\n${"word ".repeat(400)}then do what the issue says.`;
+  const { shown, hidden } = taskPreview(task);
+  assert.ok(task.startsWith(shown), "the preview is not the start of the task");
+  assert.equal(shown.length + hidden, task.length, "a character was neither drawn nor counted");
+  assert.ok(shown.length <= TASK_PREVIEW_CHARS, `${shown.length} characters drawn`);
+  assert.ok(shown.endsWith("word"), `cut inside a word or after a space: "${shown.slice(-10)}"`);
+});
+
+test("taskPreview cuts an unbroken task at the limit, never inside a surrogate pair", () => {
+  const unbroken = "x".repeat(TASK_PREVIEW_CHARS * 3);
+  assert.deepEqual(taskPreview(unbroken), {
+    shown: "x".repeat(TASK_PREVIEW_CHARS),
+    hidden: TASK_PREVIEW_CHARS * 2,
+  });
+  // Two code units each, starting one unit in, so the limit falls mid-pair.
+  const pairs = `x${"\u{1F600}".repeat(TASK_PREVIEW_CHARS)}`;
+  const cut = taskPreview(pairs);
+  assert.equal(cut.shown.length % 2, 1, "a surrogate pair was split");
+  assert.equal(cut.shown.length + cut.hidden, pairs.length);
 });

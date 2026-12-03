@@ -125,7 +125,38 @@
   measured (smoke-pages loads the page in both), and a window shorter than
   800px, or the notice's disclosure open, was not tried.
 
+- **A run card's cut task says how much is cut, in Chromium under `next dev`,
+  2026-12-03.** Scratch `DATA_DIR` and auth token, one thread with two pending
+  run cards, one with a 1,128-character task. At 1280×900 and 390×844 the long
+  card drew 197 characters and "… 931 more characters in Full task". Pressing
+  the fold's summary opened it and left
+  the card's checkbox unticked, and neither width scrolled sideways. One console
+  error at both widths, a 503 on a resource load, not traced. Caveat: default
+  skin only, not the standalone build, and the batch geometry the fold's comment
+  measures was not re-measured, nor was the short card looked at.
+
+- **A template rewrite is drawn as a card with both texts, 2026-12-03**, audit
+  M3, branch `uf/usagefoundry-721638d11c0b-22-40c2e028`: the standalone build
+  served a throwaway `DATA_DIR` seeded through `saveTemplate` itself with
+  three rewrite cards — one approvable on a template two saved workflows name,
+  one whose template was edited after the card, one approved. At 1280 and
+  390px in Chromium, default skin: no console error, no sideways scroll; the
+  first card said it reaches "the blocks of 2 saved workflows", showed the
+  rename, the model change and both prompts whole (side by side, stacked at
+  390px); the second carried the click's refusal and "Select all" skipped it;
+  the decided row read "— template rewritten" and its fold held both prompts.
+  Caveat: the dark skin and the Approve press in a browser were not tried —
+  the press is pinned by `proposals/route.test.ts` instead.
+
 ## Not yet verified by hand
+
+- **No live chat turn has filed a template rewrite, 2026-12-03.** The tool's
+  reply says nothing changes until the operator approves, and the system
+  prompt tells the chat never to say a rewrite is done; whether a real model
+  then reports the card rather than the change is unmeasured, since the cases
+  above drive `saveTemplate` in-process. Settle it: in a live chat on a
+  throwaway install, ask it to tighten a saved template's prompt, and read its
+  reply and the thread before pressing anything.
 
 - **The pinned `/projects` column on a window shorter than 800px, or with the
   notice's disclosure open.** Both take height from the thread and the list and

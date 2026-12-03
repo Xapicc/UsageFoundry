@@ -160,48 +160,6 @@ export function runForIngestToken(token: string): string | null {
  */
 export const MAX_INGEST_BODY_BYTES = 4 * 1024 * 1024;
 
-/** What `readCappedBody` answers: the whole body, or a refusal to hold it. */
-export type CappedBody = { ok: true; text: string } | { ok: false };
-
-/**
- * Read a request body, refusing rather than buffering past the ceiling.
- *
- * The count runs over the bytes as they arrive, because a limit checked after
- * `req.json()` has already paid for the thing it exists to refuse — the body
- * is in memory and parsed by the time such a check could read a length.
- *
- * `Content-Length` is deliberately not the check. It is absent under
- * `Transfer-Encoding: chunked` and it is the sender's own claim either way, so
- * the running count has to exist regardless and a header test could only ever
- * be an optimisation on top of it.
- *
- * Only the size refusal is a return value. A read that fails for any other
- * reason — a connection that died mid-body — still throws, so the caller's
- * existing handling of a body it could not read is unchanged.
- */
-export async function readCappedBody(req: Request): Promise<CappedBody> {
-  if (!req.body) return { ok: true, text: "" };
-
-  const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > MAX_INGEST_BODY_BYTES) {
-      // Drop the remainder rather than draining it: reading what has already
-      // been refused is the cost this cap was put here to avoid.
-      await reader.cancel();
-      return { ok: false };
-    }
-    chunks.push(value);
-  }
-
-  return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
-}
-
 /* ---------------------------------------------------------------- */
 /* OTLP/HTTP-JSON wire shapes (the subset we read)                   */
 /* ---------------------------------------------------------------- */

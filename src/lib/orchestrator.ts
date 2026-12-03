@@ -98,11 +98,17 @@ import {
   type TelemetrySpend,
 } from "./otlp";
 import { parseRunAgent, sessionAgentArgs, type AgentDefinition } from "./agents";
-// The board's half of a run, and the two modules it needs. Both of these import
-// this one back, which is the shape `cycleInvocation.ts` and `notify.ts` already
-// have with it: nothing here is read at module evaluation, only inside
-// `createRun` and `startRun`, so the partial namespace a cycle hands over
-// during load is never the one anything reads.
+// The board's half of a run, and the modules it needs. `chat.ts` imports this
+// one back, so the two share an import cycle: nothing taken from it here is read
+// at module evaluation, only inside `createRun` and `startRun`, so the partial
+// namespace a cycle hands over during load is never the one anything reads.
+// The three task modules do not import this one back and must not:
+// `taskRelease.ts` reads `taskComments.ts`'s `MAX_TASK_COMMENT` as it loads, and
+// when `tasks.ts` imported this module for two folder helpers, a route that
+// entered through `taskComments.ts` reached that read before the constant was
+// set and `next build` failed at random (audit H3). Those helpers live in
+// `workspaceFolder.ts` for that reason, and `importCycles.test.ts` keeps any
+// module outside the remaining cycle from joining it.
 import {
   mintRunCapability,
   removeMcpConfig,
@@ -119,6 +125,8 @@ import {
   updateTask,
 } from "./tasks";
 import { runGaveTasksBack } from "./taskRelease";
+import { describeFolder, realMountPath, resolveWorkspaceFolder } from "./workspaceFolder";
+export { describeFolder, resolveWorkspaceFolder } from "./workspaceFolder";
 import { piMgvault } from "./piMgvault";
 import { enabledPluginDirs, pluginDirArgs } from "./plugins";
 import {
@@ -1569,148 +1577,6 @@ function settleGitDirInBackground(id: string): void {
  */
 function pauseClosedAt(run: RunRow, at: number): Partial<RunRow> {
   return { paused_ms: pausedMsAt(run, at), paused_at: null };
-}
-
-/* ------------------------------------------------------------------ */
-/* Folder validation                                                   */
-/* ------------------------------------------------------------------ */
-
-/**
- * Confine a run to one workspace mount.
- *
- * The folder arrives from an HTTP request and is handed to a process that can
- * write files and run shell commands, so it is resolved to canonical form and
- * checked for containment rather than string-prefixed. `..`, symlinks out of
- * the tree, and absolute escapes all fail this check.
- *
- * Containment is per mount, never against the union: a path being inside *some*
- * mount is checked explicitly by the caller below, and each check still runs
- * both phases against that mount's own root.
- */
-function resolveInMount(
-  mount: WorkspaceMount,
-  input: string,
-): { path: string } | { error: string } {
-  let root: string;
-  try {
-    root = fs.realpathSync(mount.path);
-  } catch {
-    return { error: `Mount "${mount.label}" is not available at ${mount.path}.` };
-  }
-
-  const contained = (p: string) => {
-    const rel = path.relative(root, p);
-    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-  };
-
-  // Check containment on the lexically resolved path first. Doing this before
-  // touching the filesystem means an escape attempt reports "outside the
-  // workspace" rather than whatever ENOENT the bogus path happens to produce.
-  const candidate = path.resolve(root, input);
-  if (!contained(candidate)) {
-    return { error: `Folder is outside the "${mount.label}" mount: ${input}` };
-  }
-
-  let real: string;
-  try {
-    real = fs.realpathSync(candidate);
-  } catch (error) {
-    // Only these two mean nothing is there. A directory on the path that this
-    // server may not search is a folder that may well exist, and "No such
-    // folder" sent the operator looking for one that was where they left it.
-    // The sentences name the input and the errno and never the path the error
-    // carries, which past a link inside the mount is somewhere outside it.
-    const code = error instanceof Error && "code" in error ? String(error.code) : "no errno";
-    if (code === "ENOENT" || code === "ENOTDIR") {
-      return { error: `No such folder in the "${mount.label}" mount: ${input}` };
-    }
-    if (code === "EACCES") {
-      return {
-        error:
-          `Folder in the "${mount.label}" mount cannot be read by this server: ${input} ` +
-          "(permission denied on a directory along its path)",
-      };
-    }
-    return {
-      error: `Folder in the "${mount.label}" mount could not be resolved: ${input} (${code})`,
-    };
-  }
-
-  // Re-check after resolving symlinks: a symlink inside the root can still
-  // point outside it, and only the resolved path reveals that.
-  if (!contained(real)) {
-    return {
-      error: `Folder resolves outside the "${mount.label}" mount: ${input}`,
-    };
-  }
-
-  if (!fs.statSync(real).isDirectory()) {
-    return { error: `Not a directory: ${input}` };
-  }
-  return { path: real };
-}
-
-/**
- * Resolve a folder the UI selected, optionally scoped to a named mount.
- *
- * With a `mountId` the folder must live in that mount and nowhere else. Without
- * one — an absolute path, or a caller that predates mounts — the folder is
- * accepted if any single mount contains it; the per-mount check is unchanged,
- * so this widens *which* roots are legal, not what counts as contained.
- */
-export function resolveWorkspaceFolder(
-  input: string,
-  mountId?: string | null,
-): string {
-  if (mountId) {
-    const mount = mountById(mountId);
-    if (!mount) throw new Error(`No such workspace mount: ${mountId}`);
-    const res = resolveInMount(mount, input);
-    if ("error" in res) throw new Error(res.error);
-    return res.path;
-  }
-
-  let firstError = "";
-  for (const mount of WORKSPACE_MOUNTS) {
-    const res = resolveInMount(mount, input);
-    if (!("error" in res)) return res.path;
-    if (!firstError) firstError = res.error;
-  }
-  throw new Error(firstError || `No such folder in the workspace: ${input}`);
-}
-
-// Mount paths are compared against stored run folders, which were canonicalised
-// at creation time — so the mount side has to be canonical too or a mount
-// reached through a symlink never matches. Only successes are cached: a mount
-// that is temporarily absent should resolve once it appears.
-const realMountPaths = new Map<string, string>();
-
-function realMountPath(mount: WorkspaceMount): string {
-  const cached = realMountPaths.get(mount.id);
-  if (cached !== undefined) return cached;
-  try {
-    const real = fs.realpathSync(mount.path);
-    realMountPaths.set(mount.id, real);
-    return real;
-  } catch {
-    return mount.path;
-  }
-}
-
-/** Split a stored absolute run folder back into (mount, path within it). */
-export function describeFolder(folder: string): {
-  mountId: string | null;
-  mountLabel: string | null;
-  relPath: string;
-} {
-  for (const mount of WORKSPACE_MOUNTS) {
-    const rel = path.relative(realMountPath(mount), folder);
-    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
-      return { mountId: mount.id, mountLabel: mount.label, relPath: rel };
-    }
-  }
-  // A run from a mount that has since been removed or renamed.
-  return { mountId: null, mountLabel: null, relPath: folder };
 }
 
 /* ------------------------------------------------------------------ */
@@ -5439,6 +5305,40 @@ export function frozenRunModel(
 }
 
 /**
+ * The longest task a run will take, in UTF-8 bytes.
+ *
+ * A work cycle that opens a conversation hands the task to its CLI as one
+ * argument — Claude's and Pi's after `--`, Codex's behind its own preamble —
+ * and Linux refuses a single argument of `MAX_ARG_STRLEN` or more (131,072
+ * bytes with its NUL) with `E2BIG`, which `spawn` throws. Met there, it was met
+ * below the cycle's increment: the run failed on a bare "spawn E2BIG" with a
+ * work cycle charged, and every pick-up charged another. So it is refused at
+ * `createRun`, the door every run comes through, before anything is written.
+ * Bytes, because the kernel counts bytes: a task in three-byte characters
+ * reaches the limit at a third of the characters an ASCII one does. Less than
+ * the whole argument, because the cycle joins its own text around the task —
+ * about 2.6 KB of notices by default, more with a vault or project note, and a
+ * pick-up's note goes into the same argument. 100,000 is the figure Dreaming's
+ * project pass already fits its prompt under (`MAX_PROMPT_CHARS`) — counted in
+ * characters there, so a night whose notes are not ASCII can fit that and still
+ * be refused here, which records the night as refused rather than failing it at
+ * the spawn.
+ */
+export const MAX_RUN_PROMPT_BYTES = 100_000;
+
+/** Why a task is too long to be a run's prompt, or null when it fits. */
+function runPromptSizeRefusal(prompt: string): string | null {
+  const bytes = Buffer.byteLength(prompt, "utf8");
+  if (bytes <= MAX_RUN_PROMPT_BYTES) return null;
+  return (
+    `The prompt is ${bytes.toLocaleString("en-US")} bytes, and a run's prompt can be at most ` +
+    `${MAX_RUN_PROMPT_BYTES.toLocaleString("en-US")} bytes, because every work cycle hands it to ` +
+    "the CLI as one command-line argument, together with the text this app adds around it. " +
+    "Shorten it, or save the long part to a file in the run's folder and have the prompt point at it."
+  );
+}
+
+/**
  * Admit a run, or park it behind whatever is already in its folder.
  *
  * Everything from here to the INSERT is synchronous — `resolveWorkspaceFolder`,
@@ -5478,6 +5378,8 @@ export function createRun(input: CreateRunInput): RunRow {
   }
   const prompt = rawPrompt.trim();
   if (!prompt) throw new Error("Prompt is required");
+  const tooLong = runPromptSizeRefusal(prompt);
+  if (tooLong) throw new Error(tooLong);
 
   // The install's spend limit, at the one door every run in this app comes
   // through — the form, the chat's approval batch, a workflow's pass and an
@@ -5991,8 +5893,14 @@ export function promoteQueued(): void {
     newWorkPaused(),
     maxConcurrentLocalRuns,
   )) {
-    void startRun(id).catch(() => {
-      /* terminal state is recorded by startRun's own finally block */
+    // `startRun` writes its own row's ending on every path, the two outside its
+    // loop's `try` included (`failLooplessRun`), so what reaches this catch is
+    // that fallback itself throwing — said, rather than dropped.
+    void startRun(id).catch((err) => {
+      opsLog("error", "run.start_failed", {
+        runId: id,
+        message: err instanceof Error ? err.message : String(err),
+      });
     });
   }
 }
@@ -7263,6 +7171,86 @@ export function signalTree(
 }
 
 /**
+ * Whether anything is still in the process group `pgid` leads.
+ *
+ * Asked of the group rather than of the leader, because the leader is the one
+ * member whose death says nothing: a CLI that exits on `SIGINT` leaves behind
+ * every build, server or backgrounded shell that ignored it, and those are what
+ * write in the working tree. `EPERM` is a member this process may not signal,
+ * which is still a member. False for no group at all — `killProcessGroup` off,
+ * or Windows — where `-pgid` names nothing and the leader is all there is.
+ */
+function groupAlive(pgid: number | undefined): boolean {
+  if (pgid === undefined || process.platform === "win32") return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** How long each rung of `sweepProcessGroup` waits for the group to empty. */
+const GROUP_SWEEP_GRACE_MS = 2_000;
+
+/**
+ * End whatever is left in a finished cycle's process group, and say whether
+ * anything was and whether it outlived a `SIGKILL`.
+ *
+ * `SIGTERM` first, so a dev server or test runner the agent backgrounded gets
+ * to remove its own lock and pid files from the tree, then `SIGKILL`. Each rung
+ * polls rather than sleeping its whole grace, so a group that is already empty
+ * — every ordinary cycle — costs one `kill(0)`. Bounded, because the caller
+ * holds the run's folder until this returns, and a process in uninterruptible
+ * sleep outlives every signal there is: that case is reported, not waited out.
+ */
+async function sweepProcessGroup(
+  pgid: number,
+): Promise<{ found: boolean; survived: boolean }> {
+  const goneWithin = async (ms: number): Promise<boolean> => {
+    for (const until = Date.now() + ms; Date.now() < until; ) {
+      if (!groupAlive(pgid)) return true;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return !groupAlive(pgid);
+  };
+  const signal = (sig: NodeJS.Signals) => {
+    try {
+      process.kill(-pgid, sig);
+    } catch {
+      /* emptied between the test and the signal */
+    }
+  };
+  if (!groupAlive(pgid)) return { found: false, survived: false };
+  signal("SIGTERM");
+  if (await goneWithin(GROUP_SWEEP_GRACE_MS)) return { found: true, survived: false };
+  signal("SIGKILL");
+  return { found: true, survived: !(await goneWithin(GROUP_SWEEP_GRACE_MS)) };
+}
+
+/**
+ * Say, on the run's log, that a line of a cycle's stdout could not be read.
+ *
+ * The line is skipped and the rest of the stream is still read. Never silent,
+ * since a skipped `result` is a cycle that reports no cost. If the log itself
+ * is what threw (`emit` writes a row and calls every subscriber), the server's
+ * own output gets the sentence instead.
+ */
+function reportUnreadLine(runId: string, line: string, err: unknown): void {
+  const message =
+    "A line of this work cycle's output could not be read and was skipped " +
+    `(${err instanceof Error ? err.message : String(err)}); the lines after it were still read.`;
+  try {
+    log(runId, message, { unreadLine: line.slice(0, 2_000) });
+  } catch (logErr) {
+    console.error(
+      `[run ${runId}] ${message} Writing that to the run's log failed too: ` +
+        `${logErr instanceof Error ? logErr.message : String(logErr)}`,
+    );
+  }
+}
+
+/**
  * Every directory this argv grants the child beyond its working one.
  *
  * Read off the argv rather than passed in, so that a flag added to
@@ -7689,6 +7677,7 @@ export function runIteration(
       },
       adapter === PI_ADAPTER ? (piDeniedEnv ?? []) : null,
     );
+    const ownGroup = getSettings().killProcessGroup && process.platform !== "win32";
     const child: AgentProcess = spawn(launcher.command, [...launcher.args, ...args], {
       cwd,
       env,
@@ -7702,7 +7691,7 @@ export function runIteration(
       // tree; a signal aimed at the CLI alone leaves them running and writing
       // into a directory this run is about to resume into or hand off. Windows
       // has no process groups to signal, and `process.kill(-pid)` throws there.
-      detached: getSettings().killProcessGroup && process.platform !== "win32",
+      detached: ownGroup,
     });
 
     // The largest child this container starts, and the one whose death costs
@@ -7746,18 +7735,30 @@ export function runIteration(
 
     let stdoutBuf = "";
 
+    // One line, read by the adapter's parser, and a throw is that line's alone:
+    // `reportUnreadLine` says so on the log, and the lines after it are read.
+    // Without the catch a throw left the `data` handler with the rest of its
+    // chunk unread and escaped into the process.
+    const readLine = (raw: string) => {
+      const line = raw.trim();
+      if (!line) return;
+      result.stdoutLines += 1;
+      try {
+        adapter.parseLine(runId, line, result, onSession);
+      } catch (err) {
+        reportUnreadLine(runId, line, err);
+      }
+    };
+
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       lastOutputAt = Date.now();
       stdoutBuf += chunk;
       let nl: number;
       while ((nl = stdoutBuf.indexOf("\n")) !== -1) {
-        const line = stdoutBuf.slice(0, nl).trim();
+        const line = stdoutBuf.slice(0, nl);
         stdoutBuf = stdoutBuf.slice(nl + 1);
-        if (line) {
-          result.stdoutLines += 1;
-          adapter.parseLine(runId, line, result, onSession);
-        }
+        readLine(line);
       }
     });
 
@@ -7797,11 +7798,17 @@ export function runIteration(
       // not there is still a child to signal, so a watchdog that fired after
       // the cycle had returned would stop a run whose cycle finished normally.
       if (silenceTimer) clearTimeout(silenceTimer);
-      procs.delete(runId);
-      if (stdoutBuf.trim()) {
-        result.stdoutLines += 1;
-        adapter.parseLine(runId, stdoutBuf.trim(), result, onSession);
-      }
+      // Whatever still holds the pipes is not the CLI, which has exited: it is
+      // a process the cycle left behind. Nothing it prints is this cycle's
+      // report, and read on past here it would land in `result` while the run
+      // loop is reading it, and in the log of whatever cycle comes next.
+      child.stdout.destroy();
+      child.stderr.destroy();
+      // Split rather than read whole: it is one line after a well-formed
+      // stream, but whatever is left here is read line by line all the same,
+      // since a buffer read as one line loses every event in it.
+      for (const line of stdoutBuf.split("\n")) readLine(line);
+      stdoutBuf = "";
       // Whatever the child was inside, it is not inside it any more. A cycle
       // killed mid-call never sends the result that would have cleared it, so
       // without this the run page would keep counting up against a tool whose
@@ -7818,6 +7825,12 @@ export function runIteration(
       // ladder reaches one. Started here and awaited where this function
       // settles, because the run's folder is handed on the moment it does.
       const piSweep = piMark === null ? null : killPiCycleLeftovers(piMark);
+      // The same for every adapter, by the group the cycle was spawned into:
+      // the CLI exiting, on its own or on a Stop's `SIGINT`, ends nothing it
+      // started, and the run's folder and slot are handed on when this
+      // settles. Awaited there for the Pi sweep's reason. No group, no sweep:
+      // with `killProcessGroup` off the cycle shares the server's.
+      const groupSweep = ownGroup && child.pid !== undefined ? sweepProcessGroup(child.pid) : null;
       result.exitCode = code ?? -1;
       // The last message the CLI wrote, for a CLI that was asked to write one.
       // It outranks whatever the stream reported for the same reason `buildArgs`
@@ -7860,28 +7873,42 @@ export function runIteration(
       for (const problem of swept.problems) {
         log(runId, `Could not remove a file the sandbox left behind: ${problem}`);
       }
-      if (piSweep === null) {
-        resolve(result);
-        return;
-      }
-      const settleAfterSweep = async () => {
-        const sweep = await piSweep;
-        if (sweep.killed.length > 0) {
-          log(
-            runId,
-            `Stopped ${sweep.killed.length} process${sweep.killed.length === 1 ? "" : "es"} this work cycle's commands left running after Pi exited, so nothing of the cycle is still writing in ${cwd}.`,
-            { piCycleLeftovers: sweep.killed },
-          );
+      const settleAfterSweeps = async () => {
+        try {
+          const group = groupSweep === null ? null : await groupSweep;
+          if (group?.found) {
+            log(
+              runId,
+              group.survived
+                ? `Something this work cycle started was still running after its CLI exited and is still running after a SIGKILL to its process group (${child.pid}), so it may still be writing in ${cwd}.`
+                : `Stopped what this work cycle left running in its process group (${child.pid}) after its CLI exited, so nothing of the cycle is still writing in ${cwd}.`,
+            );
+          }
+          if (piSweep === null) return;
+          const sweep = await piSweep;
+          if (sweep.killed.length > 0) {
+            log(
+              runId,
+              `Stopped ${sweep.killed.length} process${sweep.killed.length === 1 ? "" : "es"} this work cycle's commands left running after Pi exited, so nothing of the cycle is still writing in ${cwd}.`,
+              { piCycleLeftovers: sweep.killed },
+            );
+          }
+          if (sweep.problem !== null) {
+            log(
+              runId,
+              `Could not look for processes this work cycle left running (${sweep.problem}), so a command it started may still be writing in ${cwd}.`,
+            );
+          }
+        } finally {
+          // Unregistered only now, so a Stop, a guard or the shutdown's last
+          // sweep landing while the group is being emptied still finds this
+          // cycle and signals what is left of it. In a `finally` so a log
+          // write that throws cannot leave the cycle unsettled for ever.
+          procs.delete(runId);
+          resolve(result);
         }
-        if (sweep.problem !== null) {
-          log(
-            runId,
-            `Could not look for processes this work cycle left running (${sweep.problem}), so a command it started may still be writing in ${cwd}.`,
-          );
-        }
-        resolve(result);
       };
-      void settleAfterSweep();
+      void settleAfterSweeps();
     };
 
     // `close` is preferred because it means stdout has been fully drained, but
@@ -7889,7 +7916,8 @@ export function runIteration(
     // hold those. A killed agent that leaves a grandchild behind would never
     // close, and the run would hold its folder until the next restart. `exit`
     // is the guarantee; the grace period is only there to let a normal exit
-    // flush its last line through `close`.
+    // flush its last line through `close`. `finish` then ends the grandchild
+    // with the rest of the group, and closes the pipes it was holding.
     child.on("exit", (code) => {
       setTimeout(() => finish(code), 2_000).unref?.();
     });
@@ -9408,12 +9436,83 @@ interface CycleBuild {
 }
 
 /**
+ * What a cycle has taken from the run between its increment and its spawn, for
+ * `buildCycle` to give back when the build throws in between.
+ */
+interface CycleCharge {
+  charged: boolean;
+  handed: HandedMessage | null;
+  taskboard: RunTaskboardDelivery | null;
+  piDir: PiCycleDir | null;
+}
+
+/**
+ * Charge the cycle and build it, or give back what the charge took when the
+ * build throws after it.
+ *
+ * The refusals meant to stop a cycle before its child are above the increment,
+ * or below it in `spawnCycle`, which gives the cycle back before it throws.
+ * Anything that threw below it here — a Pi check that needs the write set, a
+ * database write, a directory the read boundary lists, the argv — ended the
+ * run with the cycle charged, the operator's note cleared from the row and the
+ * board's config file, which names a live token, left on disk; on the default
+ * cap of one, the pick-up its stop reason asks for was then refused as having
+ * used its cycle. So the refund is the one `spawnCycle`'s refusals take,
+ * `iterations -= 1` and `handBack`, and the files go as its `finally` removes
+ * them.
+ * No refund counter moves: the run ends `failed` here and nothing picks it up
+ * unasked, which is the terms `spawnCycle`'s refusals are refunded on, and no
+ * child existed to spend, so `worked_refunds` stays out of it.
+ */
+async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards): Promise<CycleBuild | null> {
+  const charge: CycleCharge = { charged: false, handed: null, taskboard: null, piDir: null };
+  try {
+    return await chargeAndBuildCycle(state, segment, guards, charge);
+  } catch (err) {
+    if (charge.charged) {
+      try {
+        giveBackUnbuiltCycle(state, charge);
+      } catch (refundErr) {
+        // Said beside the error that is still the run's ending, never instead
+        // of it: the build's own throw is what the operator has to act on.
+        opsLog("error", "run.cycle_refund_failed", {
+          runId: state.id,
+          message: refundErr instanceof Error ? refundErr.message : String(refundErr),
+        });
+      }
+    }
+    throw err;
+  }
+}
+
+/** `buildCycle`'s refund: the count, the message and the cycle's files. */
+function giveBackUnbuiltCycle(state: RunState, charge: CycleCharge) {
+  state.iterations -= 1;
+  const { taskboard, piDir } = charge;
+  if (taskboard?.kind === "ready") removeMcpConfig(taskboard.mcpConfigPath);
+  if (taskboard?.kind === "headers") removeMcpConfig(taskboard.headersPath);
+  if (piDir) {
+    const left = releasePiCycleDir(piDir.dir);
+    if (left) opsLog("warn", "run.cycle_files_left", { runId: state.id, message: left });
+  }
+  // Last, because it is the one step that writes to the database, which may be
+  // what threw.
+  if (charge.handed) handBack(state, charge.handed);
+}
+
+/**
  * Charge the cycle and build it: the pre-spawn refusals, the increment, the fresh-
  * start decision, the prompt, the row, and the capabilities — plugins, the vault
  * skill, the guards, the economy, the board, the sandbox, the argv. Returns null
- * when a Stop landed at the re-check.
+ * when a Stop landed at the re-check. Records what it took in `charge` as it
+ * takes it.
  */
-async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards): Promise<CycleBuild | null> {
+async function chargeAndBuildCycle(
+  state: RunState,
+  segment: Segment,
+  guards: CycleGuards,
+  charge: CycleCharge,
+): Promise<CycleBuild | null> {
   const { id, run } = state;
   const { settings, policy, priorReads, vaultPointer, projectNote, repoRoot, repoPathFor, permissionMode, piSkippedRuleNames } = segment;
   const { cycleHeadroom } = guards;
@@ -9574,6 +9673,7 @@ async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards
   // is a first attempt or a restart on top of existing work.
   const priorCycles = state.iterations;
   state.iterations += 1;
+  charge.charged = true;
 
   // Drop the resume when the conversation this cycle would inherit is
   // already past what the operator is willing to pay for on every turn of
@@ -9628,6 +9728,7 @@ async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards
     justRetriggered: state.justRetriggered,
     backgroundNotice,
   };
+  charge.handed = handed;
   const prompt = nextPrompt({
     sessionId: state.sessionId,
     followUp: state.followUp,
@@ -9924,6 +10025,7 @@ async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards
   // below removes; a per-run file would be a live capability sitting on disk
   // across every park and resume the run takes.
   const taskboard = prepareRunTaskboard(id, run.provider);
+  charge.taskboard = taskboard;
   if (taskboard.kind === "unavailable") {
     log(
       id,
@@ -10137,6 +10239,7 @@ async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards
       skippedRules: piSkippedRuleNames,
       mgvault: mgvault.kind === "ready" ? { baseUrl: mgvault.baseUrl, resumed: sessionFile !== null } : null,
     });
+    charge.piDir = piDir;
     argOptions.pi = piCycleArgs({
       piDir,
       sessionFile,
@@ -11399,7 +11502,16 @@ async function closeRun(state: RunState): Promise<void> {
 }
 
 export async function startRun(id: string): Promise<void> {
-  const state = hydrateRunState(id);
+  // Outside the `try` below, because its `finally` needs the state this returns
+  // — and so caught on its own: a throw after the claim is a row `running`
+  // that no loop will ever end. See `failLooplessRun`.
+  let state: RunState | null;
+  try {
+    state = hydrateRunState(id);
+  } catch (err) {
+    failLooplessRun(id, "admission", err instanceof Error ? err.message : String(err));
+    return;
+  }
   if (state === null) return;
 
   // Registered on the line before the `try`, so its `finally` is what takes it
@@ -11436,8 +11548,128 @@ export async function startRun(id: string): Promise<void> {
       payload: { message: state.stopReason },
     });
   } finally {
-    await closeRun(state);
+    try {
+      await closeRun(state);
+    } catch (err) {
+      failLooplessRun(id, "close", err instanceof Error ? err.message : String(err), state.stopReason);
+    }
   }
+}
+
+/** Where a run's loop was when it lost the ability to write the run's ending. */
+type LooplessPhase = "admission" | "close" | "sweep";
+
+/**
+ * End a `running` row that no loop is left to end, and say so where a database
+ * fault cannot stop it being said. Returns whether the row is no longer
+ * `running` — ended here, or already ended by whoever won.
+ *
+ * `startRun`'s `finally` is the one writer of a run's ending, and two stretches
+ * are outside what it covers: `hydrateRunState`, which claims the row `running`
+ * and writes its first event before the `try` exists, and `closeRun`, whose own
+ * writes can throw. Either one throwing left the row `running` with no loop
+ * behind it — holding its folder against every run in that subtree and one of
+ * `maxConcurrentRuns` until the next boot — and the rejection went to
+ * `promoteQueued`'s empty catch, so nothing said why.
+ *
+ * The stdout line comes first because it needs no database. The write is
+ * conditional on `running`, so an ending that did land is never overwritten,
+ * and a throw before `hydrateRunState`'s claim leaves its row `queued` for the
+ * next promotion; it is `failed` with `error` because this app could not carry
+ * on, which is what that code says. An admission is skipped while a live loop
+ * holds the id, since a throw before the claim says nothing about whose the row
+ * is. A shutdown is left alone: a row whose loop did not write its ending is the
+ * boot's to close out, and the boot is what flags it for the restart notice. A
+ * write that fails too leaves the row to `sweepLooplessRuns` on the sweeper's
+ * next tick, which this starts and which tries again every tick until it lands.
+ *
+ * The queue is promoted only when this ended the row. A fault before the claim
+ * leaves the row `queued`, and promoting from here would hand it straight back
+ * to the same throw, in the same synchronous turn, for ever.
+ */
+function failLooplessRun(id: string, phase: LooplessPhase, message: string, intended = ""): boolean {
+  opsLog("error", "run.loop_failed", { runId: id, phase, message });
+  if (phase === "admission" && runLoops.has(id)) return true;
+  // Its loop is over whatever happens below, and an entry left behind holds
+  // every later shutdown for its whole grace.
+  runLoops.delete(id);
+  if (shutdown.active) return false;
+
+  const reason =
+    phase === "admission"
+      ? `This run could not be started: ${message}. No work cycle was spawned.`
+      : phase === "close"
+        ? [intended, `How this run ended could not be recorded (${message}), so it is marked failed.`]
+            .filter(Boolean)
+            .join(" ")
+        : "This run's loop had ended without recording how the run ended, so it was closed out as failed.";
+  let ended: boolean;
+  try {
+    ended = setStatus(
+      id,
+      "failed",
+      {
+        stop_reason: reason,
+        ending_code: "error",
+        finished_at: Date.now(),
+        resume_at: null,
+        active_iteration: null,
+        active_started_at: null,
+        active_budget_usd: null,
+      },
+      "running",
+    );
+  } catch (err) {
+    opsLog("error", "run.loop_failed_unrecorded", {
+      runId: id,
+      phase,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    looplessRuns.add(id);
+    startSweeper();
+    return false;
+  }
+  if (!ended) return true;
+
+  try {
+    releaseStackWait(id);
+    releaseDependents();
+    promoteQueued();
+  } catch (err) {
+    opsLog("error", "run.loop_failed_release", {
+      runId: id,
+      phase,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+  return true;
+}
+
+/**
+ * The runs `failLooplessRun` could not close out, for the sweeper to try again.
+ * A key of its own; nothing else reads it.
+ */
+const looplessRuns = ((globalThis as unknown as { __ufLooplessRuns?: Set<string> })
+  .__ufLooplessRuns ??= new Set<string>());
+
+/**
+ * Try again to close out the runs whose loop ended without its ending, and say
+ * how many are still left.
+ *
+ * Only the ids this process saw lose their loop, rather than every `running`
+ * row without a `runLoops` entry: that reading is true of a live server, but
+ * not of a row a test or a future writer puts there for its own reasons, and a
+ * sweep that fails a run on an inference is the one thing worse than a slot
+ * held until the next boot. Only the process that owns the data directory runs
+ * the sweep that calls this.
+ */
+function sweepLooplessRuns(): number {
+  for (const id of looplessRuns) {
+    if (runLoops.has(id) || failLooplessRun(id, "sweep", "its earlier close-out was not written")) {
+      looplessRuns.delete(id);
+    }
+  }
+  return looplessRuns.size;
 }
 
 /* ------------------------------------------------------------------ */
@@ -11490,15 +11722,20 @@ function interruptRun(id: string, it: Interrupt): "signalled" | "cancelled" {
   // unhandled SIGINT terminates by default, so trying it costs only the three
   // seconds before the ladder escalates.
   //
-  // Each step tests whether the child is still registered — `finish` removes it
-  // — and deliberately not `child.killed`, which only records that a signal was
+  // Each later step asks whether anything of the cycle is left: its process
+  // group, or the child while it is registered, which is all there is to ask
+  // of when `killProcessGroup` is off. Not the CLI alone, which is what a
+  // registration that ended at the CLI's exit used to answer — a CLI that
+  // exits on the SIGINT leaves whatever ignored it running in the tree. And
+  // deliberately not `child.killed`, which only records that a signal was
   // *sent* and is already true, so including it meant SIGKILL was never reached.
+  const left = () => procs.get(id) === child || groupAlive(child.pid);
   signalTree(child, "SIGINT");
   setTimeout(() => {
-    if (procs.get(id) === child) signalTree(child, "SIGTERM");
+    if (left()) signalTree(child, "SIGTERM");
   }, 3_000).unref?.();
   setTimeout(() => {
-    if (procs.get(id) === child) signalTree(child, "SIGKILL");
+    if (left()) signalTree(child, "SIGKILL");
   }, 8_000).unref?.();
   return "signalled";
 }
@@ -12059,6 +12296,10 @@ export async function sweepPaused(): Promise<void> {
     // the per-tick resume bound below is one bound and not two: what it
     // re-queued comes off the slots the parked runs get.
     const forStack = releaseStackWaits();
+    // Also first and synchronous, and on this timer for the same reason: a row
+    // left `running` with no loop is not a park, but it holds a folder and a
+    // slot exactly as a live one does until something ends it.
+    const loopless = sweepLooplessRuns();
 
     // Ties left to the plan: which of a shared millisecond resumes first under
     // the per-tick bound is shown nowhere, and the queue it joins is ordered by
@@ -12067,7 +12308,7 @@ export async function sweepPaused(): Promise<void> {
       .prepare("SELECT * FROM runs WHERE status = 'paused' ORDER BY created_at")
       .all() as RunRow[];
     if (paused.length === 0) {
-      if (forStack.waiting === 0) stopSweeper();
+      if (forStack.waiting === 0 && loopless === 0) stopSweeper();
       return;
     }
 
@@ -12093,7 +12334,27 @@ export async function sweepPaused(): Promise<void> {
     let resumeSlots = MAX_RESUMES_PER_SWEEP - forStack.released;
 
     for (const run of due) {
-      const policy = normalizePolicy(JSON.parse(run.budget));
+      const stored = parseStoredBudget(run);
+      if (!stored.ok) {
+        // Left `paused`, because nothing here can say whether it may run, and
+        // said once rather than every tick, the hold's rule below.
+        const reason = `The sweeper cannot decide whether this run may resume: ${stored.reason}. It stays paused until it is stopped.`;
+        const noted = db()
+          .prepare(
+            "UPDATE runs SET stop_reason=? WHERE id=? AND status='paused' AND stop_reason IS NOT ?",
+          )
+          .run(reason, run.id, reason);
+        if (noted.changes === 1) {
+          log(run.id, reason);
+          opsLog("warn", "run.budget_unreadable", {
+            runId: run.id,
+            where: "sweep",
+            message: stored.reason,
+          });
+        }
+        continue;
+      }
+      const policy = normalizePolicy(stored.budget);
       const windows = run.provider === "codex" ? codexSnapshot : snapshot;
       // Both reads above were asked for exactly the providers in `due`.
       if (!windows) continue;
@@ -13423,7 +13684,7 @@ export async function shutdownRuns(
   //
   // Which of the two each row was is recorded here, before the signal, because
   // nothing after it can tell: both end `stopped` with the same reason, and the
-  // child is gone from `procs` the moment it closes. `cycleCutByRestart` reads
+  // child is gone from `procs` the moment its cycle settles. `cycleCutByRestart` reads
   // it to decide whether a pick-up is told its last cycle was cut off.
   //
   // `restart_closed` is deliberately not written here. Interrupting a row does
@@ -13757,7 +14018,20 @@ export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
   let reopened = 0;
 
   for (const run of restartClosedRuns()) {
-    const budget = JSON.parse(run.budget) as Record<string, unknown>;
+    const stored = parseStoredBudget(run);
+    if (!stored.ok) {
+      opsLog("warn", "run.budget_unreadable", {
+        runId: run.id,
+        where: "restart-notice",
+        message: stored.reason,
+      });
+      refused.push({
+        id: run.id,
+        reason: `It cannot be picked up: ${stored.reason}. Set it aside to take it out of this count, and start its task again as a new run.`,
+      });
+      continue;
+    }
+    const budget = stored.budget as Record<string, unknown>;
     // The stored blob is the only way a fraction reaches this door, and
     // `reopenRun` carries it forward without asking whether its window can be
     // read: the run would spawn with the guard recorded and never evaluated.
@@ -13787,11 +14061,37 @@ export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
 export function restartClosedGuardWindows(): GuardWindows[] {
   const needed = new Set<GuardWindows>();
   for (const run of restartClosedRuns()) {
-    if (carriesFractionGuard(JSON.parse(run.budget) as Record<string, unknown>)) {
+    // A blob that does not parse needs no reading: `reopenRestartClosed`
+    // refuses that run by name before it would ask for one.
+    const stored = parseStoredBudget(run);
+    if (stored.ok && carriesFractionGuard(stored.budget as Record<string, unknown>)) {
       needed.add(guardWindowsOf(run));
     }
   }
   return [...needed];
+}
+
+/**
+ * A run's stored `budget` blob, parsed, or why it could not be.
+ *
+ * This app writes every blob with its own `JSON.stringify`, so one that does
+ * not parse is a damaged row rather than an input. The loops that read a whole
+ * set of rows read it inside the loop, where one `SyntaxError` ended the set:
+ * the paused-run sweep threw at that run on every tick, so no parked run after
+ * it ever resumed, and the restart notice's press threw before it had picked up
+ * anything, every time it was pressed. Each now takes it per run and names the
+ * run. Only the parse: what `normalizePolicy` makes of a blob that parses but is
+ * not an object is its own, deliberate reading.
+ */
+function parseStoredBudget(run: RunRow): { ok: true; budget: unknown } | { ok: false; reason: string } {
+  try {
+    return { ok: true, budget: JSON.parse(run.budget) };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `its stored budget could not be read (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
 }
 
 /**

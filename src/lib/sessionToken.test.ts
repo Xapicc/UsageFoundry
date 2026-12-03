@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import {
   SESSION_TTL_MS,
@@ -89,11 +90,40 @@ test("garbage is refused rather than thrown on", async () => {
 
 test("an empty signing key verifies nothing", async () => {
   // Unreachable while the gate returns early on an empty token, and the one
-  // case where a mistake would make every forged cookie valid at once. Web
-  // Crypto refuses to import a zero-length HMAC key, so the guard is what
-  // stands between a caller that passed "" and a thrown request.
+  // case where a mistake would make every forged cookie valid at once. PBKDF2
+  // derives a key from an empty password without complaint, so the guard is
+  // the only thing between a caller that passed "" and a key anybody can
+  // derive — on both sides: nothing verifies under it, and nothing is minted.
   const cookie = await mintSessionCookie(newSessionId(), NOW + 1000, TOKEN);
   assert.equal(await readSessionCookie(cookie, "", NOW), null);
+  await assert.rejects(mintSessionCookie(newSessionId(), NOW + 1000, ""), /empty key/);
+});
+
+/** HMAC-SHA256 keyed by the token itself: one guess at it, as cheap as it gets. */
+const hmacUnderToken = (payload: string, key: string) =>
+  createHmac("sha256", key).update(payload).digest("base64url");
+
+test("a captured cookie cannot be checked against a guessed token with one HMAC", async () => {
+  // The cookie's HMAC used to be keyed by UF_AUTH_TOKEN itself, so its payload
+  // and signature let anybody holding one test candidate tokens offline at one
+  // HMAC a guess, with no limiter in the loop. Even the right guess must not
+  // reproduce the signature that way.
+  const cookie = await mintSessionCookie(newSessionId(), NOW + 1000, TOKEN);
+  const payload = cookie.slice(0, cookie.lastIndexOf("."));
+  const signature = cookie.slice(cookie.lastIndexOf(".") + 1);
+  assert.notEqual(signature, hmacUnderToken(payload, TOKEN));
+});
+
+test("a cookie signed with the token itself as the key is refused", async () => {
+  // What every cookie issued before the subkey looks like. They stop working
+  // once, at the upgrade, and that is the whole cost of the change.
+  const id = newSessionId();
+  const exp = String(Math.floor((NOW + SESSION_TTL_MS) / 1000));
+  for (const version of ["v1", "v2"]) {
+    const payload = `${version}.${id}.${exp}`;
+    const forged = `${payload}.${hmacUnderToken(payload, TOKEN)}`;
+    assert.equal(await readSessionCookie(forged, TOKEN, NOW), null, `${version} under the bare token passed`);
+  }
 });
 
 test("Secure follows the request, and the override answers both ways", () => {
