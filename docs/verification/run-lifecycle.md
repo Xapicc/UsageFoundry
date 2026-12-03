@@ -288,8 +288,10 @@
   Under-use burns the cycle cap; cheap use turns completions into questions
   for a person. A task quoting the token ending in one cycle is unmeasured too.
 
-- **No `claude` child has reported `NEEDS_REVIEW` to this app.** Unrendered:
-  the amber badge and glyph, the **Needs review** filter, the reason under the
+- **What a run ended `NEEDS_REVIEW` looks like, and what can be done with it.**
+  One real `claude` child has ended a run so: a Haiku run on 2026-11-09
+  (`dreaming.md`), recorded only as having stopped. Unrendered: the amber
+  badge and glyph, the **Needs review** filter, the reason under the
   state card, the warn log line. Unexercised on a database: freeing the folder,
   continuing the branch, Resume, the bulk pick-ups, Land/Delete/Purge. No
   `docker compose up --build` has been run against it.

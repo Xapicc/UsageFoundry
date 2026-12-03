@@ -24,8 +24,8 @@
 **Track the allowance.** Parses Claude Code's own transcripts (`~/.claude/projects/**/*.jsonl`)
 into exact token volumes and costs, and reads your real utilisation percentage
 from the same first-party endpoint `claude /usage` calls. 5-hour window, weekly
-quota, burn rate, projected exhaustion, and breakdowns by model, project, agent,
-skill and reasoning effort. Beside those five, one reading of what the money was
+quota, burn rate, projected exhaustion, and breakdowns by model, project and
+agent. Beside those three, one reading of what the money was
 spent *carrying* — which tools filled those contexts, in characters rather than
 dollars, since a tool result carries no price of its own.
 
@@ -296,9 +296,13 @@ line**, beside the existing `[usagefoundry] …` prose:
 {"ts":"2026-08-14T09:12:03.114Z","level":"info","event":"run.cycle_finished","run_id":"…","subtype":"success","cost_usd":0.42,"duration_ms":183422}
 ```
 
-Eleven events in all: `run.status`, `run.cycle_started`, `run.cycle_finished`,
-`run.guard_tripped`, `run.guard_unreadable`, `run.error`, `run.sandbox_refusal`,
-`sweep.failed`, `live_guard_tick.failed`, `boot.reconciled`, `http.mutation`.
+The run lifecycle and the server's own work log `run.status`, `run.cycle_started`,
+`run.cycle_finished`, `run.guard_tripped`, `run.guard_unreadable`, `run.error`,
+`run.sandbox_refusal`, `sweep.failed`, `live_guard_tick.failed`, `boot.reconciled`
+and `http.mutation`. Sign-ins and sign-outs, fleet and update presses, webhook
+delivery and the chat's sandbox log events of their own in the same shape; the
+whole set is the event names passed to `opsLog`, `recordOpsEvent` and
+`recordDurableMutation` under `src/`, so grep for those rather than trust a list.
 `run.guard_unreadable` is the guard that refused nothing — a fraction guard with
 no reading to measure against, which the run is not ended on — and it is `info`
 under its own name rather than a `run.guard_tripped` at `warn`, so an alert on
@@ -982,10 +986,13 @@ stops, instead of spending the rest of its cycle cap restating the problem or
 finishing green beside runs that did the job. [docs/runs.md](docs/runs.md) has
 the whole of it. What is unverified is the part that decides it: the ending
 turns entirely on the agent replying `NEEDS_REVIEW` on a line of its own, and
-**no `claude` child has ever produced that token for this app.** The matcher,
-the precedence between it and the other endings, and the workflow-loop stop are
-unit tested; what the wording actually produces in a real agent is reasoned
-from how `DONE` behaved over 251 runs, and reasoned is not measured. It can be
+**one real `claude` child is recorded producing it** — a Haiku run on
+2026-11-09 that stopped on a target it could not build on Linux
+([docs/verification/dreaming.md](docs/verification/dreaming.md)). That shows
+the wording can fire, not how often it fires when it should. The matcher, the
+precedence between it and the other endings, and the workflow-loop stop are
+unit tested; the rest is reasoned from how `DONE` behaved over 251 runs, and
+reasoned is not measured. It can be
 wrong in two directions: an agent that withholds it spends its whole cycle cap
 against the wall exactly as before, and one that reaches for it cheaply turns
 your completions into a queue of questions. The reason the agent gives is the
