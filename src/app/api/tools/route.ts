@@ -1,5 +1,5 @@
 import { toolInventory } from "../../../lib/toolInventory";
-import { jsonMaybeGzipped } from "../../../lib/http";
+import { jsonNoStore } from "../../../lib/http";
 import type { ToolInventoryDTO } from "../../../lib/apiTypes";
 import { readReceipts } from "../../../lib/stacks";
 import { pendingStackRequests, stackRequestDTOs } from "../../../lib/stackRequests";
@@ -44,5 +44,5 @@ export async function GET(req: Request) {
     problems: inventory.problems,
     stackRequests: requests,
   };
-  return jsonMaybeGzipped(req, body, { headers: { "Cache-Control": "no-store" } });
+  return jsonNoStore(body);
 }

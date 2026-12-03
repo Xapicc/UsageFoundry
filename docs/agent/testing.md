@@ -201,7 +201,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 | Test file | Also in |
 |---|---|
 | `canvasGraph.test.ts` |  |
-| `format.test.ts` | [tasks] |
+| `format.test.ts` | [tasks], [sign-in] |
 
 ## [Gate blocks](testing/workflow-gates.md)
 
@@ -383,6 +383,12 @@ Its cases are in `orchestrator.test.ts`; see that file's row above.
 
 Stream parsers and the outbound webhook, the live page, the model decider, the local provider, auth, credentials, config and settings, provider sign-in, the status routes, sign-in limits, the container, the knowledge vault, Dreaming, the toolbar readout, the dashboard's "waiting on you" line, the git-directory watch, the components, stacks and the TokenEconomizer: their sections, with their tables, are in [testing-edges-and-pages.md](testing-edges-and-pages.md), which is this page's last part.
 
+## [Import cycles in `src/lib/`](testing/import-cycles.md)
+
+| Test file | Also in |
+|---|---|
+| `importCycles.test.ts` |  |
+
 ## [Test harnesses: which tests open a database, and how this page is checked](testing/test-harnesses.md)
 
 | Test file | Also in |
@@ -461,5 +467,6 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [local]: testing/local-provider.md
 [review-coverage]: testing/review-coverage.md
 [bodies]: testing/request-bodies-settings-and-run-streams.md
+[sign-in]: testing/sign-in-limits.md
 [gates]: testing/workflow-gates.md
 [land-verify]: testing/land-verify-gate.md

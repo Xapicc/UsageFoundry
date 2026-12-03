@@ -132,7 +132,7 @@ Units that are about no test file in the tree:
 | `knowledge.test.ts` |  |
 | `knowledgeGraph.test.ts` | [harnesses] |
 | `vaultPointer.test.ts` |  |
-| `vaultPointerCredentialSpawn.test.ts` |  |
+| `vaultPointerCredentialSpawn.test.ts` | [cycle] |
 | `vaultSkill.test.ts` |  |
 
 ## [Dreaming](testing/dreaming.md)

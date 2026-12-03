@@ -67,9 +67,8 @@ const RECONCILE_MS = 15_000;
  * bounds. The client replaces a tail on `join`, and drops a tile on `ready`
  * when its run is not named — a run that ended while the connection was down.
  *
- * **Never `jsonMaybeGzipped`, and never any encoding at all**, for the reason
- * the per-run route gives: a deflate buffer holds each frame until the next one
- * pushes it out.
+ * **Never any encoding at all**, for the reason the per-run route gives: a
+ * deflate buffer holds each frame until the next one pushes it out.
  */
 export async function GET(req: Request) {
   const encoder = new TextEncoder();

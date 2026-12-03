@@ -21,11 +21,20 @@ import type { NextConfig } from "next";
  * have not. This is not a full content policy — a script-src for this app would
  * have to cover Next's own inline bootstrap and the pre-paint theme script, and
  * a policy written without measuring that is a blank page.
+ *
+ * `img-src 'self' data:` is the one fetch directive, because an image is the
+ * one request model-written text can make the operator's browser send with no
+ * click: `Markdown` draws an `![](…)`, and a remote URL there carries whatever
+ * a prompt injection put in its query string past every egress limit the
+ * container has. `Markdown`'s `imageSource` already refuses those; this is the
+ * same rule held by the browser, for a renderer that forgets it. Every image
+ * the app draws itself is a file in `public/`, and no code makes a `blob:` URL,
+ * so nothing else is admitted.
  */
 const SECURITY_HEADERS = [
   { key: "Strict-Transport-Security", value: "max-age=31536000" },
   { key: "X-Content-Type-Options", value: "nosniff" },
-  { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+  { key: "Content-Security-Policy", value: "frame-ancestors 'none'; img-src 'self' data:" },
   { key: "X-Frame-Options", value: "DENY" },
   // The run pages carry branch names and folder paths in the URL; a full
   // referrer on any outbound link would hand those to whoever is on the end.

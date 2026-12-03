@@ -154,9 +154,11 @@ export function pluginDirArgs(dirs: readonly string[]): string[] {
 /**
  * Containment, per mount, both phases.
  *
- * This mirrors `resolveInMount` in `orchestrator.ts` rather than calling it:
- * `orchestrator` imports this module for the spawn argv, so importing back
- * would close a cycle. The duplication is deliberate and the two phases are
+ * This mirrors `resolveInMount` in `workspaceFolder.ts` rather than calling it,
+ * because it was written while that function lived in `orchestrator.ts`, which
+ * imports this module for the spawn argv, so calling it would have closed a
+ * cycle. `workspaceFolder.ts` imports nothing back, so that reason is gone; the
+ * duplication stays until someone chooses otherwise, and the two phases are
  * load-bearing exactly as they are there — the lexical check first, so an
  * escape reports as an escape rather than as whatever ENOENT it produces, and
  * again after `realpathSync`, because a symlink inside the root can still point

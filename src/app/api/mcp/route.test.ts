@@ -2850,6 +2850,44 @@ test("a batch answers a member that is not an object in its slot and keeps the r
   assert.deepEqual(replies[1].result, {});
 });
 
+// `req.json()` buffered whatever a capability holder sent — a model running
+// unattended — in the process that runs every agent. A ping padded past the
+// cap is answered before it is read whole, where it used to be answered 200.
+test("a message past the body cap is refused at the read, not parsed", async () => {
+  const { token } = seedRun(HERE);
+  const cap = 4 * 1024 * 1024;
+  const encoder = new TextEncoder();
+  const chunk = new Uint8Array(64 * 1024).fill(0x61);
+  const parts = [encoder.encode('{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"')];
+  for (let sent = 0; sent < 2 * cap; sent += chunk.byteLength) parts.push(chunk);
+  parts.push(encoder.encode('"}}'));
+  let pulled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const next = parts[pulled++];
+      if (next) controller.enqueue(next);
+      else controller.close();
+    },
+  });
+
+  const res = await route.POST(
+    new Request("http://localhost/api/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body,
+      duplex: "half",
+    } as RequestInit),
+  );
+  assert.equal(res.status, 413);
+  const reply = (await res.json()) as RpcError;
+  assert.equal(reply.error.code, -32600);
+  assert.equal(reply.id, null);
+  assert.ok(
+    pulled <= cap / chunk.byteLength + 3,
+    `read ${pulled} of ${parts.length} chunks of a body it had already refused`,
+  );
+});
+
 /**
  * The `initialize` handshake, against the lifecycle rule it must keep: a
  * client ends the connection over a version it does not support, so the
