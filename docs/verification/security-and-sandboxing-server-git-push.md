@@ -49,6 +49,28 @@
   later) was not driven; the image has no such git, and the refusal comes
   before the spawn whatever the version.
 
+- **A repository's own proxy keys reached a credentialed `ls-remote`, and
+  `git()` now refuses one under them, 2026-12-03, git 2.39.5.** Audit M14.
+  In a scratch repository whose `origin` is `https://github.com/o/r.git`, with
+  `GIT_CONFIG_GLOBAL=/dev/null`: a local `remote.origin.proxy` and a local
+  `http.https://github.com.proxy` each sent `CONNECT github.com:443` to a
+  loopback listener, and so did a global `http.proxy` with neither. `git
+  config -z --show-scope --includes --get-regexp` reported a key from a file a
+  local `include.path` names as scope `local`. Through `git()` with a token
+  in its environment, `git.test.ts`' six plants (those two proxies,
+  `http.proxy`, `http.sslVerify=false`, an included `http.sslCAInfo`,
+  `http.proxy` in `config.worktree`) and a planted `push` and `fetch` were
+  refused with no connection, and failed with the check removed from the
+  build. The global proxy still carried an unplanted call. Caveat: as uid
+  1000 in an agent worktree, against a listener and not GitHub, and no press
+  of Deliver or Push was made in a booted image.
+
 ## Not yet verified by hand
 
-None yet.
+- **The refusal on a press in a booted image.** Unmeasured: Deliver and
+  Projects' Push and Fetch, as root with the uid split on, against a
+  repository a run wrote `http.proxy` into. To settle it, in a scratch
+  repository with a GitHub https `origin`, run `git config http.proxy
+  http://127.0.0.1:9` and press Push on `/projects`: the refusal should name
+  `http.proxy`, and `git config --global http.proxy http://127.0.0.1:9` with
+  the local key removed should fail on the proxy instead.

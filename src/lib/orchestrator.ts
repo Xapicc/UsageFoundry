@@ -98,11 +98,17 @@ import {
   type TelemetrySpend,
 } from "./otlp";
 import { parseRunAgent, sessionAgentArgs, type AgentDefinition } from "./agents";
-// The board's half of a run, and the two modules it needs. Both of these import
-// this one back, which is the shape `cycleInvocation.ts` and `notify.ts` already
-// have with it: nothing here is read at module evaluation, only inside
-// `createRun` and `startRun`, so the partial namespace a cycle hands over
-// during load is never the one anything reads.
+// The board's half of a run, and the modules it needs. `chat.ts` imports this
+// one back, so the two share an import cycle: nothing taken from it here is read
+// at module evaluation, only inside `createRun` and `startRun`, so the partial
+// namespace a cycle hands over during load is never the one anything reads.
+// The three task modules do not import this one back and must not:
+// `taskRelease.ts` reads `taskComments.ts`'s `MAX_TASK_COMMENT` as it loads, and
+// when `tasks.ts` imported this module for two folder helpers, a route that
+// entered through `taskComments.ts` reached that read before the constant was
+// set and `next build` failed at random (audit H3). Those helpers live in
+// `workspaceFolder.ts` for that reason, and `importCycles.test.ts` keeps any
+// module outside the remaining cycle from joining it.
 import {
   mintRunCapability,
   removeMcpConfig,
@@ -119,6 +125,8 @@ import {
   updateTask,
 } from "./tasks";
 import { runGaveTasksBack } from "./taskRelease";
+import { describeFolder, realMountPath, resolveWorkspaceFolder } from "./workspaceFolder";
+export { describeFolder, resolveWorkspaceFolder } from "./workspaceFolder";
 import { piMgvault } from "./piMgvault";
 import { enabledPluginDirs, pluginDirArgs } from "./plugins";
 import {
@@ -1569,148 +1577,6 @@ function settleGitDirInBackground(id: string): void {
  */
 function pauseClosedAt(run: RunRow, at: number): Partial<RunRow> {
   return { paused_ms: pausedMsAt(run, at), paused_at: null };
-}
-
-/* ------------------------------------------------------------------ */
-/* Folder validation                                                   */
-/* ------------------------------------------------------------------ */
-
-/**
- * Confine a run to one workspace mount.
- *
- * The folder arrives from an HTTP request and is handed to a process that can
- * write files and run shell commands, so it is resolved to canonical form and
- * checked for containment rather than string-prefixed. `..`, symlinks out of
- * the tree, and absolute escapes all fail this check.
- *
- * Containment is per mount, never against the union: a path being inside *some*
- * mount is checked explicitly by the caller below, and each check still runs
- * both phases against that mount's own root.
- */
-function resolveInMount(
-  mount: WorkspaceMount,
-  input: string,
-): { path: string } | { error: string } {
-  let root: string;
-  try {
-    root = fs.realpathSync(mount.path);
-  } catch {
-    return { error: `Mount "${mount.label}" is not available at ${mount.path}.` };
-  }
-
-  const contained = (p: string) => {
-    const rel = path.relative(root, p);
-    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-  };
-
-  // Check containment on the lexically resolved path first. Doing this before
-  // touching the filesystem means an escape attempt reports "outside the
-  // workspace" rather than whatever ENOENT the bogus path happens to produce.
-  const candidate = path.resolve(root, input);
-  if (!contained(candidate)) {
-    return { error: `Folder is outside the "${mount.label}" mount: ${input}` };
-  }
-
-  let real: string;
-  try {
-    real = fs.realpathSync(candidate);
-  } catch (error) {
-    // Only these two mean nothing is there. A directory on the path that this
-    // server may not search is a folder that may well exist, and "No such
-    // folder" sent the operator looking for one that was where they left it.
-    // The sentences name the input and the errno and never the path the error
-    // carries, which past a link inside the mount is somewhere outside it.
-    const code = error instanceof Error && "code" in error ? String(error.code) : "no errno";
-    if (code === "ENOENT" || code === "ENOTDIR") {
-      return { error: `No such folder in the "${mount.label}" mount: ${input}` };
-    }
-    if (code === "EACCES") {
-      return {
-        error:
-          `Folder in the "${mount.label}" mount cannot be read by this server: ${input} ` +
-          "(permission denied on a directory along its path)",
-      };
-    }
-    return {
-      error: `Folder in the "${mount.label}" mount could not be resolved: ${input} (${code})`,
-    };
-  }
-
-  // Re-check after resolving symlinks: a symlink inside the root can still
-  // point outside it, and only the resolved path reveals that.
-  if (!contained(real)) {
-    return {
-      error: `Folder resolves outside the "${mount.label}" mount: ${input}`,
-    };
-  }
-
-  if (!fs.statSync(real).isDirectory()) {
-    return { error: `Not a directory: ${input}` };
-  }
-  return { path: real };
-}
-
-/**
- * Resolve a folder the UI selected, optionally scoped to a named mount.
- *
- * With a `mountId` the folder must live in that mount and nowhere else. Without
- * one — an absolute path, or a caller that predates mounts — the folder is
- * accepted if any single mount contains it; the per-mount check is unchanged,
- * so this widens *which* roots are legal, not what counts as contained.
- */
-export function resolveWorkspaceFolder(
-  input: string,
-  mountId?: string | null,
-): string {
-  if (mountId) {
-    const mount = mountById(mountId);
-    if (!mount) throw new Error(`No such workspace mount: ${mountId}`);
-    const res = resolveInMount(mount, input);
-    if ("error" in res) throw new Error(res.error);
-    return res.path;
-  }
-
-  let firstError = "";
-  for (const mount of WORKSPACE_MOUNTS) {
-    const res = resolveInMount(mount, input);
-    if (!("error" in res)) return res.path;
-    if (!firstError) firstError = res.error;
-  }
-  throw new Error(firstError || `No such folder in the workspace: ${input}`);
-}
-
-// Mount paths are compared against stored run folders, which were canonicalised
-// at creation time — so the mount side has to be canonical too or a mount
-// reached through a symlink never matches. Only successes are cached: a mount
-// that is temporarily absent should resolve once it appears.
-const realMountPaths = new Map<string, string>();
-
-function realMountPath(mount: WorkspaceMount): string {
-  const cached = realMountPaths.get(mount.id);
-  if (cached !== undefined) return cached;
-  try {
-    const real = fs.realpathSync(mount.path);
-    realMountPaths.set(mount.id, real);
-    return real;
-  } catch {
-    return mount.path;
-  }
-}
-
-/** Split a stored absolute run folder back into (mount, path within it). */
-export function describeFolder(folder: string): {
-  mountId: string | null;
-  mountLabel: string | null;
-  relPath: string;
-} {
-  for (const mount of WORKSPACE_MOUNTS) {
-    const rel = path.relative(realMountPath(mount), folder);
-    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
-      return { mountId: mount.id, mountLabel: mount.label, relPath: rel };
-    }
-  }
-  // A run from a mount that has since been removed or renamed.
-  return { mountId: null, mountLabel: null, relPath: folder };
 }
 
 /* ------------------------------------------------------------------ */

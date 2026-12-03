@@ -9,7 +9,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 
 ## [Path containment, spawn argv and permission modes](security/path-containment-and-spawn-argv.md)
 
-- `resolveInMount()` (`orchestrator.ts`) checks containment on the lexically resolved path **before** touching the filesystem, then **again** after `realpathSync` — a symlink inside the root can still… (was line 11)
+- `resolveInMount()` (`workspaceFolder.ts`) checks containment on the lexically resolved path **before** touching the filesystem, then **again** after `realpathSync` — a symlink inside the root can still… (was line 11)
 - Containment stays **per mount**, while collision detection is deliberately **cross-mount**: `conflictKey`/`overlaps` see two mounts onto one directory as one folder. (was line 12)
 - Worktrees live at `<mountRoot>/.uf-worktrees/<repo>-<slot>` so the unmodified `resolveInMount` validates the agent's cwd. (was line 13)
 - The folder and repository root a run recorded are proved again by every reader that runs git or a child there after creation, not only the slot.

@@ -219,7 +219,10 @@ read — reaches something that is not this run's business.
     each change to a setting that runs a command: `core.fsmonitor`,
     `core.hooksPath`, filter, diff and merge drivers, `diff.external`,
     credential helpers and the other commands fetch and push run, signing
-    programs, pager and editor, aliases and includes. It also lists any hook
+    programs, pager and editor, aliases and includes. It lists one kind of
+    setting that runs nothing, too: any `http.*` key and a remote's `proxy`,
+    which decide where your own https fetch and push connect and whether the
+    certificate is checked. It also lists any hook
     added, changed or made executable, in `.git/hooks` and in the directory a
     `core.hooksPath` your repository already set names, and any change to
     `.git/info/attributes`. That directory is husky's `.husky/_` in the common
@@ -495,14 +498,18 @@ on may do nothing whatever. `docs/verification.md` carries what would settle it.
   not say, and exactly one of it — because any other transport runs a program
   your repository's config can name, with the token in its environment. The
   credential helper is scoped to `https://github.com`, so another host asking
-  for credentials gets none. What none of them overrides is your
-  repository's `http.proxy`, `http.sslVerify` and `http.sslCAInfo`, which
-  still apply to the https push: `http.proxy` sends it through a host the
-  repository names, and `http.sslVerify=false` or an `http.sslCAInfo` it
-  supplies lets that host read the request, token included. A work cycle can
-  write all three into `.git/config`. Before you press Deliver or Push in a
-  repository a run has worked in, `git config --show-origin --get-regexp
-  '^http\.'` shows whether any is set.
+  for credentials gets none. None of them runs while your repository's own
+  configuration (`.git/config`, `config.worktree`, or a file either includes)
+  sets any `http.*` key or a remote's `proxy`: `http.proxy` would send the
+  https push through a host the repository names, and `http.sslVerify=false`
+  or an `http.sslCAInfo` it supplies would let that host read the request,
+  token included, and a work cycle can write all of them. The press is
+  refused with the keys named; `git config --show-origin --get-regexp
+  '^(http|remote)\.'` lists them. The same settings in your global or
+  system git configuration are honoured, so a proxy this host needs to reach
+  GitHub belongs there, and so does a harmless key such as `http.postBuffer`
+  if the press should run with it. A key written in the moment between that
+  read and the push is not caught.
 - *Which* token a work cycle gets is chosen from the repository it is working
   in. `UF_GITHUB_TOKENS` maps a folder to a credential; a run in that folder
   gets that one and no other, and a folder no entry names falls back to

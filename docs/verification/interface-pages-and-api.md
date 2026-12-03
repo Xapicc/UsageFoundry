@@ -189,6 +189,19 @@ What `npm run smoke-pages` has drawn of the dashboard (`/`) is in
   mid-line costs 1.4 s in `BLOCK_ID` (and in `CLOSING_HASHES` on a heading),
   and a URL followed by 120 KB of `)` costs 89 ms in `trimUrlTail`.
 
+- **Next 15.5.29 drops a route handler's `Content-Encoding`, 2026-12-03.**
+  Standalone builds of `4a0707ea`'s source on each lockfile, a throwaway
+  install, `GET /api/usage`
+  with the bearer and `accept-encoding: gzip`. On 15.5.24 the answer carried
+  `content-encoding: gzip` and `content-length: 981`. On 15.5.29 it carried
+  neither, with the gzip bytes (`\037\213`) still in the body, so Node's
+  `fetch` handed back binary from `.text()` and `npm run smoke-pages` died in
+  `JSON.parse`. The cause is the new `FORBIDDEN_HEADERS` in Next's
+  `sendResponse`. With `jsonMaybeGzipped` deleted, `/api/usage` (3,090 bytes),
+  `/api/runs` and `/api/settings` answer plain JSON that parses, and the smoke
+  pass is 144/144. **Caveat:** the size cost was not re-measured on a live
+  install. The figures in the 15.5.23 entry above are the last ones taken.
+
 ## Not yet verified by hand
 
 - **No after-change payload from the 2026-08-23 pass has been read from a

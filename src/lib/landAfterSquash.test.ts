@@ -212,6 +212,23 @@ describe("landing a branch again after a squash", () => {
     );
   });
 
+  it("runs no trailer command the repository's config names when it merges past the squash", async () => {
+    // `trailer.<x>.command` runs on every `git commit --trailer`, and a work
+    // cycle can write `.git/config` (audit H1, measured on 2.39.5).
+    const c = await squashedLinkA("merged-planted");
+    git(c.repo, "revert", "--no-edit", "HEAD");
+    const b = linkB("merged-planted", c);
+    const marker = path.join(root, "merged-planted-trailer-command.ran");
+    git(c.repo, "config", "trailer.x.command", `touch '${marker}'; echo planted`);
+
+    const landed = await land.landRun(b, "merge");
+
+    assert.equal(landed.ok, true, landed.ok ? "" : landed.reason);
+    assert.equal(fs.existsSync(marker), false, "a planted trailer command ran");
+    const object = git(c.repo, "cat-file", "commit", "HEAD");
+    assert.equal(object.slice(object.indexOf("\n\n") + 2), `Merge branch '${c.branch}'\n\nUF-Run: ${b}\n`);
+  });
+
   it("refuses to land, and lands nothing, when the target has since conflicted with the new link", async () => {
     // The control that the base moved rather than the check going away: a
     // conflict in the file the new link did touch is still a conflict.
