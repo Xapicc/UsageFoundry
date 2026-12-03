@@ -205,6 +205,7 @@ import {
 // the words the run page already uses for every other span.
 import { fmtDuration, shortId } from "./format";
 import { isJsonObject, jsonKind } from "./http";
+import { modelRefusal } from "./modelCatalogue";
 import {
   RUN_PROVIDER_LABEL,
   pausedMsAt,
@@ -5492,6 +5493,34 @@ export function createRun(input: CreateRunInput): RunRow {
 
   const policy = normalizePolicy(input.budget);
   const settings = getSettings();
+
+  // The agent's model is held to the list here, at the door every run ends at,
+  // because no door before it asks: the registry stores any id, and the form,
+  // `propose_run` and `modelOnList` check only the run's own model. Asked only
+  // where the agent's is the model frozen, since a run's own outranks it.
+  const model = frozenRunModel(
+    input.model,
+    input.provider,
+    settings.defaultModel,
+    settings.codexDefaultModel,
+    input.agent?.model,
+  );
+  const withoutAgent = frozenRunModel(
+    input.model,
+    input.provider,
+    settings.defaultModel,
+    settings.codexDefaultModel,
+  );
+  const agentModelRefusal =
+    model !== withoutAgent ? modelRefusal(settings.modelCatalogue, model) : null;
+  if (agentModelRefusal) {
+    throw new Error(
+      `A run started as the “${input.agent?.name}” agent runs on that agent's ` +
+        `model when it names none of its own. ${agentModelRefusal} Or change ` +
+        `the agent's model under Agents.`,
+    );
+  }
+
   const id = randomUUID();
   const now = Date.now();
 
@@ -5567,13 +5596,7 @@ export function createRun(input: CreateRunInput): RunRow {
         id,
         folder,
         prompt,
-        frozenRunModel(
-          input.model,
-          input.provider,
-          settings.defaultModel,
-          settings.codexDefaultModel,
-          input.agent?.model,
-        ),
+        model,
         // No `?? "claude"`, unlike the model above: the model has a settings
         // default to fall back to (one per provider; `frozenRunModel` says why
         // neither crosses), and a provider nobody named is a question
