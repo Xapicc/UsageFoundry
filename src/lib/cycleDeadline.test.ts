@@ -405,3 +405,139 @@ describe("a work cycle with a background sub-agent in a long tool call", () => {
     assert.equal(recordedInterrupt(id)?.kind, "deadline");
   });
 });
+
+/**
+ * A stub CLI that starts one grandchild and writes its pid to `pidFile`, then
+ * either exits on its own or waits to be signalled.
+ *
+ * The grandchild is spawned without `detached`, so it is in the cycle's own
+ * process group, which is where an agent's backgrounded build, test runner or
+ * dev server is. It ignores `SIGINT` and `SIGTERM` when `stubborn` is set, so
+ * only a `SIGKILL` to the group ends it, and it gives itself 30 seconds as the
+ * backstop `HANGS` has, so a failing run does not leak it into the machine.
+ * `holdsPipes` decides whether it inherits the cycle's stdout and stderr: when it
+ * does, `close` never fires and the cycle settles on `exit` plus the grace; when
+ * it does not, `close` fires the moment the leader goes.
+ */
+function leavesAGrandchild(opts: {
+  pidFile: string;
+  holdsPipes: boolean;
+  stubborn: boolean;
+  leaderExits: boolean;
+}): string[] {
+  const grandchild =
+    (opts.stubborn ? "process.on('SIGINT', () => {}); process.on('SIGTERM', () => {});" : "") +
+    "setTimeout(() => process.exit(7), 30000);";
+  return [
+    "-e",
+    "const { spawn } = require('node:child_process');" +
+      "const fs = require('node:fs');" +
+      `const c = spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], ` +
+      `{ stdio: ${opts.holdsPipes ? "'inherit'" : "'ignore'"} });` +
+      // Written once the grandchild has had time to install its handlers, so a
+      // signal the test sends after reading the file meets them.
+      "setTimeout(() => fs.writeFileSync(process.argv[1], String(c.pid)), 300);" +
+      (opts.leaderExits ? "setTimeout(() => process.exit(0), 500);" : "setTimeout(() => process.exit(9), 30000);"),
+    opts.pidFile,
+  ];
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function pidFrom(file: string): Promise<number> {
+  for (let waited = 0; waited < 5_000; waited += 20) {
+    if (fs.existsSync(file) && fs.readFileSync(file, "utf8") !== "") {
+      return Number(fs.readFileSync(file, "utf8"));
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error(`the stub never wrote its grandchild's pid to ${file}`);
+}
+
+/**
+ * That nothing a work cycle started is still running when the cycle settles.
+ *
+ * The fault is two agents in one working tree. `runIteration` settling is the
+ * moment the run loop hands the folder and the checkout slot to whatever is
+ * queued behind it, and the kill ladder's later rungs asked whether the CLI was
+ * still *registered* — which `finish` undid the moment the CLI exited — so a
+ * grandchild that outlived the leader was never signalled again: by a Stop whose
+ * `SIGINT` it ignored, or by anything at all after a cycle that ended on its own.
+ * A real child for the reason the rest of this file uses one: the subject is
+ * what the kernel's process group does, and a stubbed emitter has no group.
+ */
+describe("a work cycle that leaves a process behind", () => {
+  it("ends it when the CLI exits on its own", { timeout: 20_000 }, async () => {
+    const id = insertRun();
+    const pidFile = path.join(root, `grandchild-${++seq}.pid`);
+    let grandchild = 0;
+    try {
+      const res = await orchestrator.runIteration(
+        id,
+        workspace,
+        leavesAGrandchild({ pidFile, holdsPipes: true, stubborn: false, leaderExits: true }),
+        orchestrator.selectCycleAdapter(null),
+        launcher(),
+        false,
+        60_000,
+        () => {},
+        false,
+      );
+      grandchild = await pidFrom(pidFile);
+      assert.equal(res.exitCode, 0, "the stub's own exit, not a kill, ended the cycle");
+      assert.equal(
+        alive(grandchild),
+        false,
+        "the cycle settled — handing its folder on — with a process it started still running",
+      );
+      const said = orchestrator
+        .runEvents(id)
+        .events.filter((e) => e.kind === "log")
+        .map((e) => String(e.payload.message ?? ""));
+      assert.ok(
+        said.some((m) => /left running in its process group/.test(m)),
+        "a process killed on the run's behalf must be on the run's log",
+      );
+    } finally {
+      if (grandchild && alive(grandchild)) process.kill(grandchild, "SIGKILL");
+    }
+  });
+
+  it("ends one that ignored the Stop's signals", { timeout: 30_000 }, async () => {
+    const id = insertRun();
+    const pidFile = path.join(root, `grandchild-${++seq}.pid`);
+    let grandchild = 0;
+    try {
+      const cycle = orchestrator.runIteration(
+        id,
+        workspace,
+        leavesAGrandchild({ pidFile, holdsPipes: false, stubborn: true, leaderExits: false }),
+        orchestrator.selectCycleAdapter(null),
+        launcher(),
+        false,
+        60_000,
+        () => {},
+        false,
+      );
+      grandchild = await pidFrom(pidFile);
+      orchestrator.stopRun(id);
+      const res = await cycle;
+      assert.equal(res.exitCode, -1, "the Stop, not the stub, ended the cycle");
+      assert.equal(
+        alive(grandchild),
+        false,
+        "a process that ignored SIGINT outlived the Stop, because the ladder's " +
+          "later rungs asked about the CLI rather than about its group",
+      );
+    } finally {
+      if (grandchild && alive(grandchild)) process.kill(grandchild, "SIGKILL");
+    }
+  });
+});

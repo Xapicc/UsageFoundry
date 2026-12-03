@@ -159,6 +159,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - Which guards bind while the CLI sits idle waiting, under `between-cycles`, and which do not — measured where the table says so, otherwise read from code.
 - While a background sub-agent is running, the silence deadline is the larger of the configured one and the default 120 minutes, because a sub-agent inside one tool call prints nothing and a deadline set for the main thread cannot tell that from a hang.
 - When a cycle ends with background tasks the CLI stopped, the next cycle's prompt says so, names them, and gives their output files.
+- When a cycle settles, whatever its CLI left running in the cycle's process group is ended first, and only then are the folder and slot handed on.
 - What this does not do.
 
 ## [Outbound notifications](run-lifecycle/notifications.md)
