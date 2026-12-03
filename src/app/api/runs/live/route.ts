@@ -3,7 +3,7 @@ import { telemetrySpendSince } from "@/lib/otlp";
 import { readCodexCycle } from "@/lib/codexRollout";
 import { contextOccupancy } from "@/lib/contextSamples";
 import { contextForTile } from "@/lib/liveStream";
-import { jsonMaybeGzipped } from "@/lib/http";
+import { NextResponse } from "next/server";
 import { parseRunAgent } from "@/lib/agents";
 import { getLocalSignIn } from "@/lib/localProvider";
 import { resolveLiveModel } from "@/lib/format";
@@ -24,8 +24,7 @@ export const dynamic = "force-dynamic";
  * readings and not events. The run page draws the same split — its row and its
  * context on a 3s poll, its log over SSE — and a reading on a poll corrects
  * itself on the next one, where a reading pushed down a stream is only as good
- * as the last frame that arrived. It also keeps the figures compressible, which
- * a stream must never be.
+ * as the last frame that arrived.
  *
  * What it costs, per running run per poll: one indexed aggregate over
  * `otlp_requests` (the query the live-guard tick already makes for that run),
@@ -37,7 +36,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   const runs = activeRuns().filter((r) => r.status === "running");
   const body: LiveRunsDTO = { runs: runs.map(liveRun) };
-  return jsonMaybeGzipped(req, body);
+  return NextResponse.json(body);
 }
 
 function liveRun(r: RunRow): LiveRunDTO {

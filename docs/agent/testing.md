@@ -382,6 +382,12 @@ Its cases are in `orchestrator.test.ts`; see that file's row above.
 
 Stream parsers and the outbound webhook, the live page, the model decider, the local provider, auth, credentials, config and settings, provider sign-in, the status routes, sign-in limits, the container, the knowledge vault, Dreaming, the toolbar readout, the dashboard's "waiting on you" line, the git-directory watch, the components, stacks and the TokenEconomizer: their sections, with their tables, are in [testing-edges-and-pages.md](testing-edges-and-pages.md), which is this page's last part.
 
+## [Import cycles in `src/lib/`](testing/import-cycles.md)
+
+| Test file | Also in |
+|---|---|
+| `importCycles.test.ts` |  |
+
 ## [Test harnesses: which tests open a database, and how this page is checked](testing/test-harnesses.md)
 
 | Test file | Also in |

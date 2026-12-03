@@ -179,6 +179,8 @@ function isExtUrl(value: string | null): boolean {
 
 /**
  * The class of command a configuration key runs, or null when it runs none.
+ * `http` is the one class that runs nothing: it is where a fetch or push over
+ * https connects and whether it checks who answered.
  *
  * Section and variable compare case-insensitively and the subsection exactly,
  * as git does; the subsection is everything between the first and last dot,
@@ -221,6 +223,7 @@ export function commandClassOf(key: string, value: string | null): CommandClass 
     case "remote":
       if (subsection === null) return variable === "pushdefault" && isExtUrl(value) ? "remote" : null;
       if (["uploadpack", "receivepack", "vcs"].includes(variable)) return "remote";
+      if (variable === "proxy" || variable === "proxyauthmethod") return "http";
       return (variable === "url" || variable === "pushurl") && isExtUrl(value) ? "remote" : null;
     case "branch":
       return subsection !== null &&
@@ -296,6 +299,12 @@ export function commandClassOf(key: string, value: string | null): CommandClass 
       return subsection === null && variable === "path" ? "include" : null;
     case "includeif":
       return subsection !== null && variable === "path" ? "include" : null;
+    case "http":
+      // Runs nothing, and is here for where it sends a connection: a proxy
+      // the repository names gets the operator's https push, token included,
+      // and `sslVerify`/`sslCAInfo` decide whether that host can read it. The
+      // whole section, as `git()`'s credentialed refusal reads it (audit M14).
+      return "http";
     default:
       return null;
   }
