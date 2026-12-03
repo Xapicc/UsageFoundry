@@ -20,19 +20,32 @@ import { jsonRequest } from "./jsonRequest";
  * it lands on the same branch as a refusal the server explained — the branch
  * the caller already reports. What stays here is the chat's own shape, since
  * the page reads the thread straight off the answer.
+ *
+ * `waiting` is the one part of an answer that is neither: the approve route
+ * answers 200 when it decided some cards and left others pending — a start of
+ * a saved workflow that `startWorkflow` refused for now — and a result that
+ * kept only the thread would have the page clear its selection over a card
+ * that did nothing, with the reason in a system note further up the thread.
+ * Empty on every other route, which send none.
  */
+export interface WaitingProposal {
+  title: string;
+  /** Why it was not started, in the server's sentence. */
+  reason: string;
+}
+
 export type ChatRequestResult =
-  | { ok: true; chat?: ChatDTO }
+  | { ok: true; chat?: ChatDTO; waiting: WaitingProposal[] }
   | { ok: false; error: string | null };
 
 export async function chatRequest(
   url: string,
   body?: unknown,
 ): Promise<ChatRequestResult> {
-  const result = await jsonRequest<{ chat?: ChatDTO }>(url, {
-    method: "POST",
-    body,
-  });
+  const result = await jsonRequest<{ chat?: ChatDTO; waiting?: WaitingProposal[] }>(
+    url,
+    { method: "POST", body },
+  );
   if (!result.ok) return { ok: false, error: result.error };
-  return { ok: true, chat: result.data.chat };
+  return { ok: true, chat: result.data.chat, waiting: result.data.waiting ?? [] };
 }

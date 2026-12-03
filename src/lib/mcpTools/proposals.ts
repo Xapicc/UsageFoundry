@@ -28,6 +28,9 @@ import {
   getWorkflow,
   listWorkflows,
   normalizeWorkflowInput,
+  planWorkflowRunProposal,
+  proposedWorkflowRunBlob,
+  type WorkflowFolder,
 } from "../workflows";
 import {
   describeSchedule,
@@ -57,6 +60,7 @@ import { providerTerminusRefusal } from "../budget";
 import { getLocalSignIn } from "../localProvider";
 import { RUN_PROVIDER_LABEL, RUN_PROVIDERS, type RunProviderDTO } from "../apiTypes";
 import { mountById } from "../config";
+import { isJsonObject, jsonKind } from "../http";
 import { currentTaskKnowledge, readTaskLinks } from "../tasks";
 import { rivalContinuation } from "../proposalContinuation";
 import { nonStringArg, nonStringEntry, text } from "./common";
@@ -64,7 +68,8 @@ import { PROPOSABLE_BLOCK_KINDS } from "./chat";
 
 /**
  * The writes a chat turn may propose and the operator approves by hand: a run,
- * a workflow, a schedule, a question, a template — and nothing that starts.
+ * a workflow, a schedule, a start of a saved workflow, a question, a template
+ * — and nothing that starts.
  *
  * Beside the route that serves them rather than in it: a route file may export
  * only its HTTP methods, `runtime` and `dynamic` — `next build`'s route type
@@ -95,12 +100,12 @@ function modelArgument(raw: unknown): string | null {
 }
 
 /**
- * What replacing `superseded` with a card that saves something does to the
+ * What replacing `superseded` with a card that is not a run does to the
  * cards still waiting to start after it, as a sentence to append to the tool's
  * reply — or "" when none is.
  *
- * Told rather than refused. Turning a run card into a workflow or a schedule is
- * the correction `supersedes` exists for, and a refusal would only make the
+ * Told rather than refused. Turning a run card into a workflow, a schedule or
+ * a start of a saved workflow is the correction `supersedes` exists for, and a refusal would only make the
  * model re-point every sibling before it may make it — while nothing about a
  * sibling left pointing here is unsafe, since the click refuses it by name
  * rather than starting it unchained, which is the direction that fails safe.
@@ -110,7 +115,7 @@ function modelArgument(raw: unknown): string | null {
 function strandedDependents(
   chatId: string,
   superseded: ChatProposalRow | null,
-  kind: "workflow" | "schedule",
+  kind: "workflow" | "schedule" | "workflow-run",
 ): string {
   const label = superseded?.spec_id;
   if (!label) return "";
@@ -119,11 +124,17 @@ function strandedDependents(
   );
   if (waiting.length === 0) return "";
   const named = waiting.map((p) => `“${p.title}” (id ${p.id})`).join(", ");
-  const saves = kind === "workflow" ? "a graph" : "a schedule";
+  // `unresolvedDependency`'s two wordings, for its reason: a card that starts
+  // a saved workflow does start agents, so "saves rather than starts" would be
+  // false of it.
+  const instead =
+    kind === "workflow-run"
+      ? "presses Run on a saved workflow rather than starting one run"
+      : `saves ${kind === "workflow" ? "a graph" : "a schedule"} rather than starting a run`;
   return (
     ` ${named} ${waiting.length === 1 ? "is" : "are"} set to start after ` +
-    `"${label}", which this replaces: approving this saves ${saves} rather ` +
-    "than starting a run, so the operator's click will refuse " +
+    `"${label}", which this replaces: approving this ${instead}, ` +
+    "so the operator's click will refuse " +
     `${waiting.length === 1 ? "it" : "them"}. Re-propose ` +
     `${waiting.length === 1 ? "it" : "each"} with supersedes and a dependsOn ` +
     "that names a run proposal, or none."
@@ -279,6 +290,14 @@ export function proposeWorkflow(args: Record<string, unknown>, chatId: string) {
 
   const known = currentKnowledge();
   const parsed = normalizeWorkflowInput(
+    // No `variables`, and there is no argument on this tool that could carry
+    // one: a chat cannot propose an input declaration. Two things rest on
+    // that. A workflow that declares none has no placeholders, so `{{x}}` in a
+    // task written here is saved as that literal text rather than becoming a
+    // field Run asks for. And `propose_workflow_run` refuses a workflow with no
+    // inputs, so a graph this tool wrote cannot be started by a second card:
+    // it gains an input only when a person opens it in the editor and saves
+    // one.
     { name, graph: { nodes: blocks, edges }, instanceBudget: null },
     known,
   );
@@ -555,6 +574,204 @@ export function proposeSchedule(args: Record<string, unknown>, chatId: string) {
 }
 
 /**
+ * Record one proposal to press Run on a saved workflow, refusing anything
+ * approval would refuse.
+ *
+ * The chat writes two things and nothing else: the text of the inputs the
+ * workflow declares, and which of the folders a person saved on it this press
+ * works in. Both are frozen on the row, because the card spells them out. The
+ * workflow is an id read live at the click, and every block, template, guard,
+ * fan-out cap and workflow-wide limit a start runs under is the saved
+ * workflow's — there is no argument here that reaches one, and
+ * `WorkflowTrigger` has no field one could arrive in.
+ *
+ * **A workflow that declares no inputs is refused**, and that is what lets
+ * this tool exist beside `propose_workflow`. Approving a graph the chat wrote
+ * saves it and starts nothing, so that a person opens it and presses Run: two
+ * human decisions behind every number in it. A tool that could start any saved
+ * workflow would let the chat write a graph on one card and start it on the
+ * next, and the second decision would be a tick in a list. A chat-written
+ * graph can never declare an input — `proposeWorkflow` passes no `variables` —
+ * so a workflow with one is by construction a workflow a person edited and
+ * saved in the editor, which is the decision that was to be kept.
+ *
+ * `values` is refused unless it is an object whose every member is a string,
+ * by the member's name: each one is pasted into an unattended agent's
+ * instructions, and a list or a number read as text is "1,2" or
+ * "[object Object]" in a prompt with nothing said. It is required rather than
+ * read as empty when absent, `propose_run`'s rule for a folder: an omitted
+ * field is not the answer "every saved default", and `{}` is how that answer
+ * is given on purpose.
+ *
+ * Everything else is `planWorkflowRunProposal`'s, the function the card and
+ * the click ask, so the three cannot disagree. A second waiting card for the
+ * same workflow is **not** refused, unlike a schedule's: two starts with
+ * different values or folders are two pieces of work, and two that would share
+ * a folder are settled at the click, where `startWorkflow` starts the first
+ * and leaves the second waiting.
+ */
+export function proposeWorkflowRun(args: Record<string, unknown>, chatId: string) {
+  const notString = nonStringArg(args, "workflowId", "supersedes");
+  if (notString) return notString;
+
+  if (!isJsonObject(args.values)) {
+    return text(
+      '"values" has to be an object giving the text for each input by its ' +
+        "name from list_workflows — {} to take every saved default; got " +
+        `${args.values === undefined ? "nothing" : jsonKind(args.values)}.`,
+      true,
+    );
+  }
+  const sent: Array<[string, string]> = [];
+  for (const [name, value] of Object.entries(args.values)) {
+    // `null` included, which `nonStringArg` reads as "not given": here that
+    // would hand the input its saved default under a call that sent something
+    // else for it.
+    if (typeof value !== "string") {
+      return text(
+        `"values" holds the text for each input, so "${name}" has to be a ` +
+          `string; got ${jsonKind(value)}.`,
+        true,
+      );
+    }
+    sent.push([name, value]);
+  }
+  // `Object.fromEntries` and not assignment onto `{}`, which drops a key
+  // called `__proto__` into the prototype setter: kept as an own property,
+  // the plan refuses it by name as an input the workflow does not declare.
+  const values: Record<string, string> = Object.fromEntries(sent);
+
+  // A choice among the workflow's saved folders and never a path: read here
+  // only for its shape, and held to the saved list by `chooseFolder` inside
+  // the plan below. Absent and `null` both mean no choice was made, which is
+  // an answer only for a workflow that saves at most one.
+  let folder: WorkflowFolder | null = null;
+  if (args.folder !== undefined && args.folder !== null) {
+    if (!isJsonObject(args.folder)) {
+      return text(
+        `"folder" has to be an object when it is given; got ${jsonKind(args.folder)}.`,
+        true,
+      );
+    }
+    const notFolderString = nonStringEntry("folder", args.folder, "mountId", "folder");
+    if (notFolderString) return notFolderString;
+    const { mountId, folder: within } = args.folder;
+    if (typeof mountId !== "string" || typeof within !== "string") {
+      return text(
+        '"folder" names one of the workflow\'s saved folders by its "mountId" ' +
+          'and "folder", exactly as list_workflows gives them; one of the two ' +
+          "is missing.",
+        true,
+      );
+    }
+    folder = { mountId, folder: within };
+  }
+
+  const workflowId = String(args.workflowId ?? "").trim();
+  const workflow = workflowId ? getWorkflow(workflowId) : null;
+  if (!workflow) {
+    return text(`No workflow with id "${workflowId}". Call list_workflows.`, true);
+  }
+
+  const plan = planWorkflowRunProposal(
+    { workflow_run: proposedWorkflowRunBlob({ workflowId: workflow.id, values, folder }) },
+    workflow,
+  );
+  // The name goes here and not on the refusal: the model named the workflow by
+  // id, and the plan's own sentences are also a card's line and a thread
+  // note's, which already lead with it.
+  if (!plan.ok) {
+    return text(`${plan.reason} Nothing was proposed for “${workflow.name}”.`, true);
+  }
+
+  const supersedesRef = String(args.supersedes ?? "").trim() || null;
+  let superseded: ChatProposalRow | null = null;
+  if (supersedesRef !== null) {
+    const found = supersedeTarget(listProposals(chatId), supersedesRef);
+    if (!found.ok) return text(found.message, true);
+    superseded = found.target;
+  }
+
+  const pending = pendingProposals(chatId).filter((p) => p.id !== superseded?.id);
+  if (pending.length >= MAX_PENDING_PROPOSALS) {
+    return text(pendingLimitMessage(pending.length), true);
+  }
+
+  const namedInputs = Object.keys(values);
+  const input: ProposalInput = {
+    kind: "workflow-run",
+    templateId: null,
+    // The workflow's own name, `proposeSchedule`'s choice and for its reason:
+    // the card's badge and the decided row say what kind it is.
+    title: workflow.name,
+    // What the chat wrote and nothing resolved: this text is frozen with the
+    // row, and a default is the workflow's to change. It is what
+    // `list_proposals` and a search of past proposals read; the card draws
+    // the values off the blob.
+    task:
+      namedInputs.length > 0
+        ? namedInputs.map((name) => `${name}: ${values[name].trim()}`).join("\n")
+        : "No input written: each is left as the workflow saves it.",
+    promptOverride: null,
+    // Null although a folder may be chosen: these two columns are a run
+    // proposal's own workspace, and the choice here is an entry on the
+    // workflow's saved list, which the blob holds.
+    mountId: null,
+    folder: null,
+    workflowRun: proposedWorkflowRunBlob({
+      workflowId: workflow.id,
+      values,
+      // The folder as resolved, so a workflow saving exactly one freezes that
+      // one rather than "whichever is the only one at the click".
+      folder: plan.folder,
+    }),
+    // `proposeWorkflow`'s reason: no id argument, so the only label this card
+    // carries is one handed over from the card it replaced.
+    specId: null,
+  };
+
+  const written = superseded
+    ? createProposalReplacing(chatId, input, superseded.id)
+    : { ok: true as const, proposal: createProposal(chatId, input) };
+  if (!written.ok) {
+    return text(
+      `${written.reason} You named "${supersedesRef}", and nothing was ` +
+        "proposed — not this start, and no change to that one.",
+      true,
+    );
+  }
+
+  // `fromDefault` says the chat did not send the input, not that a default
+  // exists: an optional one saved without a default resolves to nothing, and
+  // calling that "its saved default" tells the model a person typed text.
+  const unsent = plan.inputs.filter((i) => i.fromDefault);
+  const defaulted = unsent.filter((i) => i.value !== "").map((i) => i.name);
+  const empty = unsent.filter((i) => i.value === "").map((i) => i.name);
+  return text(
+    `Proposed starting “${workflow.name}” (id ${written.proposal.id}) with ` +
+      (namedInputs.length > 0
+        ? `the text you wrote for ${namedInputs.join(", ")}`
+        : "no input written by you") +
+      (defaulted.length > 0
+        ? `, and its saved default for ${defaulted.join(", ")}`
+        : "") +
+      (empty.length > 0 ? `, and ${empty.join(", ")} left empty` : "") +
+      (plan.folder
+        ? `, in ${mountById(plan.folder.mountId)?.label ?? plan.folder.mountId}` +
+          (plan.folder.folder ? `/${plan.folder.folder}` : " (mount root)")
+        : "") +
+      ". Nothing starts until the operator approves it. Approving presses " +
+      "Run on the workflow as it is saved at that moment: its blocks, guards " +
+      "and limits are its own, and the card shows the operator every value " +
+      "in full." +
+      (superseded
+        ? ` It replaces “${superseded.title}”, which is no longer waiting.`
+        : "") +
+      strandedDependents(chatId, superseded, "workflow-run"),
+  );
+}
+
+/**
  * Record what the chat wants to know, and tell it plainly that it is done.
  *
  * The tool result is the second place — after the description — where "this
@@ -702,7 +919,8 @@ export function askOperator(args: Record<string, unknown>, chatId: string) {
 
 /**
  * What a `supersedes` argument names, refusing it by name where it names
- * nothing. Shared by both proposal tools, because the argument is shared.
+ * nothing. Shared by every proposal tool that takes one, because the argument
+ * is shared.
  *
  * Refused rather than dropped, which is `agentId`'s rule and matters more here:
  * a supersede the model believes it made and this route quietly ignored is the
@@ -727,7 +945,7 @@ function supersedeTarget(
   };
 }
 
-/** One sentence, shared by both proposal tools, because the limit is shared. */
+/** One sentence, shared by every proposal tool, because the limit is shared. */
 function pendingLimitMessage(count: number): string {
   return (
     `This chat already has ${count} proposals waiting for approval, which is ` +
@@ -1103,6 +1321,18 @@ export function proposeRun(args: Record<string, unknown>, chatId: string, decisi
       return text(
         `This replaces "${on}", so it cannot also start after it. Drop it from ` +
           "dependsOn, or propose the two separately.",
+        true,
+      );
+    }
+    // A card that starts a saved workflow holds a label the way the two below
+    // do, by inheriting it, and is refused under `unresolvedDependency`'s own
+    // words for it: approving it does start agents, a whole graph of them,
+    // and no one run an edge could name.
+    if (target.kind === "workflow-run") {
+      return text(
+        `"${on}" is a proposal to start a saved workflow: approving it presses ` +
+          "Run on that workflow rather than starting one run, so nothing can " +
+          "start after it. Name a run proposal, or drop it from dependsOn.",
         true,
       );
     }

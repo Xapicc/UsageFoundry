@@ -947,6 +947,19 @@ describe("planApprovalBatch", () => {
     assert.doesNotMatch(reason, /Approve them together/);
   });
 
+  it("refuses a label a workflow-run card holds without saying it saves something", () => {
+    // The fourth kind starts agents, so the sentence the other two share would
+    // be false of it: what is true is that it starts a graph and no one run.
+    const steps = planApprovalBatch(
+      [p("b", [after("a")])],
+      new Map([["a", { kind: "workflow-run", status: "pending", runId: null }]]),
+    );
+    assert.equal(created(steps).length, 0);
+    const reason = refusal(steps, "b")!.reason;
+    assert.match(reason, /is a proposal to start a saved workflow: approving it presses Run/);
+    assert.doesNotMatch(reason, /saves|Approve them together/);
+  });
+
   it("cascades a refusal to everything behind it, naming the one in front", () => {
     const steps = planApprovalBatch(
       [p("a", [after("ghost")]), p("b", [after("a")]), p("c", [after("b")])],
@@ -1004,6 +1017,8 @@ describe("decisionNote", () => {
     failed: [],
     saved: 0,
     scheduled: 0,
+    startedWorkflows: 0,
+    waiting: [],
     decided: 0,
     foreign: 0,
   };
@@ -1068,6 +1083,50 @@ describe("decisionNote", () => {
       failed: [{ title: "Nightly sweep", reason: "No limit.", kind: "schedule" }],
     });
     assert.match(note, /Could not schedule .Nightly sweep.: No limit\./);
+  });
+
+  it("counts a started workflow apart from a queued run, a saved graph and a schedule", () => {
+    // A press of Run is a whole graph of agents: "queued 1 run(s)" understates
+    // it, and "saved" or "scheduled" says nothing is working when something is.
+    const note = decisionNote({ ...nothing, started: 1, saved: 1, startedWorkflows: 2 });
+    assert.match(note, /Approved and queued 1 run\(s\)\./);
+    assert.match(note, /Saved 1 workflow\(s\)\. Nothing is running/);
+    assert.match(note, /Started 2 workflow\(s\) with the inputs proposed\./);
+    assert.equal(
+      decisionNote({ ...nothing, startedWorkflows: 1 }),
+      "Started 1 workflow(s) with the inputs proposed. Each is a press of Run " +
+        "on the workflow as saved, under its own blocks and limits.",
+    );
+  });
+
+  it("says a workflow that could not start yet is still waiting, and why", () => {
+    const busy = "Another press of “Triage” is still working in Main/repo.";
+    const note = decisionNote({
+      ...nothing,
+      started: 1,
+      waiting: [{ title: "Triage", reason: busy }],
+    });
+    assert.match(
+      note,
+      /Could not start .Triage. yet: Another press of .Triage. is still working in Main\/repo\. It is still waiting — approve it again/,
+    );
+    assert.doesNotMatch(note, /Nothing was/);
+  });
+
+  it("calls a click that only left cards waiting a click that approved nothing", () => {
+    // Nothing moved: the card is as pending as it was. Without the lead the
+    // note reads as a report of something done to it.
+    const note = decisionNote({ ...nothing, waiting: [{ title: "Triage", reason: "Busy." }] });
+    assert.match(note, /^Nothing was approved\. Could not start .Triage. yet: Busy\. It is still waiting/);
+  });
+
+  it("says a workflow-run card failed for good could not be started, with no 'yet'", () => {
+    const note = decisionNote({
+      ...nothing,
+      failed: [{ title: "Triage", reason: "The workflow was deleted.", kind: "workflow-run" }],
+    });
+    assert.match(note, /Could not start .Triage.: The workflow was deleted\./);
+    assert.doesNotMatch(note, /yet|still waiting|Nothing was/);
   });
 });
 

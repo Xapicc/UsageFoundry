@@ -3,13 +3,18 @@ import { instanceBudgetIsOff, type InstanceBudgetPolicy } from "./budget";
 import { getProposal, markProposal } from "./chat";
 import { db } from "./db";
 import { fmtDateTimeInZone } from "./format";
+import { variableDisplayName } from "./apiTypes";
 import { mayWriteDataDir } from "./serverLock";
 import {
   blocksReportingNoCost,
+  chooseValues,
+  emptiedTaskBlock,
   chooseFolder,
   reportsNoCostClause,
   withChosenFolder,
+  withVariables,
   type WorkflowGraph,
+  type WorkflowVariable,
 } from "./workflowGraph";
 import { currentSnapshot } from "./orchestrator";
 import { newWorkPaused } from "./settings";
@@ -588,15 +593,35 @@ export function decideSchedule(ctx: ScheduleContext): ScheduleDecision {
  * default and easy to lift, where the reverse is not: a branch that reached a
  * remote has been read by everyone who can see it.
  *
+ * **And a workflow that asks for an input it saves no default for is
+ * refused**, which is not about money either. A press of Run stops at such an
+ * input until somebody types it; a schedule's press sends no values at all and
+ * takes each input's default, so a required one without a default is a
+ * question put to nobody. `startWorkflow` refuses that press on its own, and
+ * a fire refused there is recorded window after window on a schedule that can
+ * never start — so it is said here, at the door, with the two ways out. An
+ * optional input with no default is let through: its placeholder is filled
+ * with nothing, which is what saving it optional means.
+ *
+ * **Unless that nothing is the whole of a block's task.** A block whose task
+ * is only placeholders for inputs that save no default has no task under a
+ * schedule's press, and `startWorkflow` refuses that press too, window after
+ * window. So the defaults are resolved here exactly as the fire resolves them
+ * — `chooseValues` with nothing sent, then `withVariables` — and the filled
+ * graph is asked the fire's own question, rather than a second reading of
+ * which inputs matter that could let through what the fire refuses.
+ *
  * Checked at creation, where there is an error channel and a person, and again
- * at every fire, because clearing the budget — or adding a block — on the
- * workflow afterwards is one edit away and nothing about that edit knows a
- * schedule exists.
+ * at every fire, because clearing the budget — or adding a block or an input —
+ * on the workflow afterwards is one edit away and nothing about that edit
+ * knows a schedule exists.
  */
 export function scheduleRefusal(workflow: {
   name: string;
   instanceBudget: InstanceBudgetPolicy;
   graph: Pick<WorkflowGraph, "nodes">;
+  /** Absent reads as none declared, as on a workflow saved before inputs. */
+  variables?: readonly WorkflowVariable[];
 }): string | null {
   if (instanceBudgetIsOff(workflow.instanceBudget)) {
     return (
@@ -634,6 +659,42 @@ export function scheduleRefusal(workflow: {
       "branches and opens pull requests, and a schedule presses Run with nobody " +
       "there to look at what is being published. Run it by hand, or take the " +
       "deliver block out."
+    );
+  }
+  const unanswered = (workflow.variables ?? []).find(
+    (variable) => variable.required && variable.defaultValue.trim() === "",
+  );
+  if (unanswered) {
+    return (
+      `“${workflow.name}” asks for “${variableDisplayName(unanswered)}” at ` +
+      "every press of Run and saves no default for it, and a schedule presses " +
+      "Run with nobody there to type one. Save a default for that input, or " +
+      "make it optional."
+    );
+  }
+  // Only where inputs are declared: with none there is nothing to fill in, and
+  // a task that is empty as saved is the save door's refusal, not this one's.
+  const declared = workflow.variables ?? [];
+  if (declared.length === 0) return null;
+  const defaults = chooseValues(declared, null);
+  if (!defaults.ok) {
+    // What is left once the sentence above has answered for a required input:
+    // a default past the bound, on a row no save door wrote.
+    return (
+      `“${workflow.name}” cannot start on its saved defaults, which are all ` +
+      `a schedule gives it: ${defaults.reason}`
+    );
+  }
+  // No edges: the question is about each block's own text.
+  const emptied = emptiedTaskBlock(
+    withVariables({ nodes: workflow.graph.nodes, edges: [] }, defaults.values),
+  );
+  if (emptied) {
+    return (
+      `“${workflow.name}” would start “${emptied.name}” with no task: every ` +
+      "input its task uses is saved without a default, and a schedule presses " +
+      "Run with nobody there to type one. Save a default for one of them, or " +
+      "edit the block so its task says something around the placeholder."
     );
   }
   return null;
@@ -1332,7 +1393,7 @@ export type ScheduleProposalPlan =
  */
 export function planScheduleProposal(
   proposal: { schedule: string | null },
-  workflow: Pick<Workflow, "id" | "name" | "instanceBudget" | "graph"> | null,
+  workflow: Pick<Workflow, "id" | "name" | "instanceBudget" | "graph" | "variables"> | null,
   now: number,
 ): ScheduleProposalPlan {
   const stored = proposedScheduleOf(proposal);

@@ -1931,6 +1931,36 @@ export const MAX_WORKFLOW_NODES = 25;
 export const MAX_FAN_OUT = 10;
 
 /**
+ * How many inputs one workflow may declare.
+ *
+ * Every one is a field a person fills in at each press of Run, so the bound is
+ * on what the Run control can ask before it stops being a short form and
+ * becomes the editor again. Here rather than in `workflowGraph.ts` because the
+ * editor and the Run control hold a person to the same number the server does.
+ */
+export const MAX_WORKFLOW_VARIABLES = 12;
+
+/**
+ * The longest name an input may be declared under. It is typed again inside
+ * every placeholder that uses it, so it is kept to what reads as one word in a
+ * block's task.
+ */
+export const MAX_VARIABLE_NAME = 40;
+
+/** The longest label Run shows above an input's field: one line, as a block's name is. */
+export const MAX_VARIABLE_LABEL = 80;
+
+/**
+ * The longest value one input may carry, a saved default included.
+ *
+ * A value is pasted into a block's task once for every placeholder that names
+ * it, and that task goes to an agent on every work cycle, so an unbounded one
+ * is billed context nobody chose a size for. 8,000 characters holds a pasted
+ * issue or a stack trace, which is what the field is for, and not a file.
+ */
+export const MAX_VARIABLE_VALUE_CHARS = 8000;
+
+/**
  * The most files one slice on a local block may name. A sanity bound, not a
  * measured one: the prompt aims at `MAX_SLICE_FILES_AIM`, and 6 only keeps a
  * list from being the whole repository. Unmeasured; tune after the experiment.
@@ -2478,6 +2508,44 @@ export interface WorkflowFolderDTO {
   label: string;
 }
 
+/**
+ * One free-text input a workflow asks for at Run, as it is saved.
+ *
+ * Code calls these variables and the pages call them inputs: `WorkflowInput`
+ * is already the name of the save form's own type.
+ */
+export interface WorkflowVariableDTO {
+  /** What a placeholder names it by, `{{name}}`. Case-sensitive, unique on the workflow. */
+  name: string;
+  /** What Run shows above the field. `""` shows the name instead. */
+  label: string;
+  /** Whether a press of Run is refused while its value is empty. */
+  required: boolean;
+  /** What a press that sends nothing for it gets, and all a schedule ever gets. `""` is none. */
+  defaultValue: string;
+}
+
+/**
+ * What an input is called wherever a person reads it: its label, or its name
+ * when it was saved without one. One function so a refusal, the Run control
+ * and the instance page cannot name the same input two ways.
+ */
+export function variableDisplayName(
+  variable: Pick<WorkflowVariableDTO, "name" | "label">,
+): string {
+  return variable.label || variable.name;
+}
+
+/**
+ * The value one press of Run resolved for one input. `label` is copied at the
+ * press, so the instance page reads as it did then after the workflow is edited.
+ */
+export interface WorkflowVariableValueDTO {
+  name: string;
+  label: string;
+  value: string;
+}
+
 /** A press of Run that would be refused, and the earlier press it is refused on account of. */
 export interface WorkflowStartRefusalDTO {
   /** The saved folder a press against would be refused, or null when none are saved. */
@@ -2499,6 +2567,11 @@ export interface WorkflowDTO {
    * schedule uses. Empty on a workflow whose blocks each name their own.
    */
   folders: WorkflowFolderDTO[];
+  /**
+   * The inputs Run asks for, in saved order, which is the order it asks in.
+   * Empty on a workflow that declares none, whose Run asks nothing.
+   */
+  variables: WorkflowVariableDTO[];
   createdAt: number;
   updatedAt: number;
   /**
@@ -2540,7 +2613,7 @@ export interface WorkflowDTO {
  * job — a shared shape whose `nodes` had silently become optional would be
  * wrong on the page that draws the canvas and correct nowhere it was checked.
  *
- * Three fields are absent rather than clipped, and a node's body is why. A node
+ * The graph's fields are absent rather than clipped, and a node's body is why. A node
  * holds a task prompt, so the graph is nearly the whole response: measured over
  * two saved workflows, `nodes` was 28,934 bytes of 30,290, `edges` 513 and
  * `instanceBudget` 156. Neither reader opens any of them — the list prints a
@@ -2553,7 +2626,13 @@ export interface WorkflowDTO {
  */
 export type WorkflowListItemDTO = Omit<
   WorkflowDTO,
-  "nodes" | "edges" | "instanceBudget" | "scheduleRefusal" | "folders" | "startRefusals"
+  | "nodes"
+  | "edges"
+  | "instanceBudget"
+  | "scheduleRefusal"
+  | "folders"
+  | "variables"
+  | "startRefusals"
 > & {
   /** How many blocks the saved graph holds. Both lists print exactly this. */
   nodeCount: number;
@@ -2873,6 +2952,12 @@ export interface WorkflowInstanceDTO {
    * could press it, and reads `workflow`.
    */
   origin: "workflow" | "schedule";
+  /**
+   * Whether this press was the approval of a chat's card: the operator
+   * pressed, and the text of the inputs below was written by a model. False
+   * for a press typed on the workflow's page and for a schedule's.
+   */
+  proposedByChat: boolean;
   /** When the halt closed the door — not when the last child died. */
   stoppedAt: number | null;
   /**
@@ -2899,6 +2984,12 @@ export interface WorkflowInstanceDTO {
   instanceBudget: InstanceBudgetDTO;
   /** The saved folder this press of Run chose, or null if it chose none. */
   chosenFolder: WorkflowFolderDTO | null;
+  /**
+   * What this press of Run resolved for each input the workflow declared then,
+   * in declared order. Empty when it declared none. A record: the blocks
+   * already hold these values in their task text.
+   */
+  variableValues: WorkflowVariableValueDTO[];
   /**
    * What its blocks have spent together.
    *
@@ -4755,6 +4846,51 @@ export interface ProposedScheduleDTO {
   refusal: string | null;
 }
 
+/**
+ * What a proposal to start a saved workflow would start it with, as the card
+ * has to state it.
+ *
+ * The values the chat wrote and the folder it chose are the row's own and
+ * frozen; the workflow's name, its inputs' labels and their saved defaults are
+ * read live, because the workflow is a handle the operator can open. So
+ * `values` is every input the workflow declares **as this click would resolve
+ * it** — a default the chat left alone included — because each one is pasted
+ * into an unattended agent's instructions and a card that showed only what the
+ * chat typed would leave the rest to be found out from the run.
+ */
+export interface ProposedWorkflowRunDTO {
+  workflowId: string;
+  /** Null when the workflow has since been deleted, which approval refuses. */
+  workflowName: string | null;
+  /**
+   * The saved folder this start works in, with the picker's words for it, or
+   * null for a workflow that saves none to choose from.
+   */
+  folder: { mountId: string; folder: string; label: string } | null;
+  /**
+   * Each declared input in declared order. `label` is "" where the workflow
+   * saves none, and `variableDisplayName` is what a reader is shown.
+   * `fromDefault` marks a value the chat did not write: the workflow's saved
+   * default, which a person typed in the editor — or `""`, where the input is
+   * optional and saves none, which is no default and must not be drawn as one.
+   *
+   * Where approval would be refused, and on a card already decided, this is
+   * what the chat wrote and nothing resolved: a refused card still shows the
+   * text its refusal is about, and a decided one is not re-read against a
+   * workflow that may have been edited since.
+   */
+  values: Array<{ name: string; label: string; value: string; fromDefault: boolean }>;
+  /**
+   * Whether the workflow sets no limit for a whole press of Run, read live.
+   * Approving this card is that press, so a card that starts a graph nothing
+   * bounds has to be able to say so. False on a card already decided, which is
+   * asked nothing of the live workflow, and where the workflow has gone.
+   */
+  limitOff: boolean;
+  /** Why approving would be refused as things stand, or null. */
+  refusal: string | null;
+}
+
 export interface ChatProposalDTO {
   id: string;
   createdAt: number;
@@ -4762,9 +4898,10 @@ export interface ChatProposalDTO {
    * What approving this does. `run` queues a run; `workflow` **saves** a
    * workflow and starts nothing — the press of Run is still the operator's;
    * `schedule` puts a saved workflow on a recurrence, so it starts itself later
-   * with nobody present.
+   * with nobody present; `workflow-run` presses Run on a workflow a person
+   * saved, with the input values on the card, so its agents start at the click.
    */
-  kind: "run" | "workflow" | "schedule";
+  kind: "run" | "workflow" | "schedule" | "workflow-run";
   /** Null when the proposal runs under the operator's default guard set. */
   templateId: string | null;
   /** Null when there is no template, or when it has since been deleted. */
@@ -4878,8 +5015,14 @@ export interface ChatProposalDTO {
   dependsOn: Array<{ label: string; edge: "on-success" | "on-finish" | "on-failure"; continueBranch: boolean }>;
   /** A workflow proposal's blocks. Empty on a run proposal. */
   blocks: ProposedBlockDTO[];
-  /** A schedule proposal's recurrence and target. Null on the other two kinds. */
+  /** A schedule proposal's recurrence and target. Null on every other kind. */
   schedule: ProposedScheduleDTO | null;
+  /**
+   * A workflow-run proposal's target, folder and input values. Null on every
+   * other kind, and on a row whose record of them cannot be read — which the
+   * card draws as a refusal, because approval refuses it.
+   */
+  workflowRun: ProposedWorkflowRunDTO | null;
   /**
    * `superseded` is the chat having replaced this card with a corrected one,
    * and — like a superseded question — it is not a failure and should not read
@@ -4889,10 +5032,18 @@ export interface ChatProposalDTO {
   status: "pending" | "approved" | "rejected" | "failed" | "superseded";
   runId: string | null;
   /**
-   * The workflow an approved workflow proposal saved, or the one an approved
-   * schedule proposal scheduled. Never a run.
+   * The workflow an approved workflow proposal saved, the one an approved
+   * schedule proposal scheduled, or the one an approved workflow-run proposal
+   * started. Never a run.
    */
   workflowId: string | null;
+  /**
+   * The press of Run an approved workflow-run proposal made, by instance id,
+   * and null on every other row. With `workflowId` it is the page that shows
+   * what the approval started — so it is null too once that record has gone,
+   * which deleting the workflow takes with it: an id here is a link.
+   */
+  instanceId: string | null;
   /**
    * The proposal that replaced this one, by id, or null where none did.
    *

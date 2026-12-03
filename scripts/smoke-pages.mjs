@@ -1446,6 +1446,13 @@ async function seed(baseUrl, headers, workspace) {
     maxIterations: 1,
     budget: {},
   });
+  // One input, named in the block's task because an input no block uses is
+  // refused at save. It is what puts three cards under the four assertions that
+  // a workflow without one never draws: the Run page's Inputs, the editor's
+  // populated "Inputs asked at Run" and the instance's Inputs. The default is
+  // longer than a 390px line so the value wraps where it is printed, and the
+  // run below sends no values, so the instance is started with that default —
+  // the request a schedule makes.
   const workflow = await sendJSON("POST", baseUrl, "/api/workflows", headers, {
     name: "Smoke pass workflow",
     graph: {
@@ -1453,13 +1460,22 @@ async function seed(baseUrl, headers, workspace) {
         {
           id: "n1",
           name: "Block one",
-          task: "Seeded by the smoke pass.",
+          task: "Seeded by {{source}}.",
           mountId: "workspace",
           path: "project",
         },
       ],
       edges: [],
     },
+    variables: [
+      {
+        name: "source",
+        label: "What seeded this",
+        required: true,
+        defaultValue:
+          "the smoke pass, which opens every page in two skins at two widths and spawns nothing",
+      },
+    ],
   });
   const instance = await sendJSON("POST", baseUrl, `/api/workflows/${workflow.workflow.id}/run`, headers, {});
   // Carries a project, because the task page's folder picker draws a second

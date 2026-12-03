@@ -102,6 +102,41 @@ each start runs under and any schedule this one replaces. A paused schedule stay
 paused. If the workflow loses its budget before you click, the card says approval
 will be refused, and it is.
 
+**It can propose starting a workflow you saved, with its inputs filled in.**
+If a [workflow](workflows.md#inputs-filled-in-at-run) asks for inputs at Run,
+the chat can write them for you. Ask for *"start the triage workflow for issue
+12"* and you get a card marked **start workflow**. It names the workflow, the
+saved folder it would work in, and every input in full. An input the chat did
+not write is marked *saved default*, so you can tell your own text from the
+chat's. If the workflow has no workflow-wide limit, the card says so.
+
+**Approving that card is you pressing Run**, and its agents start at the
+click. The workflow starts exactly as it is saved: its blocks, templates,
+guards and limits are its own, and the chat can set none of them. All the chat
+wrote is text, which goes into the blocks' tasks and standing instructions and
+nowhere else, and a choice among the folders you saved. The press is listed on
+the workflow's page like any other, marked "you, from a chat proposal", and its
+instance page shows the inputs it was started with.
+
+Three things are refused, and the card says so before you click:
+
+- **A workflow with no inputs.** The chat can only propose starting one that
+  asks for some. This keeps the rule above intact: a workflow the chat wrote
+  has no inputs until you open it in the editor and add one, so the chat can
+  never write a graph on one card and start it on the next. For any other
+  workflow, press Run on its own page.
+- **A workflow with a deliver block.** It pushes branches and opens pull
+  requests, and a tick in a list is not where a publish is agreed to.
+- **Values or a folder that no longer fit.** If the workflow is edited or
+  deleted while the card waits, so that an input the card names is gone, a
+  required one has no value or the chosen folder is no longer saved, approval
+  is refused and the card is marked failed.
+
+One more case is not a failure. If the workflow cannot start *right now* — an
+earlier press is still working in that folder, a window is past the workflow's
+limit, the install limit is reached — the card **stays waiting** and the page
+says why. Approve it again once that has cleared.
+
 The other places runs start without a click are a schedule you approved and a
 workflow's [orchestrator block](workflows.md#a-block-that-decides-what-to-run),
 and neither is this gate switched off. Both are the same gate moved. For a block,
@@ -153,8 +188,9 @@ is told to send you there rather than run `git push` itself, which the token in
 its environment would otherwise let it do.
 
 The one tool that is narrower than the rest is `get_run_diff`, which returns
-**patch text** and only for the runs this conversation proposed (for a workflow
-block: the runs of its own instance). A capability token *is* its holder's
+**patch text** and only for the runs this conversation proposed, including the
+runs of a workflow it proposed starting (for a workflow block: the runs of its
+own instance). A capability token *is* its holder's
 identity, so nothing on the server can tell the chat's own turn from an agent
 that read the token out of the config file of a turn in flight — and where a
 work cycle is confined to the folder it started in, an unscoped `get_run_diff`

@@ -14,6 +14,17 @@ The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one top
 - One saved graph may run against more than one folder, and every folder it may work in is one a person saved on it.
 - Two presses of one workflow run at the same time only when they share no folder — an authorisation rule, since it decides where unattended agents work side by side.
 
+## [Workflow inputs](workflows-and-schedules/workflow-inputs.md)
+
+- A workflow that declares no input has no placeholders at all, and that is what keeps every graph saved before inputs startable.
+- Once one input is declared, a placeholder that names no input and an input no block names are both refused at save.
+- A placeholder is read in a run or orchestrator block's task and standing instructions and nowhere else, so a value reaches no command, no folder, no guard and no model.
+- A value that was sent beats the saved default, an empty one included, and a name the workflow does not declare is refused rather than dropped.
+- A press carries a choice among saved folders and strings for declared inputs, and a member of `values` that is not a string is refused by its name.
+- Values are pasted once, at `startWorkflow`, into the graph the instance copies, in one pass with a function as the replacement.
+- A press whose values leave a block with no task is refused before anything exists, by a sentence that names the inputs.
+- The instance records what a press resolved and which chat card made it, and neither is a new value of `runs.origin`.
+
 ## [What planInstanceStep decides for an edge](workflows-and-schedules/instance-step-verdicts.md)
 
 - A block that emits nothing blocks what is behind it, and that is a decision rather than a fallout.
@@ -82,6 +93,7 @@ The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one top
 - The zone is stored with the schedule, and an unknown one is refused rather than replaced.
 - One timer per process, `globalThis`-pinned, lazily started and stopped.
 - A schedule can now start an instance that stops at a gate with nobody present, and nothing on the schedule card bounds that.
+- A schedule sends no values, so each input takes its saved default, and a workflow those defaults cannot start is refused at the door.
 
 ## [Loop blocks and their sections](workflows-and-schedules/loop-sections.md)
 

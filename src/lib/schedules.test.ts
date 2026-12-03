@@ -13,7 +13,7 @@ import {
   type ScheduleContext,
   type ScheduleSpec,
 } from "./schedules";
-import type { WorkflowNode } from "./workflowGraph";
+import type { WorkflowNode, WorkflowVariable } from "./workflowGraph";
 
 /**
  * The decision a schedule makes, and only that.
@@ -610,6 +610,60 @@ describe("scheduleRefusal", () => {
     assert.match(reason, /Nightly/);
     assert.match(reason, /Block 1/);
     assert.match(reason, /deliver block/);
+  });
+
+  describe("an input nobody is there to type", () => {
+    const limited = { ...off, maxInstanceCostUSD: 5 };
+    const input = (over: Partial<WorkflowVariable> = {}): WorkflowVariable => ({
+      name: "issue",
+      label: "Issue link",
+      required: true,
+      defaultValue: "",
+      ...over,
+    });
+    // A block with a task of its own, where the fixtures above cast one away:
+    // the question a fire asks reads the text the inputs are pasted into.
+    const told = (task: string) => ({
+      nodes: [{ id: "n0", name: "Block 0", kind: "run", task, promptOverride: null } as WorkflowNode],
+    });
+    const askingOf = (task: string, ...variables: WorkflowVariable[]) =>
+      scheduleRefusal({ name: "Nightly", instanceBudget: limited, graph: told(task), variables });
+    const asking = (...variables: WorkflowVariable[]) => askingOf("Fix {{issue}} today.", ...variables);
+
+    it("refuses a required input that saves no default, naming the workflow and the input", () => {
+      const reason = asking(input({ name: "branch", label: "", required: false }), input());
+      assert.ok(reason);
+      assert.match(reason, /^“Nightly” asks for “Issue link”/);
+      assert.match(reason, /Save a default for that input, or make it optional/);
+      // By its name when it was saved without a label.
+      assert.match(asking(input({ label: "" })) ?? "", /asks for “issue”/);
+    });
+
+    it("allows a required input that saves a default, which is what the fire is given", () => {
+      assert.equal(asking(input({ defaultValue: "the oldest open issue" })), null);
+    });
+
+    it("allows an optional input with no default, and a workflow that declares none", () => {
+      assert.equal(asking(input({ required: false })), null);
+      assert.equal(asking(), null);
+    });
+
+    it("refuses defaults that leave a block with no task, which every fire would be refused for", () => {
+      // An optional input with no default passes the sentence above, and
+      // `startWorkflow` then refuses the press the schedule makes: the task
+      // was only its placeholder. Unasked here, that is a schedule saved, shown
+      // as active and refused window after window.
+      const reason = askingOf("{{ issue }}", input({ required: false }));
+      assert.ok(reason, "a schedule no fire of which can start was let through");
+      assert.match(reason, /^“Nightly” would start “Block 0” with no task/);
+      assert.match(reason, /a schedule presses Run with nobody there to type one/);
+      // The two ways out the sentence names both clear it.
+      assert.equal(
+        askingOf("{{issue}}", input({ required: false, defaultValue: "the oldest open issue" })),
+        null,
+      );
+      assert.equal(askingOf("Triage the board. {{issue}}", input({ required: false })), null);
+    });
   });
 });
 

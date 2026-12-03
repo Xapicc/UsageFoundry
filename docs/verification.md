@@ -53,6 +53,7 @@ measurement under *Verified* and cut the item down to what is still open.
 | Workflows and schedules | [workflows-and-schedules-loop-pick-ups.md](verification/workflows-and-schedules-loop-pick-ups.md) — picking a stopped loop up, an in-folder tail that leaves the folder dirty, and the local plan-implement-check-review-merge line |
 | Workflows and schedules | [workflows-and-schedules-general.md](verification/workflows-and-schedules-general.md) — the canvas, instances, schedules, and a loop's region, link and board stop, review blocks |
 | Workflows and schedules | [workflows-and-schedules-folders.md](verification/workflows-and-schedules-folders.md) — one workflow against several saved folders, and two presses of it at once |
+| Workflows and schedules | [workflows-and-schedules-inputs.md](verification/workflows-and-schedules-inputs.md) — the free-text inputs a press of Run fills in, on the editor, the Run page, the instance and a schedule |
 | Concurrency and ownership | [concurrency-and-ownership.md](verification/concurrency-and-ownership.md) |
 | Isolation and landing | [isolation-and-landing.md](verification/isolation-and-landing.md) |
 | Isolation and landing | [isolation-and-landing-slot-context.md](verification/isolation-and-landing-slot-context.md): which `CLAUDE.md` and memory files a run in a slot loads from the directories above it |

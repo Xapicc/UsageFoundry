@@ -1890,6 +1890,371 @@ test("propose_workflow replacing a run card a sibling waits for says so in its r
   assert.doesNotMatch(quiet.text, /set to start after/);
 });
 
+/**
+ * A saved workflow for `propose_workflow_run` to name, through the save
+ * route's own normalizer so the graph is one a person could have saved.
+ */
+async function savedWorkflow(over: {
+  task?: string;
+  variables?: unknown[];
+  folders?: unknown[];
+}): Promise<{ id: string; name: string }> {
+  const { createWorkflow, currentKnowledge, normalizeWorkflowInput } = await import(
+    "../../../lib/workflows"
+  );
+  const parsed = normalizeWorkflowInput(
+    {
+      name: `Triage ${randomUUID()}`,
+      graph: {
+        nodes: [
+          {
+            id: "a",
+            name: "Fix",
+            mountId: MOUNT,
+            folder: "RepoOne",
+            task: over.task ?? "Fix {{issue}} on {{branch}}.",
+            // A workflow that saves folders is refused unless a block follows
+            // the choice, so the one block does wherever the fixture saves any.
+            ...(over.folders ? { followsChosenFolder: true } : {}),
+          },
+        ],
+        edges: [],
+      },
+      instanceBudget: null,
+      folders: over.folders,
+      variables: over.variables,
+    },
+    currentKnowledge(),
+  );
+  if (!parsed.ok) throw new Error(`fixture refused at the door: ${parsed.error}`);
+  return createWorkflow(parsed.value);
+}
+
+const ISSUE = { name: "issue", label: "Issue link", required: true, defaultValue: "" };
+const BRANCH = { name: "branch", label: "", required: false, defaultValue: "main" };
+
+/**
+ * `propose_workflow_run` is the one tool on this surface whose card, once
+ * approved, starts a whole graph, and what it carries there is text for
+ * agents nobody watches and a folder to work in. So each thing the click would
+ * refuse, and each argument that would reach a prompt as something other than
+ * the text a model sent, is refused at the door with no row written.
+ */
+test("propose_workflow_run refuses what approval would refuse, by name, and writes no card", async () => {
+  const { token, proposals } = proposingChat();
+  const workflow = await savedWorkflow({ variables: [ISSUE, BRANCH] });
+  const bare = await savedWorkflow({ task: "Fix the build." });
+  const twoFolders = await savedWorkflow({
+    variables: [ISSUE, BRANCH],
+    folders: [
+      { mountId: MOUNT, folder: "RepoOne" },
+      { mountId: MOUNT, folder: "RepoTwo" },
+    ],
+  });
+  const good = { workflowId: workflow.id, values: { issue: "#12" } };
+
+  // A deliver block, put straight onto the row: the save door's rules for one
+  // (a predecessor in a checkout of its own) are not what is asked here, and
+  // the plan reads the stored graph as the click does.
+  const { getWorkflow, updateWorkflow } = await import("../../../lib/workflows");
+  const publishing = await savedWorkflow({ variables: [ISSUE, BRANCH] });
+  const stored = getWorkflow(publishing.id)!;
+  updateWorkflow(publishing.id, {
+    ...stored,
+    graph: {
+      nodes: [...stored.graph.nodes, { ...stored.graph.nodes[0], id: "push", name: "Publish", kind: "deliver", task: "" }],
+      edges: [],
+    },
+  });
+
+  for (const [args, refusal] of [
+    // A value read as text would be "1,2" or "[object Object]" in a prompt.
+    [{ workflowId: workflow.id }, /^"values" has to be an object .* got nothing\./],
+    [{ ...good, values: null }, /^"values" has to be an object .* got null\./],
+    [{ ...good, values: "issue=#12" }, /^"values" has to be an object .* got a string\./],
+    [{ ...good, values: ["#12"] }, /^"values" has to be an object .* got an array\./],
+    [{ ...good, values: { issue: 12 } }, /so "issue" has to be a string; got a number\./],
+    [{ ...good, values: { issue: ["#12"] } }, /so "issue" has to be a string; got an array\./],
+    [{ ...good, values: { issue: { url: "#12" } } }, /so "issue" has to be a string; got an object\./],
+    // Null is not "leave it at the default": something was sent for it.
+    [{ ...good, values: { issue: "#12", branch: null } }, /so "branch" has to be a string; got null\./],
+    [{ ...good, workflowId: [workflow.id] }, /^"workflowId" has to be a string/],
+    [{ ...good, supersedes: ["x"] }, /^"supersedes" has to be a string/],
+    // Named once, at the end: the model named the workflow by id, and the
+    // refusal itself no longer leads with the name the card's title carries.
+    [
+      { ...good, values: { issue: "#12", isue: "#13" } },
+      /^“isue” is not an input this workflow declares.* Nothing was proposed for “Triage [0-9a-f-]{36}”\.$/,
+    ],
+    // `JSON.parse`, because a literal `{ __proto__: … }` sets a prototype and
+    // sends nothing. Off the wire it is an own property, and a copy that lost
+    // it would propose the start without text the model sent.
+    [
+      { ...good, values: JSON.parse('{"issue":"#12","__proto__":"x"}') as Record<string, string> },
+      /^“__proto__” is not an input this workflow declares/,
+    ],
+    // A publish must not hide behind a card: one tick under "Approve N".
+    [
+      { workflowId: publishing.id, values: { issue: "#12" } },
+      /has a deliver block, “Publish”, which pushes branches and opens pull requests.*its Run is the operator's to press/,
+    ],
+    [{ ...good, values: {} }, /needs a value for “Issue link” before it can start/],
+    [{ ...good, values: { issue: "  " } }, /needs a value for “Issue link” before it can start: it was left empty/],
+    [{ ...good, workflowId: randomUUID() }, /^No workflow with id/],
+    // The restriction the tool rests on: no inputs, no card.
+    [{ workflowId: bare.id, values: {} }, /declares no inputs, and a chat can only propose starting a workflow that asks for some/],
+    // A choice among saved folders and never a path.
+    [{ ...good, folder: "RepoOne" }, /^"folder" has to be an object when it is given; got a string\./],
+    [{ ...good, folder: { mountId: MOUNT } }, /one of the two is missing/],
+    [{ ...good, folder: { mountId: [MOUNT], folder: "RepoOne" } }, /^folder: "mountId" has to be a string/],
+    [{ ...good, folder: { mountId: MOUNT, folder: "RepoOne" } }, /saves no folders to choose from/],
+    [
+      { workflowId: twoFolders.id, values: { issue: "#12" }, folder: { mountId: MOUNT, folder: "RepoThree" } },
+      /main\/RepoThree is not one of the folders saved on this workflow/,
+    ],
+    [{ workflowId: twoFolders.id, values: { issue: "#12" } }, /saved against 2 folders/],
+    [{ ...good, supersedes: "no-such-card" }, /Nothing in this conversation is called "no-such-card"/],
+  ] as const) {
+    const proposed = await callTool(token, "propose_workflow_run", args);
+    assert.equal(
+      proposed.isError,
+      true,
+      `propose_workflow_run took ${JSON.stringify(args)}: ${proposed.text}`,
+    );
+    assert.match(proposed.text, refusal, JSON.stringify(args));
+    assert.equal(proposals(), 0, `a card was written for ${JSON.stringify(args)}`);
+  }
+});
+
+test("propose_workflow_run writes one card that freezes the values and the folder, and the readers show it", async () => {
+  const { chatId, token, proposals } = proposingChat();
+  const workflow = await savedWorkflow({
+    variables: [ISSUE, BRANCH],
+    folders: [{ mountId: MOUNT, folder: "RepoOne" }],
+  });
+
+  // What the model is shown before it fills anything in.
+  const listed = JSON.parse((await callTool(token, "list_workflows", {})).text) as Array<{
+    workflowId: string;
+    variables: unknown;
+  }>;
+  // Each with the sentence its value lands in, which is what the model is
+  // writing into.
+  const usedIn = [{ block: "Fix", excerpt: "Fix {{issue}} on {{branch}}." }];
+  assert.deepEqual(listed.find((w) => w.workflowId === workflow.id)?.variables, [
+    { ...ISSUE, usedIn },
+    { ...BRANCH, usedIn },
+  ]);
+
+  const proposed = await callTool(token, "propose_workflow_run", {
+    workflowId: workflow.id,
+    values: { issue: "https://example.test/issues/12" },
+  });
+  assert.equal(proposed.isError, false, proposed.text);
+  assert.match(proposed.text, /Nothing starts until the operator approves it/);
+  assert.match(proposed.text, /the text you wrote for issue, and its saved default for branch, in Main\/RepoOne/);
+  assert.equal(proposals(), 1);
+
+  const row = db()
+    .prepare("SELECT kind, title, status, workflow_run, workflow_id, instance_id FROM chat_proposals WHERE chat_id = ?")
+    .get(chatId) as Record<string, string | null>;
+  assert.equal(row.kind, "workflow-run");
+  assert.equal(row.title, workflow.name);
+  assert.equal(row.status, "pending");
+  // The target is in the blob; the two settle columns are an approval's to write.
+  assert.equal(row.workflow_id, null);
+  assert.equal(row.instance_id, null);
+  assert.deepEqual(JSON.parse(String(row.workflow_run)), {
+    workflowId: workflow.id,
+    values: { issue: "https://example.test/issues/12" },
+    // The one saved folder, resolved when the card was written.
+    folder: { mountId: MOUNT, folder: "RepoOne" },
+  });
+  // Nothing was started: the card is the whole of what the call did.
+  assert.equal(
+    (db().prepare("SELECT COUNT(*) AS n FROM workflow_instances WHERE workflow_id = ?").get(workflow.id) as { n: number }).n,
+    0,
+  );
+
+  const [card] = JSON.parse((await callTool(token, "list_proposals", {})).text) as Array<
+    Record<string, unknown>
+  >;
+  assert.equal(card.kind, "workflow-run");
+  assert.deepEqual(card.workflowRun, {
+    workflowId: workflow.id,
+    values: { issue: "https://example.test/issues/12" },
+    folder: { mountId: MOUNT, folder: "RepoOne" },
+  });
+  // Nothing was pressed yet, so there is no press to report.
+  assert.equal("instance" in card, false);
+
+  // A correction replaces the card in one call, as the sibling tools' does.
+  const corrected = await callTool(token, "propose_workflow_run", {
+    workflowId: workflow.id,
+    values: { issue: "https://example.test/issues/13", branch: "release" },
+    supersedes: String(card.proposalId),
+  });
+  assert.equal(corrected.isError, false, corrected.text);
+  assert.deepEqual(
+    db().prepare("SELECT status FROM chat_proposals WHERE chat_id = ? ORDER BY rowid").all(chatId),
+    [{ status: "superseded" }, { status: "pending" }],
+  );
+});
+
+test("propose_workflow_run's receipt does not call an input with no default a saved default", async () => {
+  const { token } = proposingChat();
+  const NOTE = { name: "note", label: "", required: false, defaultValue: "" };
+  const workflow = await savedWorkflow({
+    task: "Fix {{issue}} on {{branch}}. {{note}}",
+    variables: [ISSUE, BRANCH, NOTE],
+  });
+  const proposed = await callTool(token, "propose_workflow_run", {
+    workflowId: workflow.id,
+    values: { issue: "#12" },
+  });
+  assert.equal(proposed.isError, false, proposed.text);
+  // `fromDefault` is "the chat did not send it", which for `note` is nothing
+  // at all: a receipt calling that a saved default tells the model a person
+  // typed text that is not there.
+  assert.match(proposed.text, /the text you wrote for issue, and its saved default for branch, and note left empty\./);
+  assert.doesNotMatch(proposed.text, /saved default for branch, note/);
+});
+
+test("list_workflows clips a long default and shows where each input lands, bounded", async () => {
+  const { token } = proposingChat();
+  const long = "Paste of an issue. ".repeat(200).trim();
+  const padding = "word ".repeat(100);
+  const workflow = await savedWorkflow({
+    // Five uses, and prose either side of each, so both bounds are reached.
+    task: Array.from({ length: 5 }, (_, i) => `${padding}Step ${i}: fix {{issue}} now. ${padding}`).join("\n"),
+    variables: [{ ...ISSUE, defaultValue: long }],
+  });
+  const listed = JSON.parse((await callTool(token, "list_workflows", {})).text) as Array<{
+    workflowId: string;
+    variables: Array<{ name: string; defaultValue: string; usedIn: Array<{ block: string; excerpt: string }> }>;
+  }>;
+  const [issue] = listed.find((w) => w.workflowId === workflow.id)!.variables;
+
+  // Twelve inputs at 8,000 characters each, per workflow, is a reply nobody
+  // chose the size of. Clipped, and said to be.
+  assert.ok(issue.defaultValue.length < 500, `the default came back ${issue.defaultValue.length} characters long`);
+  assert.match(issue.defaultValue, /^Paste of an issue\. .*… \[\d+ more characters\]$/);
+
+  assert.equal(issue.usedIn.length, 3, "every use was listed");
+  for (const [i, use] of issue.usedIn.entries()) {
+    assert.equal(use.block, "Fix");
+    assert.match(use.excerpt, new RegExp(`^….*Step ${i}: fix \\{\\{issue\\}\\} now\\. .*…$`));
+    assert.ok(use.excerpt.length < 250, `an excerpt came back ${use.excerpt.length} characters long`);
+  }
+});
+
+test("list_past_proposals clips another conversation's input values as it clips its task", async () => {
+  const author = proposingChat();
+  const workflow = await savedWorkflow({ variables: [ISSUE, BRANCH] });
+  const pasted = "A stack trace. ".repeat(100).trim();
+  const proposed = await callTool(author.token, "propose_workflow_run", {
+    workflowId: workflow.id,
+    values: { issue: pasted, branch: "release" },
+  });
+  assert.equal(proposed.isError, false, proposed.text);
+
+  const reader = proposingChat();
+  const past = JSON.parse(
+    (await callTool(reader.token, "list_past_proposals", { query: workflow.name })).text,
+  ) as { proposals: Array<{ workflowRun: { workflowId: string; values: Record<string, string> } }> };
+  const [seen] = past.proposals;
+  assert.equal(seen.workflowRun.workflowId, workflow.id);
+  assert.equal(seen.workflowRun.values.branch, "release");
+  assert.match(seen.workflowRun.values.issue, /^A stack trace\. .*… \[\d+ more characters\]$/);
+  assert.ok(seen.workflowRun.values.issue.length < 260, "a value came back whole beside a task clipped to 200");
+});
+
+test("list_proposals says what became of a start it proposed, as list_past_proposals does", async () => {
+  const author = proposingChat();
+  const workflow = await savedWorkflow({ variables: [ISSUE, BRANCH] });
+  const proposed = await callTool(author.token, "propose_workflow_run", {
+    workflowId: workflow.id,
+    values: { issue: "#12" },
+  });
+  assert.equal(proposed.isError, false, proposed.text);
+  const { id: proposalId } = db()
+    .prepare("SELECT id FROM chat_proposals WHERE chat_id = ?")
+    .get(author.chatId) as { id: string };
+
+  // The press an approval made, written as `startWorkflow` and
+  // `markProposal` write it; nothing here needs its blocks.
+  const instanceId = randomUUID();
+  db()
+    .prepare(
+      "INSERT INTO workflow_instances (id, workflow_id, workflow_name, graph, created_at, status)" +
+        " VALUES (?, ?, ?, '{\"nodes\":[],\"edges\":[]}', ?, 'failed')",
+    )
+    .run(instanceId, workflow.id, workflow.name, Date.now());
+  db().prepare("UPDATE workflow_instances SET error = 'It could not be built.' WHERE id = ?").run(instanceId);
+  chat.markProposal(proposalId, "approved", { workflowId: workflow.id, instanceId });
+
+  const own = async () =>
+    (JSON.parse((await callTool(author.token, "list_proposals", {})).text) as Array<Record<string, unknown>>)[0];
+  const reader = proposingChat();
+  const elsewhere = async () =>
+    (
+      JSON.parse((await callTool(reader.token, "list_past_proposals", { query: workflow.name })).text) as {
+        proposals: Array<Record<string, unknown>>;
+      }
+    ).proposals[0];
+
+  // A bare id beside "approved" says nothing about a press that failed.
+  const outcome = { instanceId, status: "failed", liveRuns: 0, error: "It could not be built." };
+  assert.deepEqual((await own()).instance, outcome);
+  assert.deepEqual((await elsewhere()).instance, outcome);
+
+  // Deleting the workflow takes its instances with it, and the id on the row
+  // then names nothing.
+  const { deleteWorkflow } = await import("../../../lib/workflows");
+  deleteWorkflow(workflow.id);
+  assert.deepEqual((await own()).instance, { instanceId, gone: true });
+  assert.deepEqual((await elsewhere()).instance, { instanceId, gone: true });
+});
+
+test("a card that starts a saved workflow is nothing a run can start after, at the door and in the reply", async () => {
+  const { token, proposals } = proposingChat();
+  const workflow = await savedWorkflow({ variables: [ISSUE, BRANCH] });
+  const base = { mountId: MOUNT, folder: "RepoOne" };
+  const first = await callTool(token, "propose_run", { ...base, id: "a", title: "First", task: "Do a." });
+  assert.equal(first.isError, false, first.text);
+  const second = await callTool(token, "propose_run", {
+    ...base,
+    id: "b",
+    title: "Second",
+    task: "Do b after a.",
+    dependsOn: [{ id: "a", edge: "on-success" }],
+  });
+  assert.equal(second.isError, false, second.text);
+
+  // Replacing "a" hands its label to a card that presses Run on a workflow.
+  const start = await callTool(token, "propose_workflow_run", {
+    workflowId: workflow.id,
+    values: { issue: "#12" },
+    supersedes: "a",
+  });
+  assert.equal(start.isError, false, start.text);
+  assert.match(start.text, /“Second” \(id [0-9a-f-]{36}\) is set to start after "a", which this replaces/);
+  // It starts agents, so the other two kinds' "saves … rather than starting" would be false.
+  assert.match(start.text, /approving this presses Run on a saved workflow rather than starting one run/);
+  assert.doesNotMatch(start.text, /saves/);
+
+  const before = proposals();
+  const third = await callTool(token, "propose_run", {
+    ...base,
+    title: "Third",
+    task: "Do c after a.",
+    dependsOn: [{ id: "a", edge: "on-success" }],
+  });
+  assert.equal(third.isError, true, `propose_run took an edge onto a workflow-run card: ${third.text}`);
+  assert.match(third.text, /"a" is a proposal to start a saved workflow: approving it presses Run/);
+  assert.equal(proposals(), before, "no card was written");
+});
+
 test("propose_run refuses a mount with no folder, and a folder with no mount", async () => {
   const { token, proposals } = proposingChat();
 

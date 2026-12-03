@@ -7,6 +7,7 @@ import type {
   WorkflowEdgeDTO,
   WorkflowNodeDTO,
   WorkflowNodeKind,
+  WorkflowVariableDTO,
 } from "./apiTypes";
 import { MAX_WORKFLOW_NODES } from "./apiTypes";
 
@@ -2059,6 +2060,8 @@ export interface WorkflowDraftBody {
   };
   /** The folders Run chooses among, in saved order; the first is a schedule's. */
   folders: { mountId: string; folder: string }[];
+  /** The inputs Run asks for, in the order it asks; a schedule gets each one's default. */
+  variables: WorkflowVariableDTO[];
 }
 
 /**
@@ -2090,5 +2093,10 @@ export function draftSignature(body: WorkflowDraftBody): string {
     // In order, because the order is saved: the first is the one a schedule
     // starts in, so a reordered list is a change a save would keep.
     folders: body.folders,
+    // Listed here because this object is written out by hand: a field left off
+    // it is an edit the dirty check cannot see, and an input renamed or given a
+    // new default would leave the page without a word. In order for the
+    // folders' reason: it is the order Run asks in, and it is saved.
+    variables: body.variables,
   });
 }

@@ -25,10 +25,11 @@
   picking a run back up, finding a run afterwards — the paged history, `⌘K` and
   the log's filter — and two runs on one project.
 - **[Workflows](workflows.md)** — saved graphs of blocks, orchestrator blocks
-  that decide what to run, merge blocks that land it, whole-graph budgets, and
-  schedules.
+  that decide what to run, merge blocks that land it, inputs filled in at Run,
+  whole-graph budgets, and schedules.
 - **[The orchestrator chat](orchestrator-chat.md)** — a conversation that
-  proposes runs and workflows; nothing it writes starts until you approve it.
+  proposes runs, workflows, schedules and starts of a saved workflow; nothing
+  it writes starts until you approve it.
 - **[Taskboard](taskboard.md)** — a backlog of briefs that start nothing on
   their own, what a claim is and is not, and the switch that lets a run complete
   the task it was given and file what it found.

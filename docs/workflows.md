@@ -96,9 +96,69 @@ What moves, and what does not:
   side by side.
 
 A workflow saved before this, or one whose blocks each name their own folder,
-asks nothing at Run and behaves exactly as it always did — including running
-one press at a time. One limit of this first version: the chat cannot propose
+asks for no folder at Run and behaves exactly as it always did — including
+running one press at a time. (It may still ask for
+[inputs](#inputs-filled-in-at-run).) One limit of this first version: the chat cannot propose
 a workflow with a folder list (add the list in the editor after approving).
+
+## Inputs filled in at Run
+
+A workflow can ask for **free text when you press Run**, so one graph serves
+many pieces of work instead of being saved once per issue. In the editor, add
+each one under *Inputs asked at Run*: a **name**, an optional **label** shown
+at Run, whether it is **required**, and an optional **default**. Then write
+`{{name}}` in a block's task or its standing instructions, wherever the text
+should go. A task of `Fix {{issue}} on {{branch}}` with the inputs `issue`
+and `branch` starts an agent on "Fix #12 on main".
+
+What it does, and what it does not:
+
+- **Run asks for each input.** The workflow's page shows one field per input,
+  in the order you saved them, with the default already in it. A required
+  input says so. Pressing Run with a required field empty is refused with a
+  sentence, and nothing starts.
+- **An empty field means empty.** If you clear a field that had a default, the
+  run gets no text there, not the default back. An optional input left empty
+  fills its placeholder with nothing.
+- **A block must still have a task.** If the inputs you left empty were the
+  whole of a block's task, the press is refused and names the block.
+- **The text goes into prompts and nowhere else.** A placeholder works in the
+  task and standing instructions of run and orchestrator blocks. It does not
+  work in a review block's verify command, a folder, a block's name or a
+  template's own prompt. A value cannot change a guard, a model or where a
+  block works.
+- **Each press keeps its text.** The values are filled in once, when the press
+  starts, and the instance keeps its own copy. Every later loop pass, every
+  block created later and every run an orchestrator block starts gets the
+  same text, even if you edit the workflow meanwhile. The instance page lists
+  them under *Inputs*, with "Left empty" for one you sent empty.
+- **A schedule uses the defaults.** Nobody is there to type, so a scheduled
+  start gets each input's default. A workflow with a required input and no
+  default cannot be scheduled, and neither can one whose defaults leave a
+  block with no task. The workflow's page says that a scheduled start uses
+  the defaults.
+- **Names and placeholders must match.** A name is a letter followed by
+  letters, digits or underscores, and it is case-sensitive. Once a workflow
+  declares an input, Save refuses a `{{name}}` that matches no input, and an
+  input that no block uses. Both would otherwise go wrong silently.
+
+The limits of this version:
+
+- **Free text only.** There are no dropdowns, numbers or file pickers. A
+  workflow asks for at most 12 inputs, and a value is at most 8,000
+  characters, which holds a pasted issue or a stack trace.
+- **No way to write literal braces once an input is declared.** In a workflow
+  with no inputs, `{{title}}` is ordinary text and is sent to the agent as
+  written; the editor shows a note saying so, in case it was a mistake. Once
+  you declare any input, every `{{word}}` has to name one, and there is no
+  escape for a literal one.
+- **Renaming an input does not rewrite your blocks.** The old `{{name}}`
+  stays in the task, and Save tells you which block still uses it.
+- **The chat cannot declare an input.** A workflow the chat proposed has none
+  until you add one in the editor. The chat can
+  [propose starting](orchestrator-chat.md) a workflow that already has inputs,
+  with the values filled in for you to approve; such a press says "Started
+  from a chat proposal" on its instance page.
 
 ## A block that decides what to run
 
@@ -1158,7 +1218,9 @@ asked for.
 
 On a workflow saved against more than one folder, the folder picker beside Run
 decides which one the blocks that follow the choice work in — see *One
-workflow, several folders* above.
+workflow, several folders* above. On a workflow that declares inputs, the
+fields under *Inputs* are filled into its blocks' text at this press — see
+*Inputs filled in at Run* above.
 
 Starting a workflow whose previous press still has unfinished runs is
 **refused**, with a count and a sentence. The second instance would point the
@@ -1270,7 +1332,10 @@ the schedule form, no argument on the API and no column in the database that
 could set a permission mode, a budget or an isolation choice. The schedule
 decides *when*; a person already decided *what* and *how much*. On a workflow
 saved against more than one folder, that includes *where*: a schedule always
-starts in the first saved folder.
+starts in the first saved folder. On a workflow that declares
+[inputs](#inputs-filled-in-at-run), a schedule uses each input's default, so a
+required input with no default has to be given one before the workflow can be
+scheduled.
 
 **A workflow with no limits of its own cannot be scheduled.** If *Limits for the
 whole workflow* is empty — no spending limit, no 5-hour guard, no weekly

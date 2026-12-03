@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import type { WorkflowInstanceDTO, WorkflowPickUpDTO } from "@/lib/apiTypes";
+import { variableDisplayName } from "@/lib/apiTypes";
 import type { BadgeTone, PassRow } from "@/lib/format";
 import {
   STATUS_TONE,
@@ -1449,6 +1450,15 @@ export default function WorkflowInstancePage() {
                 Folder: {instance.chosenFolder.label}
               </span>
             )}
+            {/* Here and not on the Inputs card, which a workflow that declares
+                no input does not draw: whose press this was is true of every
+                such run, and it is what says the values below were written by
+                a model and approved rather than typed. */}
+            {instance.proposedByChat && (
+              <span className="text-sm text-ink-muted">
+                Started from a chat proposal
+              </span>
+            )}
           </div>
           {/* Not disabled by `confirmStop`: that lands in the same commit that
               opens the sheet, so the button is blurred to <body> before
@@ -1635,6 +1645,54 @@ export default function WorkflowInstancePage() {
           </Hint>
         )}
       </Card>
+
+      {/* What this press was started with, under the limits it was started
+          under: both are the terms of the press and neither moves afterwards.
+          The label is the one copied at the press, so a workflow edited since
+          still reads here as it did then. */}
+      {instance.variableValues.length > 0 && (
+        <>
+          <CardTitle className="mt-8">Inputs</CardTitle>
+          <Card emphasis="quiet">
+            <ListGroup>
+              {instance.variableValues.map((entry) => (
+                // A cell with the label over the value rather than a `ListRow`:
+                // a row's trailing side does not shrink above the breakpoint,
+                // so a value of several thousand characters there would be one
+                // line as wide as its text, hanging out of a pane that clips.
+                <div key={entry.name} className="min-w-0 px-3.5 py-2.5">
+                  {/* Broken as the value is: a label is 80 characters of
+                      somebody's own text and a name 40 with no space in it. */}
+                  <div className="text-xs font-medium text-ink-muted [overflow-wrap:anywhere]">
+                    {variableDisplayName(entry)}
+                  </div>
+                  {entry.value === "" ? (
+                    // Said rather than left blank: an optional input sent
+                    // empty is an answer, and a bare label reads as a value
+                    // that failed to load.
+                    <div className="mt-1 text-sm text-ink-faint">Left empty</div>
+                  ) : (
+                    // `pre-wrap` because this is a record of what the blocks
+                    // were sent, and they were sent the value's spaces and
+                    // tabs as well as its line breaks: collapsed, a pasted
+                    // stack trace or a block of YAML reads as something else.
+                    // `anywhere` because a pasted URL or path has no break
+                    // opportunity and would otherwise set the card's width.
+                    // Capped and scrolling in its own box, as `RunLand`'s
+                    // message is, so one long value does not put the blocks a
+                    // screen further down — and released below the breakpoint,
+                    // `ListView`'s rule, where a nested scroller is a trap
+                    // inside a pane that scrolls.
+                    <div className="mt-1 max-h-52 max-w-[80ch] overflow-y-auto whitespace-pre-wrap text-sm text-ink [overflow-wrap:anywhere] max-md:max-h-none max-md:overflow-visible">
+                      {entry.value}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </ListGroup>
+          </Card>
+        </>
+      )}
 
       {standaloneBlocks.length > 0 && (
         <>

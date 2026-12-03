@@ -13,7 +13,12 @@ import {
   RECENT_ROWS_MAX,
   RECENT_ROWS_MIN,
 } from "../../../lib/mcpLimits";
-import { emitBlockRuns, emittedModelWork, recordEmittedModels } from "../../../lib/workflows";
+import {
+  emitBlockRuns,
+  emittedModelWork,
+  proposedWorkflowRunOf,
+  recordEmittedModels,
+} from "../../../lib/workflows";
 import { decideRunModel } from "../../../lib/modelDecider";
 import { projectInventory } from "../../../lib/projects";
 import { listTemplates } from "../../../lib/templates";
@@ -43,12 +48,14 @@ import {
   proposeRun,
   proposeSchedule,
   proposeWorkflow,
+  proposeWorkflowRun,
   saveTemplate,
 } from "../../../lib/mcpTools/proposals";
 import {
   getRunDetail,
   getRunPatch,
   pastProposalsTool,
+  proposedStartOutcome,
   recurringFailuresTool,
   usageReport,
   workflowReport,
@@ -107,11 +114,14 @@ export const dynamic = "force-dynamic";
  * nothing here presses Run on a workflow, nothing here writes to a folder, and
  * nothing here sets a budget, a permission mode or an isolation choice. A chat's
  * most is a `chat_proposals` row, inert until a person approves it — of a run,
- * of a run ordered behind another one, of a whole workflow, or of a schedule
- * for a workflow a person saved. Approving a workflow *saves* a graph rather
- * than starting it, so the press of Run stays the operator's; approving a
- * schedule hands that press to a clock, which is why it can only name a
- * workflow whose limits a person already set. A block's most is a list of run
+ * of a run ordered behind another one, of a whole workflow, of a schedule for
+ * a workflow a person saved, or of a press of Run on one with the text of its
+ * inputs filled in. Approving a workflow *saves* a graph rather than starting
+ * it, so the press of Run stays the operator's; approving a schedule hands
+ * that press to a clock, which is why it can only name a workflow whose limits
+ * a person already set; and approving a proposed press is the operator
+ * pressing it, which is why it can only name a workflow that declares inputs —
+ * one a person saved in the editor, never a graph a chat wrote. A block's most is a list of run
  * specs, which start — under the guards the block's *saved* template supplies,
  * in the mount that block was pointed at, up to the number a person agreed to
  * when they saved the graph.
@@ -855,6 +865,16 @@ async function callTool(
             templateId: p.template_id,
             runId: p.run_id,
             workflowId: p.workflow_id,
+            // A proposed start of a saved workflow: which one, the text this
+            // chat wrote for its inputs and the folder it chose, off the row —
+            // `workflowId` above is null until an approval settles there, and
+            // a model correcting a value needs the ones it sent, so they are
+            // whole here where another conversation's are clipped. `instance`
+            // is what became of the press of Run an approval made, in
+            // `list_past_proposals`' own terms: the chat that proposed a start
+            // is the one asked how it went.
+            ...(p.kind === "workflow-run" ? { workflowRun: proposedWorkflowRunOf(p) } : {}),
+            ...proposedStartOutcome(p),
             dependsOn: proposalDeps(p).map((d) => `${d.specId} (${d.edge})`),
             // By proposalId in both directions, never by label: a replacement
             // usually inherits the one it replaced, so a label here would name
@@ -968,6 +988,9 @@ async function callTool(
 
     case "propose_schedule":
       return proposeSchedule(args, chatId!);
+
+    case "propose_workflow_run":
+      return proposeWorkflowRun(args, chatId!);
 
     case "emit_runs": {
       // Narrowed rather than asserted: `subject.kind` is what decides, and the

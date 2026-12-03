@@ -19,6 +19,9 @@ import {
 import {
   currentKnowledge,
   getWorkflow,
+  instanceExists,
+  planWorkflowRunProposal,
+  proposedWorkflowRunOf,
   summarizeProposedGraph,
   type WorkflowGraph,
   type WorkflowKnowledge,
@@ -31,7 +34,7 @@ import {
   planScheduleProposal,
   proposedScheduleOf,
 } from "../../../lib/schedules";
-import type { InstanceBudgetPolicy } from "../../../lib/budget";
+import { instanceBudgetIsOff, type InstanceBudgetPolicy } from "../../../lib/budget";
 import { getTemplate } from "../../../lib/templates";
 import { getAgent } from "../../../lib/agents";
 import { getTask } from "../../../lib/tasks";
@@ -45,6 +48,7 @@ import type {
   ChatQuestionDTO,
   ProposedBlockDTO,
   ProposedScheduleDTO,
+  ProposedWorkflowRunDTO,
 } from "../../../lib/apiTypes";
 
 /**
@@ -276,9 +280,14 @@ function proposalDTO(
     })),
     blocks: known ? proposedBlocks(p.graph, known, untemplated) : [],
     schedule: p.kind === "schedule" ? proposedSchedule(p, Date.now()) : null,
+    workflowRun: p.kind === "workflow-run" ? proposedWorkflowRun(p) : null,
     status: p.status,
     runId: p.run_id,
     workflowId: p.workflow_id,
+    // A link, so null once what it names has gone: the row keeps the id as a
+    // record, and deleting the workflow takes the instance with it. The page
+    // would otherwise link an approved card to a 404.
+    instanceId: p.instance_id && instanceExists(p.instance_id) ? p.instance_id : null,
     supersededBy: p.superseded_by,
     // Read backwards out of the thread rather than off this row, because only
     // one of the two directions is a column: the card that replaced another
@@ -371,6 +380,58 @@ function proposedSchedule(
 }
 
 /**
+ * A proposed press of Run, in the terms its card has to state, or null where
+ * the row's record of it cannot be read — which the page draws as a refusal,
+ * because approval refuses it.
+ *
+ * `proposedSchedule`'s arrangement: the refusal and the values are
+ * `planWorkflowRunProposal`'s own, the function the click asks, so the card
+ * cannot show an input filled one way and the press fill it another, or offer
+ * a tick the click will refuse.
+ *
+ * Only while pending. A decided card is asked nothing of the live workflow:
+ * what an approved one started is on the instance it links to, copied at the
+ * press, and resolving its inputs again here would draw today's defaults
+ * under a press made before they were edited. It carries what the chat wrote,
+ * and so does a card the plan refuses, so the text a refusal is about is
+ * still on the card. `limitOff` follows the same line: it is a fact about the
+ * press this click would make, so it is read while the card can still be
+ * clicked and is false afterwards, and false where the workflow has gone and
+ * there is nothing for a limit to be missing from.
+ */
+function proposedWorkflowRun(
+  p: ReturnType<typeof listProposals>[number],
+): ProposedWorkflowRunDTO | null {
+  const stored = proposedWorkflowRunOf(p);
+  if (!stored) return null;
+  const workflow = getWorkflow(stored.workflowId);
+  const plan = p.status === "pending" ? planWorkflowRunProposal(p, workflow) : null;
+
+  const folder = plan?.ok ? plan.folder : stored.folder;
+  return {
+    workflowId: stored.workflowId,
+    workflowName: workflow?.name ?? null,
+    folder: folder && {
+      ...folder,
+      label: workspaceLabel(folder.mountId, folder.folder),
+    },
+    values: plan?.ok
+      ? plan.inputs
+      : Object.entries(stored.values).map(([name, value]) => ({
+          name,
+          // The label as it reads now where the workflow still declares the
+          // input, and none otherwise — the card then shows the name.
+          label: workflow?.variables?.find((v) => v.name === name)?.label ?? "",
+          value,
+          fromDefault: false,
+        })),
+    limitOff:
+      p.status === "pending" && workflow !== null && instanceBudgetIsOff(workflow.instanceBudget),
+    refusal: plan && !plan.ok ? plan.reason : null,
+  };
+}
+
+/**
  * A workflow-wide limit written out, or null where none is set.
  *
  * Null is not "unlimited" on a card that schedules: `scheduleRefusal` refuses
@@ -448,7 +509,11 @@ export function spellGuards(guards: RunGuards): string {
  * about to approve twenty proposals should see it.
  */
 function folderLabel(mountId: string | null, folder: string | null): string | null {
-  if (mountId === null) return null;
+  return mountId === null ? null : workspaceLabel(mountId, folder);
+}
+
+/** A folder in a mount, in the picker's words. One spelling for both cards. */
+function workspaceLabel(mountId: string, folder: string | null): string {
   const label = mountById(mountId)?.label ?? mountId;
   return folder ? `${label}/${folder}` : `${label} (mount root)`;
 }

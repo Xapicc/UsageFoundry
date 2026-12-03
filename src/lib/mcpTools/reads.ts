@@ -24,11 +24,14 @@ import {
   type ProposalStatus,
 } from "../chat";
 import {
+  getInstance,
   instanceOwnsRun,
   lastRunAt,
   listWorkflows,
   liveBlocksOf,
   liveRunsOf,
+  placeholderUses,
+  proposedWorkflowRunOf,
 } from "../workflows";
 import { getSchedule, scheduleView } from "../schedules";
 import { getSettings } from "../settings";
@@ -64,6 +67,22 @@ const MAX_DIFF_TEXT_BYTES = 60_000;
 
 /** How much of one error sample the tool repeats. The pane shows more. */
 const FAILURE_SAMPLE_CHARS = 300;
+
+/**
+ * How much of an input's saved default `list_workflows` repeats.
+ *
+ * A default may be 8,000 characters and a workflow may declare twelve, on
+ * every workflow in a reply the chat reads before it proposes anything. What
+ * the model needs of one is whether it exists and what kind of text it is; the
+ * whole of it is on the card the operator reads, resolved at the click.
+ */
+const DEFAULT_VALUE_SHOWN_CHARS = 300;
+
+/** How many places `list_workflows` shows one input landing in, and how much of the text either side. */
+const INPUT_USES_SHOWN = { uses: 3, around: 80 } as const;
+
+/** How much of a past proposal's task is repeated, and of each value a start was proposed with. */
+const PAST_PROPOSAL_TEXT_CHARS = 200;
 
 /**
  * One run, as much as is worth reading in a tool result.
@@ -310,6 +329,17 @@ export function workflowReport() {
           // block that follows the choice does not take the stored first folder
           // for the only one it works in.
           folders: w.folders ?? [],
+          // The inputs Run asks for, as saved. What `propose_workflow_run`
+          // fills in is keyed by these names, and a model shown none would be
+          // guessing at names the tool then refuses. Empty is a workflow that
+          // tool refuses outright, which its description says. A default is
+          // clipped, and says so; `usedIn` is the sentence each value is
+          // pasted into, without which the model writes a value blind.
+          variables: (w.variables ?? []).map((variable) => ({
+            ...variable,
+            defaultValue: clip(variable.defaultValue, DEFAULT_VALUE_SHOWN_CHARS),
+            usedIn: placeholderUses(w.graph, variable.name, INPUT_USES_SHOWN),
+          })),
           // Reported so a schedule is proposed against what is already there
           // rather than beside it: a workflow holds one, and a proposal for a
           // scheduled workflow replaces its recurrence on approval.
@@ -348,6 +378,48 @@ export function workflowReport() {
   );
 }
 
+/**
+ * What became of the press of Run an approved workflow-run proposal made, as a
+ * member to spread into a proposal's report — nothing for a row that made none.
+ *
+ * One function for `list_proposals` and `list_past_proposals`, so the chat
+ * that proposed a start is told no less about it than every other chat is.
+ * `approved` says a person agreed; whether the graph is still working, ended
+ * or could not be built is the instance's, and with only an id beside
+ * `approved` a card that started a graph reads as an approval nothing is known
+ * about. An instance that went with its workflow is said to be gone rather
+ * than left as an id naming nothing, for the reason a purged run is.
+ */
+export function proposedStartOutcome(p: { instance_id: string | null }) {
+  if (!p.instance_id) return {};
+  const instance = getInstance(p.instance_id);
+  return {
+    instance: instance
+      ? {
+          instanceId: instance.id,
+          status: instance.status,
+          liveRuns: instance.liveRunCount,
+          error: instance.error,
+        }
+      : { instanceId: p.instance_id, gone: true },
+  };
+}
+
+/** A workflow-run proposal's record with each value clipped, or null where it cannot be read. */
+function pastWorkflowRun(p: { workflow_run: string | null }) {
+  const stored = proposedWorkflowRunOf(p);
+  if (!stored) return null;
+  return {
+    ...stored,
+    values: Object.fromEntries(
+      Object.entries(stored.values).map(([name, value]) => [
+        name,
+        clip(value, PAST_PROPOSAL_TEXT_CHARS),
+      ]),
+    ),
+  };
+}
+
 const PAST_PROPOSAL_STATUSES: readonly ProposalStatus[] = [
   "pending",
   "approved",
@@ -363,6 +435,11 @@ const PAST_PROPOSAL_STATUSES: readonly ProposalStatus[] = [
  * run's `status` and `reported_done`, and a model told only "approved" proposes
  * the same job again believing it is done. A run since purged is said to be
  * gone rather than dropped, for the reason a deleted task is.
+ *
+ * An approved start of a saved workflow became no run row of its own but a
+ * press of Run, so it is reported as `instance` on the same ground: with only
+ * `run: null` beside `approved`, a card that started a whole graph reads as an
+ * approval nothing came of.
  */
 export function pastProposalsTool(args: Record<string, unknown>, chatId: string) {
   const notString = nonStringArg(args, "mountId", "folder", "query");
@@ -414,10 +491,19 @@ export function pastProposalsTool(args: Record<string, unknown>, chatId: string)
             mountId: p.mount_id,
             folder: p.folder,
             templateId: p.template_id,
-            task: p.task.slice(0, 200),
+            task: p.task.slice(0, PAST_PROPOSAL_TEXT_CHARS),
             // Why it failed, in the approval's own words. A rejection has none.
             error: p.error,
             workflowId: p.workflow_id,
+            // What a workflow-run proposal asked for — the workflow, the text
+            // the chat wrote and the folder — off the row, so a card still
+            // waiting or rejected says which workflow it was about;
+            // `workflowId` above is set only once an approval settles there.
+            // Each value clipped to the task's bound: this is another
+            // conversation's text, read to recognise the work and not to
+            // repeat it, and a value may be forty times the task beside it.
+            ...(p.kind === "workflow-run" ? { workflowRun: pastWorkflowRun(p) } : {}),
+            ...proposedStartOutcome(p),
             run: !p.run_id
               ? null
               : run

@@ -5,6 +5,7 @@ import {
   currentKnowledge,
   folderRefusal,
   listedFolderRefusal,
+  literalPlaceholderNotes,
   normalizeWorkflowInput,
 } from "../../../../lib/workflows";
 import { readJsonObject } from "../../../../lib/http";
@@ -44,6 +45,14 @@ export const dynamic = "force-dynamic";
  * gated on the verdict would be missing exactly when it is wanted. It is the one
  * thing this route reads rather than decides, and it reads it through the same
  * function `advanceLoop` reads it through.
+ *
+ * And `notes`: what the editor should say about a graph that is **not**
+ * refused. An advisory is never a reason Save fails, so it rides beside the
+ * verdict in a list of its own rather than in `error`, and the save routes do
+ * not ask for it. Today that is one thing — braces a workflow with no declared
+ * input sends to an agent as written, `literalPlaceholderNotes` — and it is
+ * answered only of a graph the normalizer accepted, because it is read off
+ * the normalized blocks; a refused graph answers an empty list.
  */
 export async function POST(req: Request) {
   const read = await readJsonObject(req);
@@ -54,12 +63,13 @@ export async function POST(req: Request) {
 
   const parsed = normalizeWorkflowInput(body, known);
   if (!parsed.ok) {
-    return NextResponse.json({ ok: false, error: parsed.error, boards });
+    return NextResponse.json({ ok: false, error: parsed.error, boards, notes: [] });
   }
+  const notes = literalPlaceholderNotes(parsed.value.graph, parsed.value.variables ?? []);
 
   const missing =
     folderRefusal(parsed.value.graph) ?? listedFolderRefusal(parsed.value.folders);
-  if (missing) return NextResponse.json({ ok: false, error: missing, boards });
+  if (missing) return NextResponse.json({ ok: false, error: missing, boards, notes });
 
-  return NextResponse.json({ ok: true, boards });
+  return NextResponse.json({ ok: true, boards, notes });
 }

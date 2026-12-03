@@ -39,7 +39,10 @@ export const PROPOSABLE_BLOCK_KINDS = [
   "gate",
 ] as const satisfies readonly WorkflowNodeKind[];
 
-/** Tools only the orchestrator chat gets. None of them starts anything. */
+/**
+ * Tools only the orchestrator chat gets. None of them starts anything: the
+ * most one does is record a proposal, and a person's approval is what acts.
+ */
 export const CHAT_TOOLS = [
   {
     // The one write on this surface that is not a proposal and not a template,
@@ -211,7 +214,8 @@ export const CHAT_TOOLS = [
     description:
       "Proposals made in the operator's OTHER conversations, newest decision " +
       "first, and what became of each: still waiting, approved (with how the " +
-      "run it started ended and what it spent), rejected, or failed (with why). " +
+      "run it started ended and what it spent, or the status of the workflow " +
+      "start it made), rejected, or failed (with why). " +
       "Read it before proposing work that sounds familiar — the operator may " +
       "have rejected it already, another conversation may be waiting on the " +
       "same card, or it may have run and failed for a reason your brief should " +
@@ -234,7 +238,7 @@ export const CHAT_TOOLS = [
           type: "string",
           description:
             "With mountId: only proposals for this folder or one inside it. " +
-            "Workflow and schedule proposals name no folder and never match.",
+            "Only a run proposal names a folder; every other kind never matches.",
         },
         query: {
           type: "string",
@@ -875,6 +879,81 @@ export const CHAT_TOOLS = [
         },
       },
       required: ["workflowId", "kind", "timeZone"],
+      additionalProperties: false,
+    },
+  },
+  {
+    // The one proposal whose approval starts a whole graph at the click. It
+    // takes text and a choice among saved folders and nothing else, and it is
+    // refused for a workflow that declares no inputs — `proposeWorkflowRun`
+    // has why that restriction is what the kind rests on. The description
+    // says both outright, because a model told it may start a workflow reads
+    // a missing guard argument as an oversight and a refusal as a bug.
+    name: "propose_workflow_run",
+    description:
+      "Propose pressing Run on a saved workflow with its inputs filled in, " +
+      "for the operator to approve. Unlike propose_workflow, approving this " +
+      "DOES start agents, at the click: the workflow starts exactly as it is " +
+      "saved, under its own blocks, templates, guards, folders and " +
+      "workflow-wide limits, and nothing here reaches any of them. Only a " +
+      "workflow that declares inputs can be proposed this way. list_workflows " +
+      "shows each one's variables; one with none is refused, which includes " +
+      "every workflow you proposed yourself until the operator adds an input " +
+      "in the workflow editor, so tell the operator to press Run on it " +
+      "instead. One that holds a deliver block is refused too, whatever it " +
+      "declares: it pushes branches and opens pull requests, and its Run is " +
+      "the operator's to press on the workflow's own page. What you write is " +
+      "the values. Each replaces {{name}} in the " +
+      "tasks and standing instructions of the blocks that use it, so it " +
+      "becomes part of an unattended agent's instructions: write it as you " +
+      "would write a brief, and the operator reads every value in full on the " +
+      "card. Call list_workflows first to read the inputs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workflowId: {
+          type: "string",
+          description: "workflowId from list_workflows.",
+        },
+        values: {
+          type: "object",
+          description:
+            "The text for each input, keyed by the input's name from " +
+            "list_workflows' variables, whose usedIn shows the text each one " +
+            "lands in. Every value is a string. An input " +
+            "you leave out takes its saved defaultValue; a required one with " +
+            "no default must be given; \"\" clears an optional one. A name " +
+            "the workflow does not declare is refused. Send {} to take every " +
+            "saved default.",
+          additionalProperties: { type: "string" },
+        },
+        folder: {
+          type: "object",
+          description:
+            "Which of the workflow's saved folders this start works in: one " +
+            "entry of list_workflows' folders, exactly as given. It is a " +
+            "choice among them and never a path, and anything else is " +
+            "refused. Required when the workflow saves more than one; omit " +
+            "when it saves one or none.",
+          properties: {
+            mountId: { type: "string", description: "The saved entry's mountId." },
+            folder: {
+              type: "string",
+              description: "The saved entry's folder. \"\" is the mount root.",
+            },
+          },
+          required: ["mountId", "folder"],
+          additionalProperties: false,
+        },
+        supersedes: {
+          type: "string",
+          description:
+            "A proposal in this conversation that this one replaces — the id " +
+            "you gave it, or the proposalId that came back. Only a proposal " +
+            "still waiting can be replaced.",
+        },
+      },
+      required: ["workflowId", "values"],
       additionalProperties: false,
     },
   },

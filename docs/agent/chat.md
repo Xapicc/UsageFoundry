@@ -39,6 +39,18 @@ The paragraphs themselves live in `docs/agent/chat/`, one topic file per heading
 - The chat cannot draft a loop either, and `propose_workflow` takes no kind it does not offer.
 - The chat can draft a gate, which is the other block the card labels "no agent", and there the label is the whole truth.
 
+## [Proposals that start a saved workflow](chat/workflow-run-proposals.md)
+
+- The chat can propose pressing Run on a saved workflow, and only on one that declares inputs.
+- A workflow that holds a deliver block is refused a card, whatever it declares.
+- The values and the folder are frozen on the card, and the workflow is read live.
+- One plan function answers for the tool, the card and the click.
+- A plan refusal fails the card, and a refusal from `startWorkflow` leaves it pending.
+- A throw after the press was made records the click on the card, and is thrown on.
+- The readings are fetched before `eligible` is read, each id of a click is read once, and the press is settled in the run batch's turn.
+- `decisionNote` counts a started workflow apart from a queued run, and a card left waiting apart from one that failed.
+- `list_workflows` shows the model each input's default clipped and the sentence its value lands in.
+
 ## [The chat's MCP tools and its capability](chat/mcp-tools-and-capability.md)
 
 - Two read tools reach past this thread, and neither can move anything.

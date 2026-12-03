@@ -25,6 +25,12 @@ import type { BudgetPolicy } from "../../../../../lib/budget";
  * named before the first import, for `runOrigin.test.ts`'s reason: `config.ts`
  * is read at module load. The fleet is paused, so a run a regression lets
  * through is held in `waiting` rather than spawned.
+ *
+ * The workflow-run cases at the foot are here for the same reason: what they
+ * pin is between the route and `startWorkflow` — that the text a card froze
+ * is the text the instance's blocks hold, and which refusal fails a card for
+ * good and which leaves it to be approved again. The paused fleet is what lets
+ * them press Run for real: every member is created and held.
  */
 
 type Answer = { status: number; body: Record<string, unknown> };
@@ -296,5 +302,256 @@ describe("POST /api/chat/[id]/proposals — a fraction guard with nothing to rea
     const answer = await reject(chatId, [id]);
     assert.equal(answer.status, 200, JSON.stringify(answer.body));
     assert.equal(statusOf(id), "rejected");
+  });
+});
+
+describe("POST /api/chat/[id]/proposals — a proposal to start a saved workflow", () => {
+  const ISSUE = { name: "issue", label: "Issue link", required: true, defaultValue: "" };
+  const BRANCH = { name: "branch", label: "", required: false, defaultValue: "main" };
+
+  let workflows: typeof import("../../../../../lib/workflows");
+  let chat: typeof import("../../../../../lib/chat");
+  let chatDTO: typeof import("../../dto").chatDTO;
+  let serial = 0;
+
+  before(async () => {
+    workflows = await import("../../../../../lib/workflows");
+    chat = await import("../../../../../lib/chat");
+    chatDTO = (await import("../../dto")).chatDTO;
+  });
+
+  /** A saved workflow of one run block in a folder of its own, asking for two inputs. */
+  function saveWorkflow(variables: unknown[] = [ISSUE, BRANCH], task = "Fix {{issue}} on {{branch}}.") {
+    const folder = `flow-${serial++}`;
+    fs.mkdirSync(path.join(root, "workspace", folder), { recursive: true });
+    const parsed = workflows.normalizeWorkflowInput(
+      {
+        name: `Triage ${serial}`,
+        graph: { nodes: [{ id: "a", name: "Fix", mountId, folder, task }], edges: [] },
+        instanceBudget: null,
+        variables,
+      },
+      workflows.currentKnowledge(),
+    );
+    if (!parsed.ok) throw new Error(`fixture refused at the door: ${parsed.error}`);
+    return workflows.createWorkflow(parsed.value);
+  }
+
+  /** A card for it, as `propose_workflow_run` writes one. */
+  function proposeStart(chatId: string, workflow: { id: string; name: string }, values: Record<string, string>) {
+    return chat.createProposal(chatId, {
+      kind: "workflow-run",
+      templateId: null,
+      title: workflow.name,
+      task: "",
+      promptOverride: null,
+      mountId: null,
+      folder: null,
+      workflowRun: workflows.proposedWorkflowRunBlob({ workflowId: workflow.id, values, folder: null }),
+    }).id;
+  }
+
+  const instancesOf = (workflowId: string) => workflows.findInstances({ workflowId }).instances;
+  const cardOf = (chatId: string, id: string) =>
+    chatDTO(chat.getChat(chatId)!).proposals.find((p) => p.id === id)!;
+
+  it("starts the workflow with the values the card froze, and records the press it became", async () => {
+    const workflow = saveWorkflow();
+    const chatId = chat.createChat().id;
+    const id = proposeStart(chatId, workflow, { issue: " #12 " });
+
+    // The card shows every input as the click will fill it, the default marked.
+    assert.deepEqual(cardOf(chatId, id).workflowRun, {
+      workflowId: workflow.id,
+      workflowName: workflow.name,
+      folder: null,
+      values: [
+        { name: "issue", label: "Issue link", value: "#12", fromDefault: false },
+        { name: "branch", label: "", value: "main", fromDefault: true },
+      ],
+      // The fixture saves no workflow-wide limit, and the card has to say so:
+      // this click is the press, and nothing bounds what the graph spends.
+      limitOff: true,
+      refusal: null,
+    });
+
+    const answer = await approve(chatId, [id]);
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+    assert.equal(answer.status, 200, reason);
+    assert.equal(statusOf(id), "approved", reason);
+
+    const [instance] = instancesOf(workflow.id);
+    assert.ok(instance, `${reason}: no press of Run was made`);
+    // The text an agent is started with, which is the whole point of the card.
+    assert.equal(instance.graph.nodes[0].task, "Fix #12 on main.");
+    assert.deepEqual(instance.variableValues, [
+      { name: "issue", label: "Issue link", value: "#12" },
+      { name: "branch", label: "", value: "main" },
+    ]);
+    assert.equal(instance.nodes.length, 1, "the block's run was created");
+
+    const settled = chat.getProposal(id)!;
+    assert.equal(settled.workflow_id, workflow.id);
+    assert.equal(settled.instance_id, instance.id);
+    assert.equal(settled.run_id, null);
+    assert.deepEqual(answer.body.startedWorkflows, [
+      { workflowId: workflow.id, instanceId: instance.id, name: workflow.name },
+    ]);
+    assert.deepEqual(answer.body.started, [], "a workflow started is not a run queued");
+    assert.equal(cardOf(chatId, id).instanceId, instance.id);
+    assert.match(
+      chat.listMessages(chatId).at(-1)!.text,
+      /^Started 1 workflow\(s\) with the inputs proposed\./,
+    );
+
+    // Which gate the press came through is recorded on the instance, not
+    // deduced from a card that may be gone: a press a chat's card made is not
+    // one a person typed on the workflow's page, and the row has to say which.
+    assert.equal(instance.proposalId, id);
+    // Deleting a chat takes its proposals by cascade.
+    (await import("../../../../../lib/db")).db().prepare("DELETE FROM chat_sessions WHERE id = ?").run(chatId);
+    assert.equal(chat.getProposal(id), null, "the fixture's card outlived its chat");
+    assert.equal(workflows.getInstance(instance.id)?.proposalId, id, "the record went with the chat");
+  });
+
+  it("lets the chat read the patch of a run its own approved start created, and no other chat", async () => {
+    const workflow = saveWorkflow();
+    const chatId = chat.createChat().id;
+    const id = proposeStart(chatId, workflow, { issue: "#12" });
+    const answer = await approve(chatId, [id]);
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    const [instance] = instancesOf(workflow.id);
+    const runId = instance.nodes[0].runId;
+
+    // `get_run_diff`'s scope. The card settles onto an instance and no run, so
+    // a scope that read `run_id` alone told the chat it had not started the
+    // work its own card started.
+    assert.equal(chat.chatOwnsRun(chatId, runId), true);
+    assert.equal(chat.chatOwnsRun(chat.createChat().id, runId), false);
+  });
+
+  it("starts one workflow for a card named twice in one click, and reports no failure", async () => {
+    const workflow = saveWorkflow();
+    const chatId = chat.createChat().id;
+    const id = proposeStart(chatId, workflow, { issue: "#12" });
+
+    const answer = await approve(chatId, [id, id]);
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+    assert.equal(answer.status, 200, reason);
+    assert.equal(instancesOf(workflow.id).length, 1, reason);
+    assert.equal((answer.body.startedWorkflows as unknown[]).length, 1, reason);
+    // The second mention used to approve nothing and then report the card as
+    // failed, "approved and no longer waiting", beside the start it had made.
+    assert.deepEqual(answer.body.failed, [], reason);
+    assert.doesNotMatch(chat.listMessages(chatId).at(-1)!.text, /Could not start/);
+
+    // And called directly on a card already approved, it starts nothing: a
+    // second approval of this kind would be a second graph of agents.
+    const again = workflows.approveWorkflowRunProposal(id, {});
+    assert.deepEqual(again, {
+      ok: false,
+      reason: "This proposal was approved and is no longer waiting.",
+      stillPending: false,
+    });
+    assert.equal(instancesOf(workflow.id).length, 1);
+  });
+
+  it("stops linking a decided card to a press that went with its workflow", async () => {
+    const workflow = saveWorkflow();
+    const chatId = chat.createChat().id;
+    const id = proposeStart(chatId, workflow, { issue: "#12" });
+    assert.equal((await approve(chatId, [id])).status, 200);
+    const [instance] = instancesOf(workflow.id);
+    assert.equal(cardOf(chatId, id).instanceId, instance.id);
+    // A decided card is asked nothing of the live workflow, its limits included.
+    assert.equal(cardOf(chatId, id).workflowRun?.limitOff, false);
+
+    // Deleting a workflow takes its instances with it; the id on the row then
+    // names a page that answers 404.
+    workflows.deleteWorkflow(workflow.id);
+    assert.equal(chat.getProposal(id)!.instance_id, instance.id, "the row itself is a record and keeps it");
+    assert.equal(cardOf(chatId, id).instanceId, null);
+  });
+
+  it("leaves a card startWorkflow refuses waiting, and starts nothing for it", async () => {
+    // Two cards for one workflow in one click: the first press takes the
+    // folder, and the second is refused by the shared-folder rule. That is not
+    // a verdict on the card — the first press ends — so it must stay pending.
+    const workflow = saveWorkflow();
+    const chatId = chat.createChat().id;
+    const first = proposeStart(chatId, workflow, { issue: "#1" });
+    const second = proposeStart(chatId, workflow, { issue: "#2" });
+
+    const both = await approve(chatId, [first, second]);
+    const reason = `answered ${both.status} ${JSON.stringify(both.body)}`;
+    assert.equal(both.status, 200, reason);
+    assert.equal(statusOf(first), "approved", reason);
+    assert.equal(statusOf(second), "pending", `${reason}: a refusal that clears failed the card`);
+    assert.equal(instancesOf(workflow.id).length, 1, reason);
+    assert.equal((both.body.waiting as unknown[]).length, 1, reason);
+    assert.deepEqual(both.body.failed, [], reason);
+    assert.match(chat.listMessages(chatId).at(-1)!.text, /Could not start “[^”]+” yet: .* It is still waiting/);
+
+    // Pressed again on its own while the first is still working: nothing was
+    // decided, so it is a 400 the page keeps its selection on, and the thread
+    // gains no line.
+    const messages = chat.listMessages(chatId).length;
+    const again = await approve(chatId, [second]);
+    const againReason = `answered ${again.status} ${JSON.stringify(again.body)}`;
+    assert.equal(again.status, 400, againReason);
+    assert.match(String(again.body.error), /^Nothing was approved\. Could not start/, againReason);
+    assert.equal(statusOf(second), "pending", againReason);
+    assert.equal(instancesOf(workflow.id).length, 1, againReason);
+    assert.equal(chat.listMessages(chatId).length, messages, againReason);
+  });
+
+  it("fails a card whose workflow no longer fits it, in the words the card already showed", async () => {
+    const chatId = chat.createChat().id;
+
+    // The last input removed while the card waited: the restriction is asked
+    // at the click too, or a graph could lose its inputs and still be started.
+    const stripped = saveWorkflow();
+    const strippedCard = proposeStart(chatId, stripped, { issue: "#12" });
+    const bare = workflows.normalizeWorkflowInput(
+      {
+        name: stripped.name,
+        graph: { nodes: [{ ...stripped.graph.nodes[0], task: "Fix the build." }], edges: [] },
+        instanceBudget: null,
+      },
+      workflows.currentKnowledge(),
+    );
+    assert.ok(bare.ok);
+    workflows.updateWorkflow(stripped.id, bare.value);
+
+    const deleted = saveWorkflow();
+    const deletedCard = proposeStart(chatId, deleted, { issue: "#12" });
+    workflows.deleteWorkflow(deleted.id);
+
+    const shown = [cardOf(chatId, strippedCard), cardOf(chatId, deletedCard)].map(
+      (card) => card.workflowRun?.refusal,
+    );
+    assert.match(String(shown[0]), /declares no inputs/);
+    assert.match(String(shown[1]), /has been deleted/);
+
+    const answer = await approve(chatId, [strippedCard, deletedCard]);
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+    assert.equal(answer.status, 200, reason);
+    assert.equal(statusOf(strippedCard), "failed", reason);
+    assert.equal(statusOf(deletedCard), "failed", reason);
+    assert.equal(chat.getProposal(strippedCard)!.error, shown[0], "the click and the card disagreed");
+    assert.equal(chat.getProposal(deletedCard)!.error, shown[1], "the click and the card disagreed");
+    assert.equal(instancesOf(stripped.id).length, 0, reason);
+    assert.deepEqual(answer.body.startedWorkflows, [], reason);
+    assert.match(chat.listMessages(chatId).at(-1)!.text, /Could not start “[^”]+”: /);
+  });
+
+  it("lets a person reject one, which starts nothing", async () => {
+    const workflow = saveWorkflow();
+    const chatId = chat.createChat().id;
+    const id = proposeStart(chatId, workflow, { issue: "#12" });
+    const answer = await reject(chatId, [id]);
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.equal(statusOf(id), "rejected");
+    assert.equal(instancesOf(workflow.id).length, 0);
   });
 });

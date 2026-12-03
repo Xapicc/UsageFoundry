@@ -536,6 +536,7 @@ function signature(
   over: Partial<WorkflowDraftBody["instanceBudget"]> = {},
   name = "Nightly maintenance",
   folders: WorkflowDraftBody["folders"] = [],
+  variables: WorkflowDraftBody["variables"] = [],
 ): string {
   return draftSignature({
     name,
@@ -547,6 +548,7 @@ function signature(
       ...over,
     },
     folders,
+    variables,
   });
 }
 
@@ -746,6 +748,27 @@ test("the folders Run chooses among, and their order, are work", () => {
   const both = signature(blocks, [], {}, undefined, [app, docs]);
   assert.notEqual(signature(blocks, [], {}, undefined, [app]), both);
   assert.notEqual(signature(blocks, [], {}, undefined, [docs, app]), both);
+});
+
+test("the inputs Run asks for, every field of one and their order, are work", () => {
+  // `draftSignature` lists what it reads by hand, so each field is asked
+  // about separately: one it cannot see is an input renamed, relabelled, made
+  // optional or given another default that a press on the sidebar discards
+  // with no dialog. The order is the order Run asks in, and it is saved.
+  const blocks = [block("a", { task: "Fix {{issue}} in {{area}}" })];
+  const issue = { name: "issue", label: "Issue link", required: true, defaultValue: "" };
+  const area = { name: "area", label: "", required: false, defaultValue: "the parser" };
+  const signed = (variables: WorkflowDraftBody["variables"]) =>
+    signature(blocks, [], {}, undefined, [], variables);
+  const both = signed([issue, area]);
+  assert.notEqual(signed([issue]), both);
+  assert.notEqual(signed([area, issue]), both);
+  assert.notEqual(signed([{ ...issue, name: "ticket" }, area]), both);
+  assert.notEqual(signed([{ ...issue, label: "Ticket" }, area]), both);
+  assert.notEqual(signed([{ ...issue, required: false }, area]), both);
+  assert.notEqual(signed([issue, { ...area, defaultValue: "the lexer" }]), both);
+  // And the other failure: the same inputs must not read as an edit.
+  assert.equal(signed([{ ...issue }, { ...area }]), both);
 });
 
 /**
@@ -2266,6 +2289,7 @@ test("a frame built and a member moved are both changes a save would keep", () =
       maxWeeklyFraction: null,
     },
     folders: [],
+    variables: [],
   });
 
   const framed: CanvasDraft = {

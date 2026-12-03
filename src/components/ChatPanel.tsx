@@ -12,9 +12,10 @@ import type {
   ChatQuestionDTO,
   ProposedBlockDTO,
   ProposedScheduleDTO,
+  ProposedWorkflowRunDTO,
   RunProviderDTO,
 } from "@/lib/apiTypes";
-import { RUN_PROVIDER_LABEL } from "@/lib/apiTypes";
+import { RUN_PROVIDER_LABEL, variableDisplayName } from "@/lib/apiTypes";
 import { chatRequest } from "@/lib/chatRequest";
 import {
   draftAfterSend,
@@ -219,10 +220,11 @@ const GUARD_TONE: Record<"missing" | "set", string> = {
  * The refusals the card already states, so `Select all` can agree to what will
  * happen rather than to what is on screen.
  *
- * These are exactly the three facts `Proposal` draws in `text-danger` with the
- * words "will be refused" — a deleted template, an agent that is gone or has
- * decayed, and a graph that could not be read — and each is the client-visible
- * half of a refusal the approve route already makes: `planProposal` refuses the
+ * These are exactly the facts `Proposal` draws in `text-danger` with the words
+ * "will be refused" — a deleted template, an agent that is gone or has decayed,
+ * a graph that could not be read, and the verdict the server worded for a
+ * schedule or a start of a saved workflow — and each is the client-visible half
+ * of a refusal the approve route already makes: `planProposal` refuses the
  * first two by name and `planWorkflowProposal` the third, which is what leaves
  * `blocks` empty in the first place. A card saying approval will be refused and
  * a selection that includes it is the page contradicting itself, and the count
@@ -242,10 +244,29 @@ function approvalRefused(proposal: ChatProposalDTO): boolean {
     // own verdict rather than leaving this page to re-derive it.
     case "schedule":
       return proposal.schedule === null || proposal.schedule.refusal !== null;
+    // The schedule's arrangement: the workflow, its inputs and its saved
+    // folders are read live, so the DTO carries `planWorkflowRunProposal`'s
+    // own verdict.
+    case "workflow-run":
+      return proposal.workflowRun === null || proposal.workflowRun.refusal !== null;
     case "run":
       return proposal.guardsSource === "missing" || proposal.agentMissing;
   }
 }
+
+/**
+ * What an approved proposal that settled onto a workflow did to it, after its
+ * title in the decided list. Keyed by kind and exhaustive, so a kind added
+ * later cannot fall through to another's words: "saved, not started" under a
+ * workflow whose agents are working is the one of these that would be a lie.
+ * `run` is here for the type alone — it settles onto a run and never draws this.
+ */
+const SETTLED_SUFFIX: Record<ChatProposalDTO["kind"], string> = {
+  run: "",
+  workflow: " — saved, not started",
+  schedule: " — scheduled",
+  "workflow-run": " — started",
+};
 
 /**
  * The DOM id a proposal card carries, in either list.
@@ -1052,6 +1073,24 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
       } else {
         setSelected(new Set());
         if (result.chat) drawAnswer(result.chat);
+        // A 200 is not every card decided. A start of a saved workflow that
+        // `startWorkflow` refused for now — another press still working in
+        // that folder, a window past the workflow's limit — is left pending,
+        // and this click has just unticked it: without a sentence here the
+        // card sits in the list as though it had never been pressed, and the
+        // only account of why is a system note in the other half of the page.
+        // The cards that were decided are not failures, so everything above
+        // still happens and this names only the ones that are still there.
+        if (result.waiting.length > 0) {
+          setDecideError(
+            result.waiting
+              .map(
+                (w) =>
+                  `“${w.title}” was not started and is still waiting: ${w.reason}`,
+              )
+              .join(" "),
+          );
+        }
       }
     } finally {
       setBusy(false);
@@ -1170,19 +1209,25 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
   // What the click does, counted, above the button that does it. "Approve"
   // alone is a word; this is the sentence a person needs before pressing it.
   //
-  // The two kinds are counted apart rather than summed, because approving them
-  // does two different things and only one of them spends money: a run
-  // proposal starts an unattended agent, a workflow proposal *saves a graph*
-  // and starts nothing. A single sentence over both would have to be true of
-  // the stronger one, which would claim four agents are about to work when
-  // three of the four selections were workflows.
+  // The four kinds are counted apart rather than summed, because approving
+  // them does four different things and only two of them start agents at the
+  // click: a run proposal starts an unattended agent and a start of a saved
+  // workflow starts that workflow's, while a workflow proposal *saves a graph*
+  // and a schedule proposal puts one on a recurrence. A single sentence over
+  // all of them would have to be true of the strongest one, which would claim
+  // four agents are about to work when three of the four selections were
+  // workflows to save.
   const chosen = pending.filter((p) => selected.has(p.id));
   const runCount = chosen.filter((p) => p.kind === "run").length;
   const graphCount = chosen.filter((p) => p.kind === "workflow").length;
   const scheduleCount = chosen.filter((p) => p.kind === "schedule").length;
+  // Counted apart from the runs although it also starts agents now: what it
+  // starts is a whole saved graph, under that workflow's guards rather than
+  // any shown on the card, and "one unattended run" would be false twice.
+  const pressCount = chosen.filter((p) => p.kind === "workflow-run").length;
   const approveConsequence =
     chosen.length === 0
-      ? "Approving starts each run under the guards shown on it, saves each workflow without starting it, and puts each schedule in place."
+      ? "Approving starts each run under the guards shown on it, saves each workflow without starting it, puts each schedule in place, and starts each saved workflow a card fills in the inputs of."
       : [
           runCount === 1
             ? "Approve starts one unattended run that spends real money, under the guards shown on it."
@@ -1198,6 +1243,11 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
             ? "It puts one workflow on a schedule, so it starts itself at every occurrence with nobody present."
             : scheduleCount > 1
               ? `It puts ${scheduleCount} workflows on schedules, so each starts itself at every occurrence with nobody present.`
+              : "",
+          pressCount === 1
+            ? "It starts one saved workflow now with the inputs shown, and its agents spend real money under that workflow's own guards and limits."
+            : pressCount > 1
+              ? `It starts ${pressCount} saved workflows now with the inputs shown, and their agents spend real money under each workflow's own guards and limits.`
               : "",
         ]
           .filter(Boolean)
@@ -2452,6 +2502,7 @@ function Proposal({
 }) {
   const workflow = proposal.kind === "workflow";
   const schedule = proposal.kind === "schedule";
+  const press = proposal.kind === "workflow-run";
   const missing = proposal.guardsSource === "missing";
   const folder = proposal.folderLabel ?? "folder from the template";
   // Named from what is actually behind it rather than from a fixed phrase: a
@@ -2504,15 +2555,24 @@ function Proposal({
           )}
           {workflow && <Badge tone="neutral">workflow</Badge>}
           {schedule && <Badge tone="neutral">schedule</Badge>}
+          {press && <Badge tone="neutral">start workflow</Badge>}
         </div>
-        <p className="mt-1 line-clamp-3 text-xs leading-normal text-ink-muted">
-          {proposal.task}
-        </p>
+        {/* Not on a card that starts a saved workflow: its "task" is the
+            values the chat wrote, and `ProposedWorkflowRun` draws every one of
+            them whole. Clamped to three lines above that list it would be the
+            same text again, cut short. */}
+        {!press && (
+          <p className="mt-1 line-clamp-3 text-xs leading-normal text-ink-muted">
+            {proposal.task}
+          </p>
+        )}
 
         {workflow ? (
           <ProposedGraph proposal={proposal} />
         ) : schedule ? (
           <ProposedSchedule schedule={proposal.schedule} />
+        ) : press ? (
+          <ProposedWorkflowRun run={proposal.workflowRun} />
         ) : (
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-ink-muted">
             <span className="inline-flex min-w-0 max-w-full items-center gap-1" title={folder}>
@@ -2714,8 +2774,9 @@ function Proposal({
             nesting — the fold opens and the checkbox does not move.
 
             Not on a schedule card, whose "task" is the recurrence in one line
-            that is never clipped: the fold would only repeat it. */}
-        {!schedule && (
+            that is never clipped: the fold would only repeat it. Nor on a card
+            that starts a saved workflow, which draws its values unfolded. */}
+        {!schedule && !press && (
           <Disclosure className="mt-2 text-2xs text-ink-muted" summary={folded}>
             <div className="mt-1.5 flex flex-col gap-2 border-l border-line pl-2.5">
               <p className="leading-normal whitespace-pre-wrap">{proposal.task}</p>
@@ -2799,6 +2860,95 @@ function ProposedSchedule({ schedule }: { schedule: ProposedScheduleDTO | null }
       )}
       {schedule.refusal && (
         <Hint tone="danger">{schedule.refusal} Approving it will be refused.</Hint>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What approving a proposal to start a saved workflow starts it with.
+ *
+ * `ProposedSchedule`'s lead, for a stronger version of its reason: approving
+ * this starts agents at the click. What follows is the whole of what the chat
+ * contributed — the folder it chose among the workflow's saved ones, and the
+ * text of each input — because that text is pasted into the instructions of
+ * agents nobody is watching. So every value is drawn whole, in the list, with
+ * no fold and no hover title in front of it; one long enough to push the next
+ * card off the screen scrolls in its own box instead, which the instance page
+ * does with the same values after the press. A value the chat did not write
+ * is marked as the workflow's saved default, so the operator can tell their
+ * own text from a model's.
+ *
+ * The guards are not on this card and the link is why: they are the saved
+ * workflow's, block by block, on a page the operator can open. The one thing
+ * said about them is that the workflow has no limit over all its blocks,
+ * because the workflow's own page states that above Run and this card is
+ * standing in for that press.
+ */
+function ProposedWorkflowRun({ run }: { run: ProposedWorkflowRunDTO | null }) {
+  if (run === null) {
+    return (
+      <Hint tone="danger">
+        This proposal&rsquo;s workflow and inputs could not be read, so approving
+        it will be refused.
+      </Hint>
+    );
+  }
+
+  return (
+    <div className="mt-2 flex flex-col gap-1.5 text-2xs leading-normal text-ink-muted">
+      <p className="font-medium text-warn">
+        Approving starts{" "}
+        {run.workflowName ? (
+          <Link href={`/workflows/${run.workflowId}`}>{run.workflowName}</Link>
+        ) : (
+          "the workflow"
+        )}{" "}
+        now, as it is saved, with these inputs.
+      </p>
+      {run.limitOff && <p className="text-warn">It has no workflow-wide limit.</p>}
+      {run.folder && (
+        <p className="flex min-w-0 items-start gap-1">
+          <Icon name="folder" size="sm" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{run.folder.label}</span>
+        </p>
+      )}
+      {run.values.map((entry) => (
+        <div key={entry.name} className="min-w-0">
+          {/* Broken as the value under it is: a label is 80 characters of
+              somebody's own text and a name is 40 with no space in it at all,
+              which in a card this narrow is a line the pane clips. */}
+          <div className="font-medium text-ink [overflow-wrap:anywhere]">
+            {variableDisplayName(entry)}
+            {/* Not on an input the chat left out that saves no default: there
+                is no saved text to attribute, and the mark would stand over
+                "Left empty". */}
+            {entry.fromDefault && entry.value !== "" && (
+              <span className="font-normal text-ink-muted"> · saved default</span>
+            )}
+          </div>
+          {entry.value === "" ? (
+            // Said rather than left blank, the instance page's rule: an
+            // optional input sent empty is an answer, and a bare label reads
+            // as a value that failed to load.
+            <div className="text-ink-faint">Left empty</div>
+          ) : (
+            // `pre-wrap` and not `pre-line`, because the agent is sent the
+            // value's spaces and tabs as well as its line breaks: collapsed,
+            // a pasted stack trace or a block of YAML reads here as something
+            // other than what is approved. `anywhere` because a URL or a
+            // path has no break opportunity and would otherwise set the
+            // card's width in a pane that clips. The cap is released below
+            // the breakpoint, `ListView`'s rule: a nested scroller on touch
+            // is a trap inside a list that scrolls.
+            <div className="max-h-52 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] max-md:max-h-none max-md:overflow-visible">
+              {entry.value}
+            </div>
+          )}
+        </div>
+      ))}
+      {run.refusal && (
+        <Hint tone="danger">{run.refusal} Approving it will be refused.</Hint>
       )}
     </div>
   );
@@ -2927,12 +3077,24 @@ function Decided({
   // A workflow proposal settles onto a workflow, never a run, so the link goes
   // where the thing it made actually is — and where the press of Run it still
   // needs lives. Reading it off `runId` would leave an approved graph as the
-  // one decided row with nothing to click.
+  // one decided row with nothing to click. A proposal that *was* a press of
+  // Run links to that press, which is where its agents and its inputs are —
+  // and to nothing once that press is gone, which is its workflow having been
+  // deleted: the workflow's own page is the one address certain to answer
+  // "No such workflow".
+  const pressGone =
+    proposal.kind === "workflow-run" &&
+    proposal.status === "approved" &&
+    proposal.instanceId === null;
   const href = proposal.runId
     ? `/runs/${proposal.runId}`
-    : proposal.workflowId
-      ? `/workflows/${proposal.workflowId}`
-      : null;
+    : proposal.kind === "workflow-run"
+      ? proposal.workflowId && proposal.instanceId
+        ? `/workflows/${proposal.workflowId}/instances/${proposal.instanceId}`
+        : null
+      : proposal.workflowId
+        ? `/workflows/${proposal.workflowId}`
+        : null;
 
   return (
     <div
@@ -2950,7 +3112,7 @@ function Decided({
             {proposal.title}
             {proposal.workflowId && (
               <span className="text-ink-muted">
-                {proposal.kind === "schedule" ? " — scheduled" : " — saved, not started"}
+                {SETTLED_SUFFIX[proposal.kind]}
               </span>
             )}
           </Link>
@@ -2960,6 +3122,10 @@ function Decided({
             title={proposal.title}
           >
             {proposal.title}
+            {/* Still said, because the badge beside it reads "approved" and
+                the agents did start; what changed is that there is no record
+                left to open. */}
+            {pressGone && " — started, since deleted"}
           </div>
         )}
         {/* The direction that matters, and only that direction: from the card

@@ -6,7 +6,7 @@ import {
   workflowGuardWindows,
   type WorkflowFolder,
 } from "../../../../../lib/workflows";
-import { optionalObjectField, optionalStringField } from "../../../../../lib/http";
+import { jsonKind, optionalObjectField, optionalStringField } from "../../../../../lib/http";
 import { instanceDTO } from "../../dto";
 import { auditMutation } from "../../../../../lib/requestLog";
 
@@ -23,7 +23,8 @@ type Ctx = { params: Promise<{ id: string }> };
  * and it is narrow in the same way: the graph decides *what work to do*, and
  * every guard comes from the template each block names or from
  * `settings.chatDefaultGuards`. Nothing on the wire here sets a budget or a
- * permission mode; the request body is not read at all.
+ * permission mode; the request body answers the two questions a saved workflow
+ * may ask, described below, and nothing else in it is read.
  *
  * `startWorkflow` creates every run in one synchronous pass and rolls the whole
  * thing back if any of them cannot be created, so this answers either "all of
@@ -45,19 +46,29 @@ type Ctx = { params: Promise<{ id: string }> };
  * runs on Codex carries one (`workflowGuardWindows`): a press with no fraction
  * guard in it pays for no Codex read.
  *
- * The body carries one thing, and only for a workflow saved with folders to
- * choose from: `folder`, which of those saved folders this press works in.
- * It is a choice and never a path — `startWorkflow` asks `chooseFolder`, which
+ * The body carries two things, each only for a workflow saved to ask for it.
+ * `folder` is which of the workflow's saved folders this press works in. It
+ * is a choice and never a path — `startWorkflow` asks `chooseFolder`, which
  * accepts exactly an entry a person saved and refuses anything else, so this
- * route widens no block's reach past what the editor saved. An empty body is
- * what every press before this sent, and still means "no choice".
+ * route widens no block's reach past what the editor saved.
+ *
+ * `values` is the text typed for the workflow's declared inputs, by name. It
+ * is work text, the class of thing the run form's task is: `startWorkflow`
+ * pastes it into the task and standing instructions of the blocks that name
+ * it and nowhere else, and `chooseValues` refuses a name the workflow does
+ * not declare. Every member has to be a string, asked here because this is
+ * where JSON becomes text: a number or a list let through would be pasted
+ * into a prompt as "1,2" or "[object Object]" with nothing said.
+ *
+ * An empty body is what every press before these fields sent, and still means
+ * "no choice, no values".
  */
 async function postHandler(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
 
-  const chosen = await chosenFolderOf(req);
-  if (!chosen.ok) {
-    return NextResponse.json({ error: chosen.error }, { status: 400 });
+  const pressed = await pressOf(req);
+  if (!pressed.ok) {
+    return NextResponse.json({ error: pressed.error }, { status: 400 });
   }
 
   // Both readings before `startWorkflow`, which awaits nothing. The Codex one
@@ -69,7 +80,7 @@ async function postHandler(req: Request, ctx: Ctx) {
   const outcome = startWorkflow(
     id,
     snapshot,
-    { kind: "manual", folder: chosen.folder },
+    { kind: "manual", folder: pressed.folder, values: pressed.values },
     codexSnapshot,
   );
   if (!outcome.ok) {
@@ -78,18 +89,21 @@ async function postHandler(req: Request, ctx: Ctx) {
   return NextResponse.json({ instance: instanceDTO(outcome.instance) });
 }
 
-type ChosenFolderRead =
-  | { ok: true; folder: WorkflowFolder | null }
+type PressRead =
+  | { ok: true; folder: WorkflowFolder | null; values: Record<string, string> | null }
   | { ok: false; error: string };
 
+type Refusal = { ok: false; error: string };
+
 /**
- * The saved folder the body names, or none. Not `readJsonObject`, which refuses
- * an empty body: the Run button sent none until this field existed, and a
- * workflow with no folders to choose from still sends none.
+ * What the body says about this press: the saved folder it names and the
+ * values it carries, each or both absent. Not `readJsonObject`, which refuses
+ * an empty body: the Run button sent none until these fields existed, and a
+ * workflow that asks for neither still sends none.
  */
-async function chosenFolderOf(req: Request): Promise<ChosenFolderRead> {
+async function pressOf(req: Request): Promise<PressRead> {
   const text = await req.text();
-  if (text.trim() === "") return { ok: true, folder: null };
+  if (text.trim() === "") return { ok: true, folder: null, values: null };
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -99,7 +113,48 @@ async function chosenFolderOf(req: Request): Promise<ChosenFolderRead> {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { ok: false, error: "The body has to be a JSON object." };
   }
-  const field = optionalObjectField(parsed as Record<string, unknown>, "folder");
+  // Narrowed by the three tests above: a non-null, non-array object.
+  const body = parsed as Record<string, unknown>;
+  const folder = chosenFolderOf(body);
+  if (!folder.ok) return folder;
+  const values = valuesOf(body);
+  if (!values.ok) return values;
+  return { ok: true, folder: folder.folder, values: values.values };
+}
+
+/**
+ * The text typed for each input, or none. A member that is not a string is
+ * refused by its name, `null` included: `optionalStringField` reads null as
+ * "not given", and here that would hand the input its saved default under a
+ * press that sent something else.
+ */
+function valuesOf(
+  body: Record<string, unknown>,
+): { ok: true; values: Record<string, string> | null } | Refusal {
+  const field = optionalObjectField(body, "values");
+  if (!field.ok) return field;
+  if (!field.value) return { ok: true, values: null };
+  const sent: Array<[string, string]> = [];
+  for (const [name, value] of Object.entries(field.value)) {
+    if (typeof value !== "string") {
+      return {
+        ok: false,
+        error: `"values" holds the text typed for each input, so "${name}" has to be a string; got ${jsonKind(value)}.`,
+      };
+    }
+    sent.push([name, value]);
+  }
+  // `Object.fromEntries` and not assignment onto `{}`: a body's `__proto__`
+  // key is an own property once parsed, and assigning it hits the prototype
+  // setter and drops it, so the press started without text it was sent. Kept,
+  // `chooseValues` refuses it by name as an input the workflow does not declare.
+  return { ok: true, values: Object.fromEntries(sent) };
+}
+
+function chosenFolderOf(
+  body: Record<string, unknown>,
+): { ok: true; folder: WorkflowFolder | null } | Refusal {
+  const field = optionalObjectField(body, "folder");
   if (!field.ok) return field;
   if (!field.value) return { ok: true, folder: null };
   const mountId = optionalStringField(field.value, "mountId");

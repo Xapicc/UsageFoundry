@@ -28,6 +28,10 @@ import { resolveTaskFolder } from "./tasks";
 import { WORKSPACE_MOUNTS } from "./config";
 import {
   MAX_FAN_OUT,
+  MAX_VARIABLE_LABEL,
+  MAX_VARIABLE_NAME,
+  MAX_VARIABLE_VALUE_CHARS,
+  MAX_WORKFLOW_VARIABLES,
   MAX_LOOP_BOARD_THRESHOLDS,
   MAX_LOOP_PASSES,
   MAX_LOOP_RUNS,
@@ -47,6 +51,9 @@ import {
   type TaskPriorityDTO,
   type TaskStatusDTO,
   type WorkflowNodeKind,
+  type WorkflowVariableDTO,
+  type WorkflowVariableValueDTO,
+  variableDisplayName,
 } from "./apiTypes";
 import { worstCaseRuns } from "./canvasGraph";
 
@@ -458,7 +465,42 @@ export interface WorkflowInput {
    * saved answers and never a path off the wire.
    */
   folders?: WorkflowFolder[];
+  /**
+   * The free-text inputs a press of Run fills in, in the order a person saved
+   * them, which is the order Run asks in. Absent or empty on every workflow
+   * saved before this existed — Run then asks nothing, and `{{x}}` in a
+   * block's text is the literal text it always was.
+   *
+   * A value is **work text**, the same class as the task a person types in the
+   * run form: it is pasted into a run or orchestrator block's `task` and
+   * `promptOverride` and nowhere else, so it reaches no guard, no folder, no
+   * model and no command this app runs.
+   */
+  variables?: WorkflowVariable[];
 }
+
+/** One input a workflow asks for at Run. See the DTO. */
+export type WorkflowVariable = WorkflowVariableDTO;
+
+/** What one press of Run resolved for one input. See the DTO. */
+export type WorkflowVariableValue = WorkflowVariableValueDTO;
+
+/**
+ * What an input may be named: a letter, then letters, digits or underscores.
+ *
+ * An identifier and nothing wider, because the name is what a placeholder is
+ * recognised by: `{{#if x}}` and `{{ user.name }}` in a task about templates
+ * must never read as an input, and they cannot while no input can be called
+ * `#if x` or `user.name`.
+ */
+export const VARIABLE_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+/**
+ * A placeholder in a block's text: `{{name}}`, spaces inside the braces
+ * allowed. The capture is `VARIABLE_NAME`'s shape, restated because a
+ * pattern cannot be spliced into a literal one.
+ */
+const PLACEHOLDER = /\{\{\s*([A-Za-z][A-Za-z0-9_]*)\s*\}\}/g;
 
 /** One folder a workflow is saved against: a mount and a path within it. */
 export interface WorkflowFolder {
@@ -711,6 +753,9 @@ export function normalizeWorkflowInput(
   const folders = normalizeWorkflowFolders(o.folders, known);
   if (!folders.ok) return folders;
 
+  const variables = normalizeWorkflowVariables(o.variables);
+  if (!variables.ok) return variables;
+
   const nodes: WorkflowNode[] = [];
   const byId = new Map<string, WorkflowNode>();
 
@@ -733,6 +778,11 @@ export function normalizeWorkflowInput(
         "it, or remove the folders.",
     };
   }
+
+  // After the nodes, because what is asked is whether the declared inputs and
+  // the blocks' text agree, and the text is only trusted once it is normalized.
+  const placeholders = placeholderRefusal(nodes, variables.value);
+  if (placeholders) return { ok: false, error: placeholders };
 
   const edges: WorkflowEdge[] = [];
   const seenPairs = new Set<string>();
@@ -946,7 +996,13 @@ export function normalizeWorkflowInput(
 
   return {
     ok: true,
-    value: { name, graph: { nodes, edges }, instanceBudget, folders: folders.value },
+    value: {
+      name,
+      graph: { nodes, edges },
+      instanceBudget,
+      folders: folders.value,
+      variables: variables.value,
+    },
   };
 }
 
@@ -1117,6 +1173,400 @@ export function withChosenFolder(
         : n;
     }),
   };
+}
+
+type VariablesNormalization =
+  | { ok: true; value: WorkflowVariable[] }
+  | { ok: false; error: string };
+
+/**
+ * A workflow's declared inputs off the wire, or the sentence refusing them.
+ *
+ * Absent and null are none, which is every workflow saved before the field.
+ * Pure, and asked again at every press of Run, so a default or a label read
+ * off a stored row is held to the same rules as one off the form.
+ *
+ * `required` absent reads as **true**: an input somebody declared and said
+ * nothing more about is one the work needs, and the other reading starts a
+ * block with a hole in its task. A value that is not a boolean is refused
+ * rather than read either way, since both readings are a rule nobody chose.
+ */
+export function normalizeWorkflowVariables(raw: unknown): VariablesNormalization {
+  if (raw === undefined || raw === null) return { ok: true, value: [] };
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: "variables: expected a list of inputs." };
+  }
+  if (raw.length > MAX_WORKFLOW_VARIABLES) {
+    return {
+      ok: false,
+      error: `A workflow asks for at most ${MAX_WORKFLOW_VARIABLES} inputs at Run; this one declares ${raw.length}.`,
+    };
+  }
+  const value: WorkflowVariable[] = [];
+  const seen = new Set<string>();
+  for (const [index, entry] of raw.entries()) {
+    const where = `Input ${index + 1}`;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      return { ok: false, error: `${where} is not a name, a label and a default.` };
+    }
+    // Narrowed by the three tests above: a non-null, non-array object.
+    const e = entry as Record<string, unknown>;
+    for (const field of ["name", "label", "defaultValue"]) {
+      const notString = notStringRefusal(field, e[field]);
+      if (notString) return { ok: false, error: `${where}: ${notString}` };
+    }
+    const name = String(e.name ?? "").trim();
+    if (!name) return { ok: false, error: `${where} needs a name.` };
+    if (name.length > MAX_VARIABLE_NAME) {
+      return {
+        ok: false,
+        error: `An input's name is at most ${MAX_VARIABLE_NAME} characters (“${name.slice(0, 20)}…”).`,
+      };
+    }
+    if (!VARIABLE_NAME.test(name)) {
+      return {
+        ok: false,
+        error:
+          `${where} cannot be called “${name}”. An input's name is a letter ` +
+          "followed by letters, digits or underscores, because a block names " +
+          "it as {{name}}.",
+      };
+    }
+    // Exact, not case-folded: {{Repo}} and {{repo}} are two placeholders, so
+    // they may be two inputs.
+    if (seen.has(name)) {
+      return {
+        ok: false,
+        error: `Two inputs are called “${name}”, so {{${name}}} would name both.`,
+      };
+    }
+    seen.add(name);
+
+    const label = String(e.label ?? "").trim();
+    if (label.length > MAX_VARIABLE_LABEL) {
+      return {
+        ok: false,
+        error: `The label of the input “${name}” is at most ${MAX_VARIABLE_LABEL} characters; this one is ${label.length}.`,
+      };
+    }
+
+    if (e.required !== undefined && e.required !== null && typeof e.required !== "boolean") {
+      return {
+        ok: false,
+        error: `${where}: "required" has to be true or false when it is given; got ${jsonKind(e.required)}.`,
+      };
+    }
+    const required = e.required !== false;
+
+    const defaultValue = String(e.defaultValue ?? "").trim();
+    if (defaultValue.length > MAX_VARIABLE_VALUE_CHARS) {
+      return {
+        ok: false,
+        error:
+          `The default of the input “${name}” is ${defaultValue.length} characters, ` +
+          `and an input's value is at most ${MAX_VARIABLE_VALUE_CHARS}.`,
+      };
+    }
+    value.push({ name, label, required, defaultValue });
+  }
+  return { ok: true, value };
+}
+
+/**
+ * Whether a block's text is where an input may be used: a run block's and an
+ * orchestrator block's `task` and `promptOverride`, and nothing else.
+ *
+ * The other kinds start no run and hold neither field. A review block's verify
+ * command is deliberately not on the list — typed text spliced into a command
+ * this app runs is injection — and neither is a folder, a block's name or a
+ * template's own prompt, which is not in the graph at all.
+ */
+function holdsPlaceholders(node: WorkflowNode): boolean {
+  return node.kind === "run" || node.kind === "orchestrator";
+}
+
+/** Every name a block's text names as `{{name}}`, repeats included. */
+function placeholderNames(node: WorkflowNode): string[] {
+  if (!holdsPlaceholders(node)) return [];
+  return [node.task, node.promptOverride ?? ""].flatMap((text) =>
+    [...text.matchAll(PLACEHOLDER)].map((match) => match[1]),
+  );
+}
+
+/**
+ * Why the declared inputs and the blocks' placeholders do not agree, or null.
+ *
+ * **A workflow that declares no input has no placeholders at all**, and that
+ * rule is load-bearing: `startWorkflow` asks this again of every saved
+ * workflow, so a stricter one would make a graph saved before inputs existed,
+ * whose task happens to mention `{{x}}`, unstartable. Its text stays literal.
+ *
+ * Once one input is declared, both directions are refused, because both are
+ * silent otherwise: a placeholder naming no input — a typo — reaches the agent
+ * as the literal braces, and an input no block names is a field Run asks for
+ * whose answer goes nowhere, the sibling of a folder list nothing follows.
+ */
+function placeholderRefusal(
+  nodes: readonly WorkflowNode[],
+  variables: readonly WorkflowVariable[],
+): string | null {
+  if (variables.length === 0) return null;
+  const declared = new Set(variables.map((v) => v.name));
+  const used = new Set<string>();
+  for (const node of nodes) {
+    for (const name of placeholderNames(node)) {
+      if (!declared.has(name)) {
+        return (
+          `“${node.name}” uses {{${name}}}, and this workflow declares no ` +
+          `input called “${name}”, so the block would be handed those braces ` +
+          "as written. Declare the input, or correct the name: it is " +
+          "case-sensitive."
+        );
+      }
+      used.add(name);
+    }
+  }
+  const unused = variables.find((v) => !used.has(v.name));
+  if (unused) {
+    return (
+      `This workflow asks for “${variableDisplayName(unused)}” at Run, but no ` +
+      `block uses {{${unused.name}}}, so the value would go nowhere. Use it in ` +
+      "a run or orchestrator block's task or standing instructions, or " +
+      "remove the input."
+    );
+  }
+  return null;
+}
+
+export type ValueChoice =
+  | { ok: true; values: Record<string, string> }
+  | { ok: false; reason: string };
+
+/**
+ * The value each declared input takes at this press of Run, or the sentence
+ * refusing the press.
+ *
+ * Pure and unit-tested beside `chooseFolder`, because every way of being
+ * wrong is an agent briefed with text nobody typed, and none of them throws.
+ * The rule:
+ *
+ * - A name the workflow does not declare is refused rather than dropped: a
+ *   value typed for an input that is not there is work text that would
+ *   silently reach no block.
+ * - A name that was sent wins over the saved default, **an empty one
+ *   included**: a person who cleared the field meant the empty value, and the
+ *   default taken back would be text they removed.
+ * - A name that was not sent takes the default. A schedule sends nothing, so
+ *   this is the whole of what it gets.
+ * - A required input left empty is refused, and so is a value past the bound a
+ *   default is held to.
+ *
+ * Asked with `Object.hasOwn` and never by reading the key: an input may be
+ * called `constructor`, and `supplied.constructor` on a press that sent
+ * nothing for it is a function.
+ */
+export function chooseValues(
+  variables: readonly WorkflowVariable[],
+  supplied: Readonly<Record<string, string>> | null | undefined,
+): ValueChoice {
+  const sent = supplied ?? {};
+  const undeclared = Object.keys(sent).find(
+    (name) => !variables.some((v) => v.name === name),
+  );
+  if (undeclared !== undefined) {
+    return {
+      ok: false,
+      reason:
+        variables.length === 0
+          ? `This workflow declares no inputs, so a press of Run cannot fill in “${undeclared}”.`
+          : `“${undeclared}” is not an input this workflow declares. Run fills ` +
+            `in the inputs saved on it and nothing else: ` +
+            `${variables.map((v) => v.name).join(", ")}.`,
+    };
+  }
+
+  const values: Record<string, string> = {};
+  for (const variable of variables) {
+    const value = (
+      Object.hasOwn(sent, variable.name) ? sent[variable.name] : variable.defaultValue
+    ).trim();
+    const shown = variableDisplayName(variable);
+    if (value.length > MAX_VARIABLE_VALUE_CHARS) {
+      return {
+        ok: false,
+        reason:
+          `The value for “${shown}” is ${value.length} characters, and an ` +
+          `input takes at most ${MAX_VARIABLE_VALUE_CHARS}.`,
+      };
+    }
+    if (variable.required && value === "") {
+      return {
+        ok: false,
+        // Two different facts, and the press that cleared a field over a
+        // saved default must not be told the workflow saves none.
+        reason:
+          `This workflow needs a value for “${shown}” before it can start: ` +
+          (Object.hasOwn(sent, variable.name)
+            ? "it was left empty."
+            : "none was given, and it saves no default."),
+      };
+    }
+    values[variable.name] = value;
+  }
+  return { ok: true, values };
+}
+
+/**
+ * The graph with every placeholder that names a resolved input replaced by
+ * its value.
+ *
+ * Pure. Applied once, at instantiation, to the graph the instance copies —
+ * `withChosenFolder`'s rule, and for its reason: every later reader of that
+ * copy (a deferred block, every loop pass, an orchestrator block's deciding
+ * turn and the standing instructions its emitted runs take) reads the filled
+ * text off the instance and never the workflow, which may have been edited
+ * since. No values returns the graph itself, so a workflow that declares no
+ * input is copied exactly as it was saved, braces and all.
+ *
+ * One pass over the saved text, with a function as the replacement. A second
+ * pass would expand a placeholder that arrived *inside* a value, which is typed
+ * text choosing what else is pasted into the prompt; and a string replacement
+ * would expand `$&` and `$1`, which a value that quotes a shell script or a
+ * price carries by accident.
+ *
+ * The text is left as the normalizer stores it — a task trimmed, standing
+ * instructions trimmed and null when empty — because an optional input left
+ * empty can leave either as whitespace, and null is the one spelling of "no
+ * standing instructions of its own" a saved graph has: the block then takes
+ * its template's, as it would had the field been saved empty.
+ */
+export function withVariables(
+  graph: WorkflowGraph,
+  values: Readonly<Record<string, string>>,
+): WorkflowGraph {
+  if (Object.keys(values).length === 0) return graph;
+  const fill = (text: string): string =>
+    text
+      .replace(PLACEHOLDER, (placeholder: string, name: string) =>
+        Object.hasOwn(values, name) ? values[name] : placeholder,
+      )
+      .trim();
+  return {
+    ...graph,
+    nodes: graph.nodes.map((n) =>
+      holdsPlaceholders(n)
+        ? {
+            ...n,
+            task: fill(n.task),
+            promptOverride:
+              n.promptOverride === null ? null : fill(n.promptOverride) || null,
+          }
+        : n,
+    ),
+  };
+}
+
+/**
+ * The first block these values leave with nothing to do, or undefined.
+ *
+ * A task that was only a placeholder for an optional input is empty when that
+ * input is, and the save-time "has no task" refusal ran on the text with its
+ * placeholder still in it. Asked of the filled graph.
+ */
+export function emptiedTaskBlock(
+  graph: Pick<WorkflowGraph, "nodes">,
+): WorkflowNode | undefined {
+  return graph.nodes.find((n) => holdsPlaceholders(n) && n.task.trim() === "");
+}
+
+/**
+ * Why a block has nothing to do once this press's values are filled in, or
+ * null.
+ *
+ * `planNode` refuses an empty task as well, and `startWorkflow` asks it of
+ * every run and orchestrator block, so this is not what stops the press. It is
+ * here to name the inputs, which are the one thing about the refusal this
+ * press can change, and to be asked before the budget check and the plans; and
+ * a chat's card and a schedule's door ask the same question of values they
+ * hold with no plan to ask it of (`planWorkflowRunProposal`,
+ * `scheduleRefusal`).
+ */
+export function emptiedTaskRefusal(graph: Pick<WorkflowGraph, "nodes">): string | null {
+  const emptied = emptiedTaskBlock(graph);
+  if (!emptied) return null;
+  return (
+    `“${emptied.name}” has no task once this press's inputs are filled in: ` +
+    "every input its task uses was left empty. Give one a value, or edit the " +
+    "workflow so the task says something around the placeholder."
+  );
+}
+
+/**
+ * What an editor should be told about braces this graph sends as written:
+ * advisories, never refusals, and possibly none.
+ *
+ * A workflow that declares no input has no placeholders — `placeholderRefusal`
+ * has why that rule cannot be tightened — so `{{repo}}` in such a graph saves
+ * without a word and briefs an agent with the braces. That is right for a task
+ * about templates and wrong for the two ways of arriving there by accident:
+ * the last input removed with its placeholder left behind, and a placeholder
+ * typed before any input was declared. Nothing here can tell which it is, so
+ * it is said rather than decided, and a note never refuses a save.
+ *
+ * One sentence, about the first block that holds one: the note is drawn beside
+ * a graph being edited, and a line per placeholder would be a list to scroll.
+ * Only an identifier in the braces counts, `PLACEHOLDER`'s own shape, because
+ * nothing else could ever name an input.
+ */
+export function literalPlaceholderNotes(
+  graph: Pick<WorkflowGraph, "nodes">,
+  variables: readonly WorkflowVariable[],
+): string[] {
+  if (variables.length > 0) return [];
+  for (const node of graph.nodes) {
+    const [name] = placeholderNames(node);
+    if (name === undefined) continue;
+    return [
+      `“${node.name}” holds {{${name}}}, and this workflow declares no inputs, ` +
+        "so that text is sent to the agent as written until an input called " +
+        `“${name}” is declared.`,
+    ];
+  }
+  return [];
+}
+
+/**
+ * Where an input's value lands: the blocks that name it, each with the text
+ * either side of the placeholder.
+ *
+ * For a model about to write the value, which otherwise writes it without the
+ * sentence it completes — "the repository" into "Clone {{repo}} and…". Bounded
+ * twice by the caller, in how many uses and in how much of each, because a
+ * task is as long as a person made it and this is read on every
+ * `list_workflows`. An ellipsis marks each side that was cut.
+ */
+export function placeholderUses(
+  graph: Pick<WorkflowGraph, "nodes">,
+  name: string,
+  bounds: { uses: number; around: number },
+): Array<{ block: string; excerpt: string }> {
+  const found: Array<{ block: string; excerpt: string }> = [];
+  for (const node of graph.nodes) {
+    if (!holdsPlaceholders(node)) continue;
+    for (const text of [node.task, node.promptOverride ?? ""]) {
+      for (const match of text.matchAll(PLACEHOLDER)) {
+        if (match[1] !== name) continue;
+        if (found.length >= bounds.uses) return found;
+        const from = Math.max(0, match.index - bounds.around);
+        const to = Math.min(text.length, match.index + match[0].length + bounds.around);
+        found.push({
+          block: node.name,
+          excerpt: `${from > 0 ? "…" : ""}${text.slice(from, to)}${to < text.length ? "…" : ""}`,
+        });
+      }
+    }
+  }
+  return found;
 }
 
 /**

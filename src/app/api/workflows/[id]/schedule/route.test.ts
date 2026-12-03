@@ -5,6 +5,7 @@ import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
 import type Database from "better-sqlite3";
+import type { WorkflowNode } from "../../../../../lib/workflowGraph";
 
 /**
  * What `PATCH /api/workflows/[id]/schedule` does with a `paused` that is not a
@@ -94,6 +95,52 @@ async function patch(body: string): Promise<{ status: number; error?: string }> 
 function isPaused(): boolean | undefined {
   return schedules.getSchedule(workflowId)?.paused;
 }
+
+describe("PUT /api/workflows/[id]/schedule", () => {
+  const limited = { maxInstanceCostUSD: 5, maxSessionFraction: null, maxWeeklyFraction: null };
+  // Narrowed to what `scheduleRefusal` reads of a block; the route hands it
+  // the stored workflow and normalizes nothing.
+  const fix = { id: "a", name: "Fix", kind: "run", task: "Fix {{issue}}.", promptOverride: null };
+
+  async function put(id: string): Promise<{ status: number; error?: string }> {
+    const res = await route.PUT(
+      new Request(`http://localhost/api/workflows/${id}/schedule`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "daily", minutes: 540, timeZone: "UTC" }),
+      }),
+      { params: Promise.resolve({ id }) },
+    );
+    const json = (await res.json()) as { error?: string };
+    return { status: res.status, error: json.error };
+  }
+
+  it("refuses a workflow that asks for an input it saves no default for, and schedules one that saves it", async () => {
+    // Through the door rather than the function: `variables` is optional on
+    // `scheduleRefusal`'s parameter, so a caller that handed it a narrowed
+    // workflow would skip the rule with nothing failing to typecheck, and the
+    // schedule would be refused at every fire instead of here.
+    const asking = (defaultValue: string) =>
+      workflows.createWorkflow({
+        name: `Asks for an issue${defaultValue ? ", with a default" : ""}`,
+        // Cast for the reason above: a fixture holding only the fields read.
+        graph: { nodes: [fix as WorkflowNode], edges: [] },
+        instanceBudget: limited,
+        variables: [{ name: "issue", label: "Issue link", required: true, defaultValue }],
+      }).id;
+
+    const unanswered = asking("");
+    const refused = await put(unanswered);
+    assert.equal(refused.status, 400, JSON.stringify(refused));
+    assert.match(String(refused.error), /asks for “Issue link” at every press of Run and saves no default/);
+    assert.equal(schedules.getSchedule(unanswered), null, "a schedule no fire of which can start was saved");
+
+    // The control: the same workflow with the default is scheduled.
+    const answered = asking("the oldest open issue");
+    assert.equal((await put(answered)).status, 200);
+    assert.ok(schedules.getSchedule(answered));
+  });
+});
 
 describe("PATCH /api/workflows/[id]/schedule", () => {
   for (const [label, body] of [

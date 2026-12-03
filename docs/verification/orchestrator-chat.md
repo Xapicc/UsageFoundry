@@ -255,3 +255,36 @@
   measured — and whether it declines a `git push` it is asked for. Settling it:
   on a real install, press Ask the orchestrator on a row that is ahead, send
   it, then ask the chat to push it, and read the turn's tool calls.
+
+- **No model has called `propose_workflow_run`, 2026-12-03.** The tool, its
+  refusals, the card's DTO and the click are pinned in `route.test.ts`
+  through `/api/mcp` and the approve route in-process, and
+  `npm test` on the macOS host that built it was green apart from 21
+  environment failures outside these files. No turn of the pinned CLI has
+  been shown the tool. Unmeasured: whether a turn reads `list_workflows`
+  first and writes a value that fits its `usedIn`, whether it says that
+  approval is the press and names the inputs it left to their defaults,
+  whether it asks which saved folder is meant, what it does for a workflow
+  with no inputs or a deliver block, and what the added system-prompt
+  paragraph costs every turn. Settle: on a real install with a saved,
+  budgeted workflow that declares a required input, ask the chat to "start
+  the triage workflow for issue 12", read the turn's tool calls and cost,
+  approve the card, and read the instance page's Inputs.
+
+- **The "start workflow" card has never been drawn, 2026-12-03.** No browser
+  has shown one at any width. Unseen: every value drawn whole and a long one
+  scrolling in its own box, "saved default" and "Left empty", "It has no
+  workflow-wide limit.", the refusal line and `Select all` skipping it, the
+  sentence above Approve counting a start apart from a run, the sentence
+  under the approve row when a 200 left the card waiting, and the decided
+  row's "started" link to the instance and "started, since deleted". Settle:
+  seed a chat and two cards for one workflow as
+  `src/app/api/chat/[id]/proposals/route.test.ts`'s `proposeStart` does,
+  open `/chat` in Chromium at 1280px and 390px under the new-work hold,
+  approve both in one click, then delete the workflow and reload.
+
+- **A chat reading the patch of a run its own approved start created,
+  2026-12-03.** `chatOwnsRun`'s wider scope is pinned against the database;
+  no chat turn has called `get_run_diff` on such a run, and none has been
+  refused for another chat's. Settle: after the approval above, ask the same
+  chat and then a new one for that run's diff and read both tool results.

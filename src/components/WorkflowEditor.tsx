@@ -16,6 +16,7 @@ import type {
   TaskStatusDTO,
   WorkflowDTO,
   WorkflowNodeKind,
+  WorkflowVariableDTO,
   WorkspaceFolderDTO,
   WorkspaceMountDTO,
 } from "@/lib/apiTypes";
@@ -25,8 +26,11 @@ import {
   MAX_LOOP_PASSES,
   MAX_REVIEW_FIX_ROUNDS,
   MAX_TURN_RETRIES,
+  MAX_VARIABLE_LABEL,
+  MAX_VARIABLE_NAME,
   MAX_WORKFLOW_NAME,
   MAX_WORKFLOW_NODES,
+  MAX_WORKFLOW_VARIABLES,
   REVIEW_VERDICT_KINDS,
   RUN_PROVIDER_LABEL,
   RUN_PROVIDERS,
@@ -488,6 +492,21 @@ export function WorkflowEditor({
     })),
   );
   const nextFolderId = useRef(workflow?.folders.length ?? 0);
+  // The inputs a press of Run asks for, held as the folders above are and for
+  // their reasons: Move up reorders the rows, so each carries an id that is
+  // seeded by position and minted on the press after that.
+  const [variables, setVariables] = useState<VariableDraft[]>(() =>
+    (workflow?.variables ?? []).map(
+      ({ name, label, required, defaultValue }, i) => ({
+        id: `input-${i}`,
+        name,
+        label,
+        required,
+        defaultValue,
+      }),
+    ),
+  );
+  const nextVariableId = useRef(workflow?.variables.length ?? 0);
   /**
    * Whether a fraction guard would have anything to measure against.
    *
@@ -526,6 +545,13 @@ export function WorkflowEditor({
 
   /** What `normalizeWorkflowInput` says about the graph as it stands. */
   const [refusal, setRefusal] = useState<string | null>(null);
+  /**
+   * What the same check says that does not stop a save. The server's sentences,
+   * for this file's standing reason: the one they exist for is a `{{name}}` in a
+   * workflow that declares no input, which saves as literal text, and what a
+   * placeholder is must not be decided a second time here.
+   */
+  const [notes, setNotes] = useState<string[]>([]);
   /** Why the question could not be asked, which is not the same as an answer. */
   const [unchecked, setUnchecked] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -923,6 +949,17 @@ export function WorkflowEditor({
     ]);
   }, [defaultMount]);
 
+  const addVariable = useCallback(() => {
+    const id = `input-${nextVariableId.current++}`;
+    // Required from the first moment, because that is how the server reads an
+    // input that does not say: a row drawn as optional and saved as required
+    // would be the switch disagreeing with what Run then refuses.
+    setVariables((prev) => [
+      ...prev,
+      { id, name: "", label: "", required: true, defaultValue: "" },
+    ]);
+  }, []);
+
   /* ---------------------------------------------------------------- */
   /* What the server says about it                                     */
   /* ---------------------------------------------------------------- */
@@ -941,6 +978,12 @@ export function WorkflowEditor({
         maxWeeklyFraction: pctSubmit(maxWeeklyFraction),
       },
       folders: runFolders.map(({ mountId, folder }) => ({ mountId, folder })),
+      variables: variables.map(({ name, label, required, defaultValue }) => ({
+        name,
+        label,
+        required,
+        defaultValue,
+      })),
     }),
     [
       name,
@@ -951,6 +994,7 @@ export function WorkflowEditor({
       maxSessionFraction,
       maxWeeklyFraction,
       runFolders,
+      variables,
     ],
   );
 
@@ -970,6 +1014,7 @@ export function WorkflowEditor({
           const data = (await res.json().catch(() => ({}))) as {
             ok?: boolean;
             error?: string;
+            notes?: string[];
             boards?: LoopBoardReadingDTO[];
           };
           if (!res.ok) {
@@ -978,6 +1023,7 @@ export function WorkflowEditor({
           }
           setUnchecked(null);
           setRefusal(data.ok ? null : (data.error ?? null));
+          setNotes(data.notes ?? []);
           // Kept even when the graph was refused: the readings are answered
           // beside the verdict rather than behind it, and a figure that blanked
           // while some *other* block was unfinished would be missing for most
@@ -1249,15 +1295,32 @@ export function WorkflowEditor({
               Save is deliberately left enabled: this check is advisory and can
               itself be unreachable, and a disabled Save behind a failed
               advisory check strands the operator with no way to reach the
-              authority at all. */}
+              authority at all.
+
+              The notes are in the same region, beside the refusal and not in
+              place of it: neither stops a save, and a second live region would
+              announce one check twice. */}
           <div className="mt-4" role="status" aria-live="polite">
             {unchecked ? (
               <Notice tone="warn">{unchecked}</Notice>
-            ) : refusal ? (
-              <Notice tone="warn" className={checking ? "opacity-70" : ""}>
-                {refusal}
-              </Notice>
-            ) : null}
+            ) : (
+              <>
+                {refusal && (
+                  <Notice tone="warn" className={checking ? "opacity-70" : ""}>
+                    {refusal}
+                  </Notice>
+                )}
+                {notes.map((note) => (
+                  <Notice
+                    key={note}
+                    tone="info"
+                    className={checking ? "opacity-70" : ""}
+                  >
+                    {note}
+                  </Notice>
+                ))}
+              </>
+            )}
           </div>
         </div>
 
@@ -1422,6 +1485,12 @@ export function WorkflowEditor({
             foldersFor={foldersFor}
             onChange={setRunFolders}
             onAdd={addRunFolder}
+          />
+
+          <RunVariablesCard
+            variables={variables}
+            onChange={setVariables}
+            onAdd={addVariable}
           />
         </div>
       </div>
@@ -1648,6 +1717,172 @@ function RunFoldersCard({
       <Hint>
         Run asks which one to work in and a schedule uses the first; only
         blocks set to follow the chosen folder move
+      </Hint>
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* The inputs Run asks for                                             */
+/* ------------------------------------------------------------------ */
+
+/** One input as the card holds it. `id` is the row's and is never sent. */
+interface VariableDraft extends WorkflowVariableDTO {
+  id: string;
+}
+
+/**
+ * The free text a press of Run is asked for, and the name a block takes each
+ * piece by.
+ *
+ * It judges nothing it holds, for the reason at the top of this file: a name
+ * that is not an identifier, two inputs called the same, a placeholder naming
+ * no input and an input no block uses are all `normalizeWorkflowInput`'s
+ * refusals, shown under the canvas in its words. That includes a rename, which
+ * does not rewrite the `{{old}}` already typed into a block — the refusal
+ * names the block and the placeholder, and a rewrite here would be this file
+ * deciding what a placeholder is.
+ *
+ * The placeholder refusal holds only while an input is declared. A workflow
+ * with none has no placeholders at all, so removing the last row here leaves
+ * every `{{name}}` saving as the literal braces an agent is then briefed
+ * with: the server answers that with a note and not a refusal, and the note is
+ * drawn under the canvas beside it.
+ */
+function RunVariablesCard({
+  variables,
+  onChange,
+  onAdd,
+}: {
+  variables: readonly VariableDraft[];
+  onChange: (next: VariableDraft[]) => void;
+  onAdd: () => void;
+}) {
+  const patch = (id: string, change: Partial<Omit<VariableDraft, "id">>) =>
+    onChange(variables.map((v) => (v.id === id ? { ...v, ...change } : v)));
+  const moveUp = (i: number) =>
+    onChange([
+      ...variables.slice(0, i - 1),
+      variables[i],
+      variables[i - 1],
+      ...variables.slice(i + 1),
+    ]);
+  const remove = (id: string) => onChange(variables.filter((v) => v.id !== id));
+  const full = variables.length >= MAX_WORKFLOW_VARIABLES;
+
+  return (
+    <Card emphasis="quiet">
+      <CardTitle>Inputs asked at Run</CardTitle>
+
+      {variables.map((row, i) => (
+        // Numbered for the folders' reason: the server names an entry by its
+        // place, "Input 2 needs a name".
+        <ListGroup key={row.id} className="mb-4" label={`Input ${i + 1}`}>
+          <ListRow label="Name" htmlFor={`${row.id}-name`}>
+            <div className={ROW_CONTROL}>
+              <Input
+                id={`${row.id}-name`}
+                value={row.name}
+                onChange={(e) => patch(row.id, { name: e.target.value })}
+                maxLength={MAX_VARIABLE_NAME}
+                // A name is matched exactly, capitals included, against what a
+                // block's text says: a phone keyboard that capitalised the
+                // first letter here would save an input no placeholder names.
+                autoCapitalize="none"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </div>
+          </ListRow>
+
+          <ListRow label="Label at Run" htmlFor={`${row.id}-label`}>
+            <div className={ROW_CONTROL}>
+              <Input
+                id={`${row.id}-label`}
+                value={row.label}
+                onChange={(e) => patch(row.id, { label: e.target.value })}
+                maxLength={MAX_VARIABLE_LABEL}
+              />
+            </div>
+          </ListRow>
+
+          <ListRow label="Required" htmlFor={`${row.id}-required`}>
+            <Switch
+              id={`${row.id}-required`}
+              checked={row.required}
+              onChange={(next) => patch(row.id, { required: next })}
+            />
+          </ListRow>
+
+          {/* A `Field` in a cell of the box rather than a fourth row: a
+              default is as long as any value typed at Run, and a row's control
+              sits at the right edge at a width that holds a few words. The
+              margin `Field` ends on is cancelled on a wrapper, for the reason
+              `ui/Field` gives about two utilities for one property.
+
+              No `maxLength` here, unlike the two above: on a paste it cuts the
+              text without a word, and the server's refusal says the limit and
+              the length it saw. */}
+          <div className="px-3.5 py-2.5">
+            <div className="-mb-3.5">
+              <Field label="Default" htmlFor={`${row.id}-default`}>
+                <Textarea
+                  id={`${row.id}-default`}
+                  value={row.defaultValue}
+                  onChange={(e) =>
+                    patch(row.id, { defaultValue: e.target.value })
+                  }
+                />
+              </Field>
+            </div>
+          </div>
+
+          <div className="flex min-h-[var(--control-h-lg)] max-md:min-h-11 items-center px-3.5 py-2.5">
+            <ButtonRow>
+              {i > 0 && (
+                <Button
+                  variant="ghost"
+                  size="compact"
+                  onClick={() => moveUp(i)}
+                >
+                  Move up
+                </Button>
+              )}
+              <Button
+                variant="ghost"
+                size="compact"
+                onClick={() => remove(row.id)}
+              >
+                Remove
+              </Button>
+            </ButtonRow>
+          </div>
+        </ListGroup>
+      ))}
+
+      {/* Off at the cap and saying why, as Duplicate is at the block cap: a
+          thirteenth row would be one more thing to fill in and then be refused
+          for. */}
+      <ButtonRow>
+        <Button
+          variant="secondary"
+          size="compact"
+          onClick={onAdd}
+          disabled={full}
+          aria-describedby={full ? "wf-inputs-full" : undefined}
+        >
+          Add input
+        </Button>
+        {full && (
+          <span id="wf-inputs-full" className="text-xs text-ink-faint">
+            A workflow asks for at most {MAX_WORKFLOW_VARIABLES} inputs
+          </span>
+        )}
+      </ButtonRow>
+
+      <Hint>
+        Write {"{{name}}"} in a block&rsquo;s task or standing instructions; a
+        schedule uses the default
       </Hint>
     </Card>
   );

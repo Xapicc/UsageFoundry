@@ -116,6 +116,7 @@ export function workflowDTO(workflow: Workflow): WorkflowDTO {
     edges: workflow.graph.edges,
     instanceBudget: workflow.instanceBudget,
     folders: (workflow.folders ?? []).map(workflowFolderDTO),
+    variables: workflow.variables ?? [],
     createdAt: workflow.createdAt,
     updatedAt: workflow.updatedAt,
     liveRunCount: liveRunsOf(workflow.id).length + liveBlocksOf(workflow.id),
@@ -137,9 +138,10 @@ export function workflowDTO(workflow: Workflow): WorkflowDTO {
  * `WorkflowListItemDTO` argues that out, and the detail route, the editor and
  * the duplicate route all still need the whole graph. Derived from `workflowDTO`
  * rather than restated so the fields the two shapes share cannot drift apart:
- * what this drops is the graph, the instance budget, the saved folders and the
- * two kinds of refusal sentence the detail page draws — a page-sized paragraph
- * per row on a list that polls — and nothing else.
+ * what this drops is the graph, the instance budget, the saved folders, the
+ * declared inputs — each can carry a default as long as a pasted issue — and
+ * the two kinds of refusal sentence the detail page draws, a page-sized
+ * paragraph per row on a list that polls, and nothing else.
  *
  * What it adds is the newest press of Run, one `LIMIT 1` read per row beside the
  * ones `workflowDTO` already makes, so the list can link it and say how it ended.
@@ -151,6 +153,7 @@ export function workflowListDTO(workflow: Workflow): WorkflowListItemDTO {
     instanceBudget: _instanceBudget,
     scheduleRefusal: _scheduleRefusal,
     folders: _folders,
+    variables: _variables,
     startRefusals: _startRefusals,
     ...rest
   } = workflowDTO(workflow);
@@ -294,6 +297,7 @@ export function instanceDTO(instance: WorkflowInstance): WorkflowInstanceDTO {
     // A null origin is an instance from before the column, which only a person
     // could have pressed (see the backfill note beside `addColumn` in `db.ts`).
     origin: instance.origin === "schedule" ? "schedule" : "workflow",
+    proposedByChat: instance.proposalId !== null,
     stoppedAt: instance.stoppedAt,
     stopCause: instance.stopCause,
     stopReason: instance.stopReason,
@@ -301,6 +305,7 @@ export function instanceDTO(instance: WorkflowInstance): WorkflowInstanceDTO {
     blockedCount: instance.blockedCount,
     instanceBudget: instance.instanceBudget,
     chosenFolder: instance.chosenFolder ? workflowFolderDTO(instance.chosenFolder) : null,
+    variableValues: instance.variableValues,
     spentUSD: instance.spend.spentUSD,
     spentGuardUSD: instance.spend.spentGuardUSD,
     spentUnmeasured: instance.spend.unmeasured,

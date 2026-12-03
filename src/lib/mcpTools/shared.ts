@@ -166,7 +166,11 @@ export const SHARED_TOOLS = [
       "Saved workflows: re-runnable graphs of blocks the operator starts with " +
       "one press of Run. Read before proposing a new one — the work may " +
       "already be a workflow, and a graph running right now is worth " +
-      "mentioning rather than duplicating.",
+      "mentioning rather than duplicating. Each lists its variables: the " +
+      "inputs a press of Run fills in, which replace {{name}} in its blocks' " +
+      "tasks. A long defaultValue is clipped and says how much was cut, and " +
+      "usedIn shows up to three places an input's value lands, each with the " +
+      "text either side of it.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {

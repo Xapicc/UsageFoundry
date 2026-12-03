@@ -279,11 +279,15 @@ export {
   folderRefusal,
   isDependencyEdge,
   listedFolderRefusal,
+  literalPlaceholderNotes,
   loopBody,
   normalizeWorkflowInput,
+  placeholderUses,
   type TemplateFacts,
   type WorkflowEdgeCondition,
   type WorkflowFolder,
+  type WorkflowVariable,
+  type WorkflowVariableValue,
   type Workflow,
   type WorkflowDependencyEdge,
   type WorkflowEdge,
@@ -300,6 +304,8 @@ import {
   commandVerdictRefusal,
   currentKnowledge,
   chooseFolder,
+  chooseValues,
+  emptiedTaskRefusal,
   folderRefusal,
   isDependencyEdge,
   loopBody,
@@ -312,12 +318,15 @@ import {
   sectionTail,
   sharedFolderRefusal,
   withChosenFolder,
+  withVariables,
   workingFolders,
   type BlockFolder,
   type LivePress,
   type SharedFolder,
   type TemplateFacts,
   type WorkflowFolder,
+  type WorkflowVariable,
+  type WorkflowVariableValue,
   type WorkflowDependencyEdge,
   type Workflow,
   type LoopBoardCondition,
@@ -427,6 +436,8 @@ import {
   modelOnList,
   planNode,
   planWorkflowProposal,
+  planWorkflowRunProposal,
+  proposedWorkflowRunOf,
   type NodePlan,
 } from "./workflowPlans";
 
@@ -434,12 +445,18 @@ export {
   modelOnList,
   planNode,
   planWorkflowProposal,
+  planWorkflowRunProposal,
+  proposedWorkflowRunBlob,
+  proposedWorkflowRunOf,
   summarizeProposedGraph,
 } from "./workflowPlans";
 export type {
   NodePlan,
   ProposedBlockSummary,
+  ProposedWorkflowRun,
+  ResolvedWorkflowRunInput,
   WorkflowProposalPlan,
+  WorkflowRunProposalPlan,
 } from "./workflowPlans";
 /* ------------------------------------------------------------------ */
 /* Halting — re-exported from ./workflowHalt                           */
@@ -546,6 +563,188 @@ export function approveWorkflowProposal(id: string): WorkflowApproval {
   }
 }
 
+/**
+ * Which providers' windows approving these workflow-run proposals will be
+ * judged against.
+ *
+ * `approvalGuardWindows`' job for the fourth kind, and it lives here because
+ * the answer is `workflowGuardWindows`': `approveWorkflowRunProposal` awaits
+ * nothing, so the route fetches the readings first and hands them in. Claude's
+ * is in the answer whenever there is such a card at all — `startWorkflow`
+ * takes that reading as an argument, since the workflow-wide limits are judged
+ * against it — and Codex's only when some block of a named workflow needs it,
+ * so a click with no such card pays for neither.
+ *
+ * The rows are the caller's, already narrowed to the pending cards in the
+ * click, and typed by the two columns this reads so nothing here depends on
+ * the proposals table.
+ */
+export function workflowRunGuardWindows(
+  proposals: readonly { kind: string; workflow_run: string | null }[],
+): GuardWindows[] {
+  const needed = new Set<GuardWindows>();
+  for (const proposal of proposals) {
+    if (proposal.kind !== "workflow-run") continue;
+    needed.add("claude");
+    const stored = proposedWorkflowRunOf(proposal);
+    if (!stored) continue;
+    for (const window of workflowGuardWindows(stored.workflowId)) needed.add(window);
+  }
+  return [...needed];
+}
+
+export type WorkflowRunApproval =
+  | { ok: true; workflowId: string; instanceId: string; name: string }
+  /**
+   * `stillPending` is which of two different things a refusal was: false is a
+   * card decided `failed` for good, true is one nothing was decided about,
+   * which the operator can approve again.
+   */
+  | { ok: false; reason: string; stillPending: boolean };
+
+/**
+ * Press Run on the workflow a proposal names, with the values it froze, and
+ * record the press it became.
+ *
+ * Synchronous from the plan to `startWorkflow`'s last `createRun`, with no
+ * `await`, for `approveProposal`'s reason: `startWorkflow` claims folders,
+ * and the route settles this in the same event-loop turn as the run batch.
+ * `snapshots` are the readings the route fetched as `workflowRunGuardWindows`
+ * says.
+ *
+ * The two ways of being refused end differently, and the difference is the
+ * point:
+ *
+ * - **The plan refuses** — the workflow is gone or no longer declares inputs,
+ *   or the frozen values or folder no longer fit it. That is a property of the
+ *   card, so it is marked `failed`, the schedule kind's rule.
+ * - **`startWorkflow` refuses** — another press is still working in that
+ *   folder, a window is past the workflow's own limit, a template was deleted,
+ *   the install limit is reached, another process holds the data directory.
+ *   Every one is something the operator can clear, and `failed` is terminal:
+ *   the route only ever offers what is pending, so the only way back to a
+ *   failed card is a billed turn asking the chat to propose it again. So the
+ *   card is **left pending** and the reason reported. That also settles two
+ *   cards for one workflow ticked in one click, where the two would work in
+ *   one folder: the second is refused by the shared-folder rule and stays
+ *   waiting for the first to finish. Two that resolve to saved folders which
+ *   do not overlap both start, as two presses on the workflow's page would.
+ *
+ * The one refusal of `startWorkflow`'s that is not free is its rollback: a
+ * `createRun` that throws part-way leaves an instance recorded `failed` with
+ * its runs stopped. That is left pending too. Every check that could have
+ * refused it was already asked before anything was created, so what is left is
+ * a fault rather than a verdict on the card.
+ *
+ * **A throw is neither**, and it is caught for what it can leave behind.
+ * `startWorkflow` writes the instance and every run of the pass and only then
+ * starts whatever can start — `promoteQueued`, `advanceInstances`, which
+ * walks every started instance and not only this one — so a fault there leaves
+ * a press that was made under a card still pending: the click unrecorded, and
+ * the next click a second graph of agents. `approveProposal` records what
+ * became of its card in its own catch, and this does the same with the other
+ * verdict: where the instance exists the press happened, so the card is
+ * marked approved onto it, found by the `proposal_id` this press wrote. The
+ * fault is then thrown on, not swallowed — it is not a refusal anyone can act
+ * on, and where no instance exists nothing was started and the card is
+ * truthfully still pending.
+ *
+ * The trigger carries a folder a person saved, text, and the id of this card,
+ * and nothing else: `WorkflowTrigger` has no field that reaches a guard, a
+ * permission mode, a budget, an isolation choice or a model, so a card a model
+ * wrote starts the workflow under exactly what a press of Run on its page
+ * would.
+ */
+export function approveWorkflowRunProposal(
+  id: string,
+  snapshots: GuardSnapshots = {},
+): WorkflowRunApproval {
+  const proposal = getProposal(id);
+  if (!proposal) return { ok: false, reason: "No such proposal.", stillPending: false };
+  if (proposal.kind !== "workflow-run") {
+    return {
+      ok: false,
+      reason: `This proposal is a ${proposal.kind}, not a start of a saved workflow.`,
+      stillPending: proposal.status === "pending",
+    };
+  }
+  // Reachable only by calling this directly: the route offers what is pending
+  // and reads each id of a click once, so a card named twice in one body is
+  // approved once. Asked anyway, unlike the two kinds above that save: a second
+  // approval of one of those rewrites a row, and a second approval of this is a
+  // second graph of agents.
+  if (proposal.status !== "pending") {
+    return {
+      ok: false,
+      reason: `This proposal was ${proposal.status} and is no longer waiting.`,
+      stillPending: false,
+    };
+  }
+
+  const stored = proposedWorkflowRunOf(proposal);
+  const plan = planWorkflowRunProposal(
+    proposal,
+    stored ? getWorkflow(stored.workflowId) : null,
+  );
+  if (!plan.ok) {
+    markProposal(id, "failed", { error: plan.reason });
+    return { ok: false, reason: plan.reason, stillPending: false };
+  }
+
+  // `startWorkflow` judges the workflow-wide limits against this reading and
+  // has no way to be called without one. A caller that fetched none is refused
+  // rather than handed a made-up reading, which would be a limit silently not
+  // checked.
+  if (!snapshots.claude) {
+    return {
+      ok: false,
+      reason:
+        `“${plan.name}” was not started: the usage reading its limits are ` +
+        "checked against was not taken for this click.",
+      stillPending: true,
+    };
+  }
+
+  // Read before the press, so the catch can tell the instance this call made
+  // from one an earlier click of the same card left: a rollback records its
+  // instance `failed` under this card and leaves the card pending.
+  const pressesOf = (): string[] =>
+    (
+      db()
+        .prepare("SELECT id FROM workflow_instances WHERE proposal_id = ?")
+        .all(id) as Array<{ id: string }>
+    ).map((row) => row.id);
+  const earlier = new Set(pressesOf());
+
+  let outcome: StartOutcome;
+  try {
+    outcome = startWorkflow(
+      plan.workflowId,
+      snapshots.claude,
+      { kind: "manual", folder: plan.folder, values: plan.values, proposalId: id },
+      snapshots.codex,
+    );
+  } catch (err) {
+    const made = pressesOf().find((instanceId) => !earlier.has(instanceId));
+    if (made !== undefined) {
+      markProposal(id, "approved", { workflowId: plan.workflowId, instanceId: made });
+    }
+    throw err;
+  }
+  if (!outcome.ok) return { ok: false, reason: outcome.reason, stillPending: true };
+
+  markProposal(id, "approved", {
+    workflowId: plan.workflowId,
+    instanceId: outcome.instance.id,
+  });
+  return {
+    ok: true,
+    workflowId: plan.workflowId,
+    instanceId: outcome.instance.id,
+    name: plan.name,
+  };
+}
+
 
 /**
  * A planned run, finished by the two checks that read state rather than the
@@ -588,10 +787,11 @@ interface WorkflowRow {
   updated_at: number;
   instance_budget: string | null;
   folders: string | null;
+  variables: string | null;
 }
 
 const WORKFLOW_COLUMNS =
-  "id, name, graph, created_at, updated_at, instance_budget, folders";
+  "id, name, graph, created_at, updated_at, instance_budget, folders, variables";
 
 /**
  * A stored folder list, or none. Null and unreadable both read as none — what
@@ -618,6 +818,61 @@ function parseWorkflowFolders(raw: string | null): WorkflowFolder[] {
 /** The column's value: null for an empty list, so "none" is stored one way. */
 function storedFolders(folders: readonly WorkflowFolder[] | undefined): string | null {
   return folders && folders.length > 0 ? JSON.stringify(folders) : null;
+}
+
+/**
+ * A stored list of declared inputs, or none. Null and unreadable both read as
+ * none — what every workflow saved before the column has — and an entry that
+ * is not a name, a label and a default is dropped, the folder list's rule and
+ * for its reason: `normalizeWorkflowInput` asks the list again at every Run.
+ * A dropped input whose placeholder is still in a block is refused there by
+ * name whenever another input survives.
+ */
+function parseWorkflowVariables(raw: string | null): WorkflowVariable[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((entry: unknown) => {
+      if (!isJsonObject(entry)) return [];
+      const { name, label, required, defaultValue } = entry;
+      return typeof name === "string" &&
+        typeof label === "string" &&
+        typeof defaultValue === "string"
+        ? // Anything but an explicit `false` is required, as at the save door.
+          [{ name, label, required: required !== false, defaultValue }]
+        : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** The column's value: null for no inputs, so "none" is stored one way. */
+function storedVariables(variables: readonly WorkflowVariable[] | undefined): string | null {
+  return variables && variables.length > 0 ? JSON.stringify(variables) : null;
+}
+
+/**
+ * What a press of Run resolved for each input, as the instance stored it. Null
+ * and unreadable read as none, and an entry that is not three strings is
+ * dropped: this is a record a page shows, and nothing starts from it.
+ */
+function parseVariableValues(raw: string | null): WorkflowVariableValue[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((entry: unknown) => {
+      if (!isJsonObject(entry)) return [];
+      const { name, label, value } = entry;
+      return typeof name === "string" && typeof label === "string" && typeof value === "string"
+        ? [{ name, label, value }]
+        : [];
+    });
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -658,6 +913,7 @@ function rowToWorkflow(row: WorkflowRow): Workflow {
     graph,
     instanceBudget: parseInstanceBudget(row.instance_budget),
     folders: parseWorkflowFolders(row.folders),
+    variables: parseWorkflowVariables(row.variables),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -701,8 +957,9 @@ export function createWorkflow(input: WorkflowInput): Workflow {
   withNameConflict(input.name, () =>
     db()
       .prepare(
-        `INSERT INTO workflows (id, name, graph, instance_budget, folders, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO workflows
+           (id, name, graph, instance_budget, folders, variables, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -710,6 +967,7 @@ export function createWorkflow(input: WorkflowInput): Workflow {
         JSON.stringify(input.graph),
         JSON.stringify(input.instanceBudget),
         storedFolders(input.folders),
+        storedVariables(input.variables),
         now,
         now,
       ),
@@ -727,13 +985,14 @@ export function updateWorkflow(
     db()
       .prepare(
         "UPDATE workflows SET name = ?, graph = ?, instance_budget = ?," +
-          " folders = ?, updated_at = ? WHERE id = ?",
+          " folders = ?, variables = ?, updated_at = ? WHERE id = ?",
       )
       .run(
         input.name,
         JSON.stringify(input.graph),
         JSON.stringify(input.instanceBudget),
         storedFolders(input.folders),
+        storedVariables(input.variables),
         Date.now(),
         id,
       ),
@@ -807,6 +1066,7 @@ export function duplicateWorkflow(id: string): Workflow | null {
     graph: source.graph,
     instanceBudget: source.instanceBudget,
     folders: source.folders,
+    variables: source.variables,
   });
 }
 
@@ -881,12 +1141,27 @@ export interface WorkflowInstance {
    */
   chosenFolder: WorkflowFolder | null;
   /**
+   * What this press of Run resolved for each input the workflow declared, in
+   * declared order; empty when it declared none. A record of the press, copied
+   * once at `startWorkflow` with each input's label as it read then; the
+   * blocks that used a value already hold it in `graph`.
+   */
+  variableValues: WorkflowVariableValue[];
+  /**
    * Which press of Run started it, and what authorised that press. Copied onto
    * every member's own `runs.origin`, and read again when a deferred node
    * becomes a run hours later. Null on instances written before the column.
    */
   origin: RunOrigin | null;
   originRef: string | null;
+  /**
+   * The chat proposal whose approval was this press, or null for one typed on
+   * the workflow's page and for a schedule's. Beside `origin` rather than a
+   * value of it: the press is a press of Run on a workflow either way, and
+   * what differs is who wrote the text it carried. A plain id that outlives
+   * the card, which goes when its chat is deleted.
+   */
+  proposalId: string | null;
   /** What its blocks have spent: a measured floor and the guard's figure. */
   spend: InstanceSpend;
   nodes: WorkflowInstanceNode[];
@@ -907,8 +1182,10 @@ interface InstanceRow {
   stop_reason: string | null;
   instance_budget: string | null;
   chosen_folder: string | null;
+  variable_values: string | null;
   origin: string | null;
   origin_ref: string | null;
+  proposal_id: string | null;
 }
 
 /**
@@ -1506,6 +1783,7 @@ function rowToInstance(row: InstanceRow): WorkflowInstance {
       ? (row.origin as RunOrigin)
       : null,
     originRef: row.origin_ref,
+    proposalId: row.proposal_id,
     // Four of the six are read off the members — see `instanceStatus`, which is
     // the whole of that decision and is pure so it can be tested.
     status: instanceStatus(row.status, members),
@@ -1520,6 +1798,7 @@ function rowToInstance(row: InstanceRow): WorkflowInstance {
     blockedCount: members.blocked,
     instanceBudget: parseInstanceBudget(row.instance_budget),
     chosenFolder: parseWorkflowFolders(row.chosen_folder)[0] ?? null,
+    variableValues: parseVariableValues(row.variable_values),
     spend: instanceSpend(row.id),
     nodes,
     blocks: blocksOf(row.id),
@@ -1544,8 +1823,10 @@ const INSTANCE_COLUMN_NAMES: Record<keyof InstanceRow, true> = {
   stop_reason: true,
   instance_budget: true,
   chosen_folder: true,
+  variable_values: true,
   origin: true,
   origin_ref: true,
+  proposal_id: true,
 };
 
 const INSTANCE_COLUMNS = Object.keys(INSTANCE_COLUMN_NAMES).join(", ");
@@ -1668,6 +1949,16 @@ export function lastInstanceOf(
     createdAt: row.createdAt,
     status: instanceStatus(row.status, memberTally(row.id)),
   };
+}
+
+/**
+ * Whether that press of Run is still on record. Deleting a workflow takes its
+ * instances with it, so an id kept elsewhere — `chat_proposals.instance_id` —
+ * can name nothing. One primary-key read for a caller that only links to the
+ * instance; `getInstance` reads every member to answer the same question.
+ */
+export function instanceExists(id: string): boolean {
+  return db().prepare("SELECT 1 FROM workflow_instances WHERE id = ?").get(id) !== undefined;
 }
 
 export function getInstance(id: string): WorkflowInstance | null {
@@ -1967,18 +2258,39 @@ export type StartOutcome =
  *
  * A discriminated union rather than an optional schedule id, so the two cases
  * cannot both be absent and a caller cannot claim a schedule without naming
- * one. It carries authorisation and nothing else — no guard, no permission
- * mode, no budget — which is what keeps "a schedule is the same
- * `startWorkflow`" true.
+ * one. It carries no guard, no permission mode, no budget, no isolation choice
+ * and no model, which is what keeps "a schedule is the same `startWorkflow`"
+ * true. What a person's press may add is two answers to questions the saved
+ * workflow asks: which of its saved folders, and the text of its declared
+ * inputs. The second is work text, the same class as the task a person types
+ * in the run form — it is pasted into a block's task and standing instructions
+ * and reaches nothing else. It may also name the chat card whose approval it
+ * was, which is a record on the instance and nothing any block reads.
  */
 export type WorkflowTrigger =
   /**
    * A person's press. `folder` is which of the workflow's saved folders they
    * chose, checked against that list by `chooseFolder` and never used as a
-   * path on its own.
+   * path on its own. `values` is the text for the workflow's declared inputs,
+   * by name, resolved against the declarations by `chooseValues`: a name the
+   * workflow does not declare is refused there. The text is what they typed on
+   * the workflow's page, or what a chat wrote on a card they then approved —
+   * `approveWorkflowRunProposal` — and in both cases the press is theirs.
+   * `proposalId` says which of the two it was, by naming the card: recorded on
+   * the instance and read by nothing that decides anything, because a press
+   * whose text a model wrote must not look, afterwards, like one a person
+   * typed. Absent or null is a press typed on the workflow's page.
    */
-  | { kind: "manual"; folder?: WorkflowFolder | null }
-  /** No folder field, on purpose: a schedule takes the first saved folder. */
+  | {
+      kind: "manual";
+      folder?: WorkflowFolder | null;
+      values?: Record<string, string> | null;
+      proposalId?: string | null;
+    }
+  /**
+   * No folder field and no values, on purpose: a schedule takes the first
+   * saved folder and every input's saved default.
+   */
   | { kind: "schedule"; scheduleId: string };
 
 /**
@@ -2125,7 +2437,22 @@ export function startWorkflow(
   // choice is checked here exactly as a block's own folder is.
   const choice = chooseFolder(checked.value.folders ?? [], trigger);
   if (!choice.ok) return { ok: false, reason: choice.reason };
-  const graph = withChosenFolder(checked.value.graph, choice.folder);
+  // And the text of each declared input, pasted into the same graph for the
+  // same reason: the plans below compose each run's prompt from it, and the
+  // instance's copy is what every later pass, deferred block and deciding turn
+  // reads. A schedule sends none and takes the saved defaults.
+  const declared = checked.value.variables ?? [];
+  const resolved = chooseValues(
+    declared,
+    trigger.kind === "manual" ? trigger.values : null,
+  );
+  if (!resolved.ok) return { ok: false, reason: resolved.reason };
+  const graph = withVariables(
+    withChosenFolder(checked.value.graph, choice.folder),
+    resolved.values,
+  );
+  const emptied = emptiedTaskRefusal(graph);
+  if (emptied) return { ok: false, reason: emptied };
   const instanceBudget = checked.value.instanceBudget;
 
   // The workflow-wide guard, read once before anything exists. Nothing has been
@@ -2342,8 +2669,8 @@ export function startWorkflow(
     .prepare(
       `INSERT INTO workflow_instances
          (id, workflow_id, workflow_name, graph, instance_budget, chosen_folder,
-          created_at, status, error, origin, origin_ref)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'started', NULL, ?, ?)`,
+          variable_values, created_at, status, error, origin, origin_ref, proposal_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'started', NULL, ?, ?, ?)`,
     )
     .run(
       instanceId,
@@ -2356,9 +2683,27 @@ export function startWorkflow(
       JSON.stringify(instanceBudget),
       // Stored as a one-entry list so one parser reads both columns.
       storedFolders(choice.folder ? [choice.folder] : []),
+      // What this press resolved, with each label as it reads now: the page
+      // shows the record after the workflow's inputs have been renamed or
+      // removed. Null when it declares none, which is every earlier instance.
+      declared.length > 0
+        ? JSON.stringify(
+            declared.map(
+              (variable): WorkflowVariableValue => ({
+                name: variable.name,
+                label: variable.label,
+                value: resolved.values[variable.name],
+              }),
+            ),
+          )
+        : null,
       now,
       origin,
       originRef,
+      // The card whose approval was this press, where one was. Written here,
+      // at the press, so the gate is recorded rather than deduced afterwards
+      // from a proposal row that goes with its chat.
+      trigger.kind === "manual" ? (trigger.proposalId ?? null) : null,
     );
 
   const addBlock = db().prepare(

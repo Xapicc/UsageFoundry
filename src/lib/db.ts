@@ -1383,7 +1383,7 @@ function migrate(db: Database.Database) {
   addColumn(db, "chat_proposals", "workflow_id", "TEXT");
 
   // A schedule proposal's target workflow and recurrence, as JSON, and null on
-  // the other two kinds for `graph`'s reason. The recurrence is frozen here
+  // every other kind for `graph`'s reason. The recurrence is frozen here
   // because the card spells it out; the workflow is an id read live, because it
   // is a handle the operator can open. Approving one settles onto `workflow_id`
   // above — the workflow it scheduled — and never onto `run_id`.
@@ -1522,6 +1522,34 @@ function migrate(db: Database.Database) {
   //
   // Deliberately not in PROPOSAL_BASE_COLUMNS, for `guards_json`' reason above.
   addColumn(db, "chat_proposals", "superseded_by", "TEXT");
+
+  // A proposal to press Run on a saved workflow: the workflow it names, the
+  // text the chat wrote for that workflow's declared inputs, and which of its
+  // saved folders the press works in, as one JSON blob
+  // `{workflowId, values, folder}`. Null on every other kind, for `graph`'s
+  // reason. The values and the folder are frozen here because the card spells
+  // them out; the workflow is an id read live, `schedule`'s split.
+  //
+  // The target is in the blob rather than in `workflow_id`, although that is
+  // where it ends up: that column says what an approval *became*, every reader
+  // links to it as something that exists, and `markProposal` rewrites it on
+  // every decision — so a card that failed would lose the one thing saying
+  // which workflow it was about.
+  //
+  // `instance_id` is what approving one became: the `workflow_instances` row
+  // that press of Run created, beside the `workflow_id` it was a press of.
+  // Not a foreign key, `run_id`'s rule: deleting a workflow takes its
+  // instances with it, and a dangling id must read as "that record is gone"
+  // rather than take the proposal with it.
+  //
+  // Neither carries a guard. A value is work text — `startWorkflow` pastes it
+  // into a run or orchestrator block's task and standing instructions and
+  // nowhere else — and the folder is refused unless it is exactly an entry a
+  // person saved on the workflow.
+  //
+  // Deliberately not in PROPOSAL_BASE_COLUMNS, for `guards_json`' reason above.
+  addColumn(db, "chat_proposals", "workflow_run", "TEXT");
+  addColumn(db, "chat_proposals", "instance_id", "TEXT");
 
   // The order a chat's messages were written in, because `ts` does not decide
   // it: `finishTurn` appends the reply, an error and a denial note inside one
@@ -1962,6 +1990,31 @@ function migrate(db: Database.Database) {
   // Run chose, and no route writes the instance's copy.
   addColumn(db, "workflows", "folders", "TEXT");
   addColumn(db, "workflow_instances", "chosen_folder", "TEXT");
+
+  // The free-text inputs a workflow asks for at Run, as a JSON list of
+  // `{name, label, required, defaultValue}`, and what one press resolved for
+  // them, as a JSON list of `{name, label, value}`. Null on every row written
+  // before this, which reads as "declares none" and "resolved none": such a
+  // workflow's Run asks nothing and `{{x}}` in its blocks is literal text,
+  // exactly as before. The instance's column is a record and nothing more —
+  // the values are already in its `graph` blob, pasted in once at
+  // `startWorkflow` — kept so the page can say what was typed after the
+  // workflow's inputs have been edited, and no route writes it.
+  addColumn(db, "workflows", "variables", "TEXT");
+  addColumn(db, "workflow_instances", "variable_values", "TEXT");
+
+  // The chat proposal whose approval was this press of Run, or null for a
+  // press typed on the workflow's page, a schedule's, and every instance from
+  // before the column. Beside `origin` rather than a value of it: such a press
+  // *is* a press of Run on a workflow, and everything keyed on
+  // `origin = 'workflow'` — its members' own `runs.origin`, the backfill below
+  // — has to go on reading it as one. What the column adds is which gate the
+  // text came through, recorded at the press rather than deduced: the same
+  // instance with input text a model wrote must not read, months later, as one
+  // a person typed. A plain TEXT and deliberately not a foreign key,
+  // `runs.origin_ref`'s rule — `chat_proposals` rows go by cascade when their
+  // chat is deleted, and this has to outlive that. No route writes it.
+  addColumn(db, "workflow_instances", "proposal_id", "TEXT");
 
   // The one correction ever made to `runs.origin` after the fact, and the only
   // rewrite of it that should exist. Until `INSTANCE_COLUMNS` selected the

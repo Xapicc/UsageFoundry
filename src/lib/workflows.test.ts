@@ -41,6 +41,9 @@ import {
   planNode,
   planLoopPass,
   planWorkflowProposal,
+  planWorkflowRunProposal,
+  proposedWorkflowRunBlob,
+  proposedWorkflowRunOf,
   summarizeProposedGraph,
   type BlockStatus,
   type BranchOutcome,
@@ -79,12 +82,17 @@ import { blockDecided, blockIsComplete } from "./workflowReading";
 import type { LoopBoardCondition } from "./workflowGraph";
 import {
   chooseFolder,
+  chooseValues,
+  emptiedTaskRefusal,
+  literalPlaceholderNotes,
   sharedFolderRefusal,
   withChosenFolder,
+  withVariables,
   workingFolders,
   type BlockFolder,
   type LivePress,
   type WorkflowFolder,
+  type WorkflowVariable,
 } from "./workflowGraph";
 import { releasableRuns, topologicalOrder, type RunStatus } from "./orchestrator";
 import { evaluateInstanceBudget } from "./budget";
@@ -92,7 +100,11 @@ import { buildSnapshot } from "./windows";
 import { readTaskLinks } from "./tasks";
 import type { QueueStatus } from "./mergeQueue";
 import {
+  MAX_VARIABLE_LABEL,
+  MAX_VARIABLE_NAME,
+  MAX_VARIABLE_VALUE_CHARS,
   MAX_WORKFLOW_NAME,
+  MAX_WORKFLOW_VARIABLES,
   type RunProviderDTO,
   type TaskPriorityDTO,
 } from "./apiTypes";
@@ -1280,6 +1292,421 @@ describe("withChosenFolder — the graph an instance copies", () => {
       const condition = saved.graph.nodes.find((n) => n.id === "l")!.stopWhenTasks;
       assert.equal(condition?.folder, "alpha");
     });
+  });
+});
+
+/**
+ * The free-text inputs a press of Run fills in, and where their values go.
+ *
+ * Every failure here is an agent briefed with text nobody typed, and none of
+ * them throws. A placeholder that names no input reaches the agent as literal
+ * braces; an input nothing names is a field whose answer goes nowhere; a value
+ * expanded twice, or through `$&`, pastes text into a prompt that the person
+ * at Run did not write; and a rule one notch stricter makes a workflow saved
+ * before inputs existed, whose task mentions `{{x}}`, unstartable.
+ */
+describe("normalizeWorkflowInput — inputs a press of Run fills in", () => {
+  const ISSUE = { name: "issue", label: "Issue link", required: true, defaultValue: "" };
+  const asking = (task: string, variables: unknown, extra: Record<string, unknown> = {}) => ({
+    ...graph([node("a", { task, ...extra })]),
+    variables,
+  });
+
+  it("reads a workflow that declares none as having no placeholders, its braces left literal", () => {
+    // The compatibility rule: `startWorkflow` re-normalizes every saved
+    // workflow, so refusing this text would strand a graph saved before inputs.
+    const task = "Render {{title}} with handlebars, then {{ undefinedThing }}";
+    for (const variables of [undefined, null, []]) {
+      const v = value(asking(task, variables));
+      assert.deepEqual(v.variables, []);
+      assert.equal(v.graph.nodes[0].task, task);
+    }
+  });
+
+  it("stores a declaration trimmed, in saved order, and reads an absent required as true", () => {
+    const v = value(
+      asking("Fix {{issue}} on {{branch}}", [
+        { name: " issue ", label: " Issue link ", defaultValue: "  " },
+        { name: "branch", label: "", required: false, defaultValue: " main " },
+      ]),
+    );
+    assert.deepEqual(v.variables, [
+      ISSUE,
+      { name: "branch", label: "", required: false, defaultValue: "main" },
+    ]);
+  });
+
+  it("refuses a placeholder that names no declared input, by block and by name", () => {
+    assert.match(
+      error(asking("Fix {{issue}}, then close {{isue}}", [ISSUE])),
+      /^“A” uses \{\{isue\}\}, and this workflow declares no input called “isue”/,
+    );
+    // Standing instructions are read too, and so is an orchestrator block.
+    assert.match(
+      error({
+        ...graph([decider("a", { task: "Plan {{issue}}", promptOverride: "Work in {{Issue}}" })]),
+        variables: [ISSUE],
+      }),
+      /“A” uses \{\{Issue\}\}/,
+    );
+  });
+
+  it("never reads braces that are not an identifier as a placeholder", () => {
+    const task = "Fix {{issue}}; keep {{#if x}}, {{ user.name }} and {{1st}} as written";
+    assert.equal(value(asking(task, [ISSUE])).graph.nodes[0].task, task);
+  });
+
+  it("counts a placeholder with spaces inside its braces, in either field", () => {
+    assert.deepEqual(value(asking("Fix {{ issue }}", [ISSUE])).variables, [ISSUE]);
+    assert.deepEqual(
+      value(asking("Fix it", [ISSUE], { promptOverride: "About {{issue}}" })).variables,
+      [ISSUE],
+    );
+  });
+
+  it("refuses a declared input no block uses, whose value would go nowhere", () => {
+    assert.match(
+      error(asking("Fix the bug", [ISSUE])),
+      /asks for “Issue link” at Run, but no block uses \{\{issue\}\}/,
+    );
+    // By name when it was saved without a label.
+    assert.match(
+      error(asking("Fix the bug", [{ ...ISSUE, label: "" }])),
+      /asks for “issue” at Run/,
+    );
+  });
+
+  it("keeps two inputs whose names differ only in case apart", () => {
+    const v = value(
+      asking("Clone {{Repo}} into {{repo}}", [
+        { name: "Repo", label: "", required: true, defaultValue: "" },
+        { name: "repo", label: "", required: true, defaultValue: "" },
+      ]),
+    );
+    assert.deepEqual(v.variables?.map((x) => x.name), ["Repo", "repo"]);
+  });
+
+  it("refuses two inputs with one name", () => {
+    assert.match(
+      error(asking("Fix {{issue}}", [ISSUE, { ...ISSUE, label: "Again" }])),
+      /Two inputs are called “issue”/,
+    );
+  });
+
+  it("refuses a name that could not be written as a placeholder", () => {
+    for (const name of ["1st", "my-var", "user.name", "two words", "_private", "#if"]) {
+      assert.match(
+        error(asking("Fix {{issue}}", [{ ...ISSUE, name }])),
+        /^Input 1 cannot be called “/,
+        name,
+      );
+    }
+    assert.match(error(asking("Fix it", [{ ...ISSUE, name: "  " }])), /^Input 1 needs a name\.$/);
+    assert.match(
+      error(asking("Fix it", [{ ...ISSUE, name: "a".repeat(MAX_VARIABLE_NAME + 1) }])),
+      new RegExp(`at most ${MAX_VARIABLE_NAME} characters`),
+    );
+  });
+
+  it("refuses a list, an entry or a field of the wrong type rather than reading it as text", () => {
+    assert.match(error(asking("Fix {{issue}}", { issue: "x" })), /^variables: expected a list of inputs\.$/);
+    assert.match(error(asking("Fix {{issue}}", ["issue"])), /^Input 1 is not a name, a label and a default\.$/);
+    for (const field of ["name", "label", "defaultValue"]) {
+      assert.match(
+        error(asking("Fix {{issue}}", [{ ...ISSUE, [field]: ["issue"] }])),
+        new RegExp(`^Input 1: "${field}" has to be a string when it is given; got an array\\.$`),
+      );
+    }
+    // `"false"` read as a boolean either way is a rule nobody chose.
+    assert.match(
+      error(asking("Fix {{issue}}", [{ ...ISSUE, required: "false" }])),
+      /^Input 1: "required" has to be true or false when it is given; got a string\.$/,
+    );
+  });
+
+  it("refuses more inputs, a longer label or a longer default than Run can hold, with the figures", () => {
+    const many = Array.from({ length: MAX_WORKFLOW_VARIABLES + 1 }, (_, i) => ({ ...ISSUE, name: `v${i}` }));
+    assert.match(
+      error(asking("Fix it", many)),
+      new RegExp(`at most ${MAX_WORKFLOW_VARIABLES} inputs at Run; this one declares ${many.length}`),
+    );
+    assert.match(
+      error(asking("Fix {{issue}}", [{ ...ISSUE, label: "l".repeat(MAX_VARIABLE_LABEL + 1) }])),
+      new RegExp(`at most ${MAX_VARIABLE_LABEL} characters; this one is ${MAX_VARIABLE_LABEL + 1}`),
+    );
+    assert.match(
+      error(asking("Fix {{issue}}", [{ ...ISSUE, defaultValue: "d".repeat(MAX_VARIABLE_VALUE_CHARS + 1) }])),
+      new RegExp(`is ${MAX_VARIABLE_VALUE_CHARS + 1} characters, and an input's value is at most ${MAX_VARIABLE_VALUE_CHARS}`),
+    );
+  });
+});
+
+describe("chooseValues — what each input takes at a press of Run", () => {
+  const input = (name: string, over: Partial<WorkflowVariable> = {}): WorkflowVariable => ({
+    name,
+    label: "",
+    required: true,
+    defaultValue: "",
+    ...over,
+  });
+  const ISSUE = input("issue", { label: "Issue link" });
+  const BRANCH = input("branch", { required: false, defaultValue: "main" });
+
+  it("takes what was typed over the saved default, trimmed", () => {
+    assert.deepEqual(chooseValues([ISSUE, BRANCH], { issue: "  #12 \n", branch: "release" }), {
+      ok: true,
+      values: { issue: "#12", branch: "release" },
+    });
+  });
+
+  it("takes the saved default for an input the press did not send", () => {
+    assert.deepEqual(chooseValues([ISSUE, BRANCH], { issue: "#12" }), {
+      ok: true,
+      values: { issue: "#12", branch: "main" },
+    });
+  });
+
+  it("takes an empty value that was sent, rather than the default the person cleared", () => {
+    assert.deepEqual(chooseValues([BRANCH], { branch: "" }), { ok: true, values: { branch: "" } });
+    // The same on a required input is the empty value too, and so refused:
+    // the default is not put back under it.
+    const cleared = chooseValues([input("issue", { defaultValue: "#1" })], { issue: "  " });
+    assert.ok(!cleared.ok);
+    // And it says what happened: this workflow does save a default, so the
+    // sentence for an input nobody answered would be false here.
+    assert.match(cleared.reason, /needs a value for “issue” before it can start: it was left empty\.$/);
+  });
+
+  it("gives a schedule, which sends nothing, every saved default", () => {
+    const filled = [input("issue", { defaultValue: "the oldest open issue" }), BRANCH];
+    for (const nothing of [null, undefined, {}]) {
+      assert.deepEqual(chooseValues(filled, nothing), {
+        ok: true,
+        values: { issue: "the oldest open issue", branch: "main" },
+      });
+    }
+  });
+
+  it("refuses a required input with no value and no default, by its label or else its name", () => {
+    const labelled = chooseValues([ISSUE, BRANCH], null);
+    assert.ok(!labelled.ok);
+    assert.match(labelled.reason, /needs a value for “Issue link”/);
+    const bare = chooseValues([input("issue")], {});
+    assert.ok(!bare.ok);
+    assert.match(bare.reason, /needs a value for “issue” before it can start: none was given, and it saves no default\.$/);
+  });
+
+  it("refuses a name the workflow does not declare, rather than dropping what was typed", () => {
+    const typo = chooseValues([ISSUE], { issue: "#12", isue: "#13" });
+    assert.ok(!typo.ok);
+    assert.match(typo.reason, /^“isue” is not an input this workflow declares/);
+    const none = chooseValues([], { issue: "#12" });
+    assert.ok(!none.ok);
+    assert.match(none.reason, /declares no inputs, so a press of Run cannot fill in “issue”/);
+  });
+
+  it("resolves nothing for a workflow that declares nothing, as before", () => {
+    assert.deepEqual(chooseValues([], null), { ok: true, values: {} });
+    assert.deepEqual(chooseValues([], {}), { ok: true, values: {} });
+  });
+
+  it("refuses a value past the bound, with the figure and the length seen", () => {
+    const long = chooseValues([ISSUE], { issue: "x".repeat(MAX_VARIABLE_VALUE_CHARS + 1) });
+    assert.ok(!long.ok);
+    assert.match(
+      long.reason,
+      new RegExp(`“Issue link” is ${MAX_VARIABLE_VALUE_CHARS + 1} characters, and an input takes at most ${MAX_VARIABLE_VALUE_CHARS}`),
+    );
+    // Measured after the trim, so padding does not refuse a value that fits.
+    assert.equal(chooseValues([ISSUE], { issue: ` ${"x".repeat(MAX_VARIABLE_VALUE_CHARS)} ` }).ok, true);
+  });
+
+  it("reads an input named like an Object member off what was sent, not off the prototype", () => {
+    // `{}.constructor` is a function: read by key, a press that sent nothing
+    // for this input would have its default replaced by one.
+    const ctor = input("constructor", { defaultValue: "Widget" });
+    assert.deepEqual(chooseValues([ctor], {}), { ok: true, values: { constructor: "Widget" } });
+  });
+});
+
+describe("withVariables — the text an instance's blocks are started with", () => {
+  const saved = value({
+    ...graph(
+      [
+        node("a", { task: "Fix {{issue}} on {{ branch }}", promptOverride: "You work on {{issue}}." }),
+        decider("plan", { task: "Split {{issue}} into runs" }),
+        merger("land"),
+        gater("hold"),
+        node("after"),
+      ],
+      [edge("a", "land"), edge("plan", "land"), edge("land", "hold"), edge("hold", "after")],
+    ),
+    variables: [
+      { name: "issue", label: "", required: true, defaultValue: "" },
+      { name: "branch", label: "", required: false, defaultValue: "main" },
+    ],
+  });
+  const byId = (g: WorkflowGraph, id: string) => g.nodes.find((n) => n.id === id)!;
+
+  it("fills a run block's task and standing instructions, and an orchestrator block's brief", () => {
+    const filled = withVariables(saved.graph, { issue: "#12", branch: "main" });
+    assert.equal(byId(filled, "a").task, "Fix #12 on main");
+    assert.equal(byId(filled, "a").promptOverride, "You work on #12.");
+    assert.equal(byId(filled, "plan").task, "Split #12 into runs");
+  });
+
+  it("leaves the blocks that start no run untouched, a review block's command included", () => {
+    // Text typed at Run and spliced into a command this app runs is injection.
+    // No door saves a verify command with braces in it, so this review block
+    // is written onto a stored graph by hand: whatever such a block holds,
+    // this function is not what fills it.
+    const stored: WorkflowGraph = {
+      ...saved.graph,
+      nodes: [
+        ...saved.graph.nodes,
+        {
+          ...byId(saved.graph, "land"),
+          id: "r",
+          kind: "review",
+          task: "Check {{issue}}",
+          verdictSource: { kind: "command", command: "npm test -- {{issue}}" },
+        },
+      ],
+    };
+    const filled = withVariables(stored, { issue: "; rm -rf .", branch: "main" });
+    for (const id of ["land", "hold", "r"]) {
+      assert.equal(byId(filled, id), byId(stored, id), id);
+    }
+  });
+
+  it("pastes a value holding a replacement pattern as it was typed", () => {
+    // A string replacement would expand these to the placeholder itself and to
+    // the text around it.
+    const typed = "cost is $& or $1, see $` and $' and $$";
+    const filled = withVariables(saved.graph, { issue: typed, branch: "main" });
+    assert.equal(byId(filled, "plan").task, `Split ${typed} into runs`);
+  });
+
+  it("does not expand a placeholder that arrives inside a value", () => {
+    const filled = withVariables(saved.graph, { issue: "{{branch}}", branch: "main" });
+    assert.equal(byId(filled, "a").task, "Fix {{branch}} on main");
+  });
+
+  it("replaces only the names it was given, leaving other braces as written", () => {
+    const filled = withVariables(saved.graph, { branch: "main" });
+    assert.equal(byId(filled, "a").task, "Fix {{issue}} on main");
+    // A name that is on every object and in no value is not a value.
+    const literal = value(graph([node("a", { task: "Explain {{toString}} and {{constructor}}" })]));
+    assert.equal(
+      withVariables(literal.graph, { other: "x" }).nodes[0].task,
+      "Explain {{toString}} and {{constructor}}",
+    );
+  });
+
+  it("returns the saved graph itself when there are no values", () => {
+    assert.equal(withVariables(saved.graph, {}), saved.graph);
+  });
+
+  it("does not touch the saved graph it was given", () => {
+    withVariables(saved.graph, { issue: "#12", branch: "main" });
+    assert.equal(byId(saved.graph, "a").task, "Fix {{issue}} on {{ branch }}");
+  });
+
+  it("leaves the text as a save would: trimmed, and no standing instructions rather than empty ones", () => {
+    const optional = value({
+      ...graph([node("a", { task: "Fix the build {{note}}", promptOverride: "{{note}}" })]),
+      variables: [{ name: "note", label: "", required: false, defaultValue: "" }],
+    });
+    const filled = withVariables(optional.graph, { note: "" });
+    assert.equal(filled.nodes[0].task, "Fix the build");
+    assert.equal(filled.nodes[0].promptOverride, null);
+  });
+});
+
+describe("emptiedTaskRefusal — a task that was only an input left empty", () => {
+  const VARIABLES = [{ name: "what", label: "", required: false, defaultValue: "" }];
+
+  it("refuses a run block and an orchestrator block whose task is empty once filled, by name", () => {
+    for (const make of [node, decider]) {
+      const saved = value({ ...graph([make("a", { task: "{{ what }}" })]), variables: VARIABLES });
+      const refusal = emptiedTaskRefusal(withVariables(saved.graph, { what: "" }));
+      assert.match(refusal ?? "", /^“A” has no task once this press's inputs are filled in/);
+    }
+  });
+
+  it("lets through a task with a value, or with words around the empty one", () => {
+    const only = value({ ...graph([node("a", { task: "{{what}}" })]), variables: VARIABLES });
+    assert.equal(emptiedTaskRefusal(withVariables(only.graph, { what: "Fix the build" })), null);
+    const around = value({ ...graph([node("a", { task: "Tidy up. {{what}}" })]), variables: VARIABLES });
+    assert.equal(emptiedTaskRefusal(withVariables(around.graph, { what: "" })), null);
+  });
+
+  it("asks nothing of the blocks that hold no task", () => {
+    // A merge block and a gate store `""` and are told nothing.
+    const saved = value(
+      graph(
+        [node("a"), gater("g"), node("b"), merger("m")],
+        [edge("a", "g"), edge("g", "b"), edge("b", "m")],
+      ),
+    );
+    assert.equal(emptiedTaskRefusal(saved.graph), null);
+  });
+});
+
+describe("literalPlaceholderNotes — braces a workflow with no inputs sends as written", () => {
+  // Not a refusal and never one: `startWorkflow` re-normalizes every saved
+  // workflow, so a graph saved before inputs existed whose task mentions
+  // `{{x}}` has to stay startable. What is silent without the note is the
+  // other reading of the same graph — the last input removed, or a placeholder
+  // typed with no input declared, and an agent briefed with the braces.
+  const ISSUE = { name: "issue", label: "", required: true, defaultValue: "" };
+
+  it("says nothing while an input is declared, where a stray placeholder is refused instead", () => {
+    const saved = value({ ...graph([node("a", { task: "Fix {{issue}}" })]), variables: [ISSUE] });
+    assert.deepEqual(literalPlaceholderNotes(saved.graph, saved.variables ?? []), []);
+  });
+
+  it("names the block and the placeholder when none is declared, in one sentence", () => {
+    const saved = value(
+      graph([
+        node("a", { task: "Tidy the build." }),
+        node("b", { task: "Fix {{ repo }} and {{branch}}", promptOverride: "Work in {{repo}}." }),
+        decider("c", { task: "Decide about {{other}}" }),
+      ]),
+    );
+    const notes = literalPlaceholderNotes(saved.graph, []);
+    assert.equal(notes.length, 1, JSON.stringify(notes));
+    assert.match(notes[0], /^“B” holds \{\{repo\}\}, and this workflow declares no inputs/);
+    assert.match(notes[0], /sent to the agent as written until an input called “repo” is declared/);
+  });
+
+  it("reads standing instructions and an orchestrator block's brief as it reads a task", () => {
+    const standing = value(graph([node("a", { task: "Tidy up.", promptOverride: "Stay inside {{dir}}." })]));
+    assert.match(literalPlaceholderNotes(standing.graph, [])[0] ?? "", /^“A” holds \{\{dir\}\}/);
+    const brief = value(graph([decider("a", { task: "Split {{epic}} into runs" })]));
+    assert.match(literalPlaceholderNotes(brief.graph, [])[0] ?? "", /^“A” holds \{\{epic\}\}/);
+  });
+
+  it("says nothing about braces no input could be named by", () => {
+    // A task about templates: none of these is a placeholder under any
+    // declaration, so a note would be noise on every keystroke.
+    const saved = value(
+      graph([node("a", { task: "Rename {{#if title}} and {{ user.name }} and {{1st}} and {{}} and {single}" })]),
+    );
+    assert.deepEqual(literalPlaceholderNotes(saved.graph, []), []);
+  });
+
+  it("asks nothing of the blocks that hold no placeholder", () => {
+    // A merge block and a review block start no run from a task, so text that
+    // reached one is not a brief. Stated on the stored shape, which is what a
+    // graph read off a row holds.
+    const saved = value(graph([node("a"), merger("m")], [edge("a", "m")]));
+    const nodes = saved.graph.nodes.map((n) =>
+      n.kind === "merge" ? { ...n, task: "Land {{branch}}" } : n,
+    );
+    assert.deepEqual(literalPlaceholderNotes({ nodes }, []), []);
+    const review = { ...saved.graph.nodes[0], id: "r", name: "Review", kind: "review" as const, task: "Check {{pr}}" };
+    assert.deepEqual(literalPlaceholderNotes({ nodes: [review] }, []), []);
   });
 });
 
@@ -5284,6 +5711,208 @@ describe("planWorkflowProposal — a graph a model wrote becomes a saved workflo
     );
     assert.ok(!onMerge.ok);
     assert.match(onMerge.reason, /starts no agent/);
+  });
+});
+
+describe("planWorkflowRunProposal — text a model wrote becomes a press of Run", () => {
+  // The step at which a chat's text turns into the instructions of agents that
+  // start at the click. Every way of getting it wrong is silent: a workflow
+  // with no inputs started by a card is a graph the chat could have written
+  // and started with nobody opening it; a value that no longer fits is an
+  // agent briefed with text for an input that has gone; and a folder nobody
+  // saved is an agent in a repository nobody pointed it at.
+  const input = (name: string, over: Partial<WorkflowVariable> = {}): WorkflowVariable => ({
+    name,
+    label: "",
+    required: true,
+    defaultValue: "",
+    ...over,
+  });
+  const ISSUE = input("issue", { label: "Issue link" });
+  const BRANCH = input("branch", { required: false, defaultValue: "main" });
+  const REPO: WorkflowFolder = { mountId: "work", folder: "repo" };
+  const OTHER: WorkflowFolder = { mountId: "work", folder: "other" };
+  const saved = value({
+    ...graph([node("a", { task: "Fix {{issue}} on {{branch}}" })]),
+    variables: [ISSUE, BRANCH],
+  });
+  const triage = {
+    id: "wf-1",
+    name: "Triage",
+    graph: saved.graph,
+    folders: [] as WorkflowFolder[],
+    variables: [ISSUE, BRANCH],
+  };
+  const row = (
+    values: Record<string, string>,
+    folder: WorkflowFolder | null = null,
+    workflowId = "wf-1",
+  ) => ({ workflow_run: proposedWorkflowRunBlob({ workflowId, values, folder }) });
+  const reasonOf = (plan: ReturnType<typeof planWorkflowRunProposal>) => {
+    assert.ok(!plan.ok, "the plan was not refused");
+    return plan.reason;
+  };
+
+  it("hands startWorkflow what the chat wrote, and the card every input resolved", () => {
+    const plan = planWorkflowRunProposal(row({ issue: "  #12 " }), triage);
+    assert.ok(plan.ok);
+    assert.equal(plan.workflowId, "wf-1");
+    assert.equal(plan.name, "Triage");
+    assert.equal(plan.folder, null);
+    // The trigger is the frozen text as written: `startWorkflow` resolves it
+    // through the same `chooseValues`, so the default is taken there, live.
+    assert.deepEqual(plan.values, { issue: "  #12 " });
+    assert.deepEqual(plan.inputs, [
+      { name: "issue", label: "Issue link", value: "#12", fromDefault: false },
+      { name: "branch", label: "", value: "main", fromDefault: true },
+    ]);
+  });
+
+  it("does not call an input the chat cleared on purpose a saved default", () => {
+    const plan = planWorkflowRunProposal(row({ issue: "#12", branch: "" }), triage);
+    assert.ok(plan.ok);
+    assert.deepEqual(plan.inputs[1], { name: "branch", label: "", value: "", fromDefault: false });
+  });
+
+  it("reads a default edited since the card was written, because the workflow is live", () => {
+    const edited = { ...triage, variables: [ISSUE, { ...BRANCH, defaultValue: "release" }] };
+    const plan = planWorkflowRunProposal(row({ issue: "#12" }), edited);
+    assert.ok(plan.ok);
+    assert.equal(plan.inputs[1].value, "release");
+  });
+
+  it("refuses a workflow that declares no inputs, whatever the row holds", () => {
+    // The restriction the kind rests on: a graph the chat wrote can never
+    // declare one, so this is what stops two cards saving and starting it.
+    const bare = { ...triage, variables: [] };
+    const sent: Record<string, string>[] = [{}, { issue: "#12" }];
+    for (const values of sent) {
+      assert.match(reasonOf(planWorkflowRunProposal(row(values), bare)), /“Triage” declares no inputs/);
+    }
+    assert.match(
+      reasonOf(planWorkflowRunProposal(row({}), { ...triage, variables: undefined })),
+      /declares no inputs/,
+    );
+  });
+
+  it("refuses frozen values that no longer fit the workflow, by the input's name", () => {
+    // An input renamed since: the old name is no longer declared.
+    const renamed = { ...triage, variables: [input("ticket"), BRANCH] };
+    assert.match(
+      reasonOf(planWorkflowRunProposal(row({ issue: "#12" }), renamed)),
+      // Not prefixed with the workflow's name: the card's title and the thread's
+      // note already are it, and both would then say it twice.
+      /^“issue” is not an input this workflow declares/,
+    );
+    // An input made required since, with no default and nothing written for it.
+    const stricter = { ...triage, variables: [ISSUE, input("owner", { label: "Owner" })] };
+    assert.match(
+      reasonOf(planWorkflowRunProposal(row({ issue: "#12" }), stricter)),
+      /^This workflow needs a value for “Owner”/,
+    );
+    // A required input the chat left empty.
+    assert.match(
+      reasonOf(planWorkflowRunProposal(row({ issue: " " }), triage)),
+      /needs a value for “Issue link” before it can start: it was left empty/,
+    );
+  });
+
+  it("takes the one saved folder, and refuses a choice among several that was not made", () => {
+    const one = planWorkflowRunProposal(row({ issue: "#12" }), { ...triage, folders: [REPO] });
+    assert.ok(one.ok);
+    assert.deepEqual(one.folder, REPO);
+
+    const several = { ...triage, folders: [REPO, OTHER] };
+    assert.match(
+      reasonOf(planWorkflowRunProposal(row({ issue: "#12" }), several)),
+      /^This workflow is saved against 2 folders/,
+    );
+    const chosen = planWorkflowRunProposal(row({ issue: "#12" }, OTHER), several);
+    assert.ok(chosen.ok);
+    assert.deepEqual(chosen.folder, OTHER);
+  });
+
+  it("refuses a frozen folder that is no longer on the saved list, and never uses it as a path", () => {
+    const moved = { ...triage, folders: [REPO] };
+    assert.match(
+      reasonOf(planWorkflowRunProposal(row({ issue: "#12" }, OTHER), moved)),
+      /^work\/other is not one of the folders saved on this workflow/,
+    );
+    // And a folder sent to a workflow that saves none is refused, not ignored.
+    assert.match(
+      reasonOf(planWorkflowRunProposal(row({ issue: "#12" }, REPO), triage)),
+      /saves no folders to choose from/,
+    );
+  });
+
+  it("refuses a workflow that holds a deliver block, naming it, whatever it declares", () => {
+    // A deliver block pushes branches and opens pull requests. On the
+    // workflow's page that is one press over a graph that states it; on a card
+    // it would be one tick under "Approve N" beside text about an issue.
+    const publishing = {
+      ...triage,
+      graph: {
+        nodes: [...saved.graph.nodes, { ...saved.graph.nodes[0], id: "push", name: "Publish", kind: "deliver" as const }],
+        edges: [],
+      },
+    };
+    const reason = reasonOf(planWorkflowRunProposal(row({ issue: "#12" }), publishing));
+    assert.match(reason, /^“Triage” has a deliver block, “Publish”, which pushes branches and opens pull requests/);
+    assert.match(reason, /its Run is the operator's to press, on the workflow's own page/);
+  });
+
+  it("refuses a value keyed __proto__ as undeclared rather than losing it", () => {
+    // `JSON.parse` makes it an own property, and a copy made by assignment
+    // onto `{}` hits the prototype setter and drops it: text a model sent,
+    // gone with nothing said.
+    const workflow_run = '{"workflowId":"wf-1","values":{"issue":"#12","__proto__":"x"},"folder":null}';
+    assert.deepEqual(Object.keys(proposedWorkflowRunOf({ workflow_run })?.values ?? {}), ["issue", "__proto__"]);
+    assert.match(
+      reasonOf(planWorkflowRunProposal({ workflow_run }, triage)),
+      /^“__proto__” is not an input this workflow declares/,
+    );
+  });
+
+  it("refuses values that leave a block with no task, naming the block", () => {
+    const only = value({
+      ...graph([node("a", { task: "{{note}}" })]),
+      variables: [input("note", { required: false })],
+    });
+    const thin = { ...triage, graph: only.graph, variables: only.variables };
+    assert.match(
+      reasonOf(planWorkflowRunProposal(row({ note: "" }), thin)),
+      /“A” has no task once this press's inputs are filled in/,
+    );
+    assert.equal(planWorkflowRunProposal(row({ note: "Check the logs." }), thin).ok, true);
+  });
+
+  it("refuses by name when the workflow is gone, rather than starting another", () => {
+    assert.match(reasonOf(planWorkflowRunProposal(row({ issue: "#12" }), null)), /has been deleted/);
+    // A workflow handed in for a different id is the caller's mistake, and the
+    // one direction it must fail is towards starting nothing.
+    assert.equal(planWorkflowRunProposal(row({ issue: "#12" }, null, "wf-other"), triage).ok, false);
+  });
+
+  it("refuses a row whose record cannot be read, and never reads a value that is not text", () => {
+    for (const workflow_run of [
+      null,
+      "{not json",
+      '{"workflowId":"wf-1"}',
+      '{"workflowId":"wf-1","values":["#12"],"folder":null}',
+      // Coerced, these would be "12" and "[object Object]" in an agent's prompt.
+      '{"workflowId":"wf-1","values":{"issue":12},"folder":null}',
+      '{"workflowId":"wf-1","values":{"issue":{"n":1}},"folder":null}',
+      '{"workflowId":"wf-1","values":{"issue":"#12"},"folder":"work/repo"}',
+      '{"workflowId":"wf-1","values":{"issue":"#12"},"folder":{"mountId":"work"}}',
+    ]) {
+      assert.equal(proposedWorkflowRunOf({ workflow_run }), null, String(workflow_run));
+      assert.match(reasonOf(planWorkflowRunProposal({ workflow_run }, triage)), /could not be read/);
+    }
+    assert.deepEqual(proposedWorkflowRunOf(row({ issue: "#12" }, REPO)), {
+      workflowId: "wf-1",
+      values: { issue: "#12" },
+      folder: REPO,
+    });
   });
 });
 

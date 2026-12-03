@@ -108,8 +108,18 @@ export type QuestionStatus = "pending" | "answered" | "superseded";
  * out, and a cadence on a card is a promise about when spending starts. The
  * workflow itself is read live, as a template is — it is a handle the operator
  * can open, and what a press of Run may do is decided there, not here.
+ *
+ * `workflow-run` is the fourth: approving one **presses Run** on a workflow a
+ * person saved, with text the chat wrote for the inputs that workflow declares.
+ * It is `run`'s division of labour one level up — the model writes work text
+ * and picks among folders a person saved, and every guard, template, fan-out
+ * cap and workflow-wide limit is the saved workflow's — and it can only name a
+ * workflow that declares at least one input. That restriction is what keeps
+ * the `workflow` kind's two decisions two: a graph the chat wrote can never
+ * declare an input, so it cannot be saved by one card and started by another
+ * with no person having opened it in the editor.
  */
-export type ProposalKind = "run" | "workflow" | "schedule";
+export type ProposalKind = "run" | "workflow" | "schedule" | "workflow-run";
 
 /**
  * "Start this proposal's run after that one's."
@@ -216,10 +226,16 @@ export interface ChatProposalRow {
   graph: string | null;
   /**
    * A schedule proposal's workflow and recurrence, as JSON, or null. Read
-   * through `proposedScheduleOf` in `schedules.ts`; null on the other two kinds,
+   * through `proposedScheduleOf` in `schedules.ts`; null on every other kind,
    * for `graph`'s reason.
    */
   schedule: string | null;
+  /**
+   * A workflow-run proposal's workflow, input values and folder choice, as
+   * JSON, or null. Read through `proposedWorkflowRunOf` in `workflowPlans.ts`;
+   * null on every other kind, for `graph`'s reason.
+   */
+  workflow_run: string | null;
   /**
    * The untemplated guard set frozen at proposal time, as JSON, or null.
    *
@@ -231,8 +247,15 @@ export interface ChatProposalRow {
   guards_json: string | null;
   status: ProposalStatus;
   run_id: string | null;
-  /** What a workflow proposal became. Never a run; approving one starts nothing. */
+  /**
+   * The workflow an approval settled onto: the one a workflow proposal saved,
+   * a schedule proposal scheduled, or a workflow-run proposal started. Never a
+   * run, and null until the approval — a card still waiting names its target
+   * in its own blob, because `markProposal` rewrites this on every decision.
+   */
   workflow_id: string | null;
+  /** The press of Run a workflow-run proposal became. Null on every other row. */
+  instance_id: string | null;
   decided_at: number | null;
   error: string | null;
   /**
@@ -824,14 +847,27 @@ export function settleQuestions(
  * about*: `list_runs` and `get_run` stay install-wide on purpose, because
  * "what is already in flight" is the question the orchestrator exists to answer
  * and a file list is not a patch.
+ *
+ * A run is this thread's in two ways, because an approval settles in two: a
+ * run card onto `run_id`, and a start of a saved workflow onto `instance_id`
+ * and no run at all. The second is every run that instance holds — its blocks'
+ * and the ones its orchestrator blocks emitted — which is `instanceOwnsRun`'s
+ * scope for a block, reached through the card. Without it the chat was told
+ * it had not started the work its own card started. Asked of
+ * `workflow_instance_runs` directly: `workflows.ts` imports this module.
  */
 export function chatOwnsRun(chatId: string, runId: string): boolean {
   return (
     db()
       .prepare(
-        "SELECT 1 FROM chat_proposals WHERE chat_id = ? AND run_id = ? LIMIT 1",
+        `SELECT 1 FROM chat_proposals p
+          WHERE p.chat_id = ?
+            AND (p.run_id = ?
+                 OR EXISTS (SELECT 1 FROM workflow_instance_runs m
+                             WHERE m.instance_id = p.instance_id AND m.run_id = ?))
+          LIMIT 1`,
       )
-      .get(chatId, runId) !== undefined
+      .get(chatId, runId, runId) !== undefined
   );
 }
 
@@ -879,6 +915,11 @@ export interface ProposalInput {
   graph?: string | null;
   /** A schedule proposal's workflow and recurrence, as JSON. Null otherwise. */
   schedule?: string | null;
+  /**
+   * A workflow-run proposal's workflow, input values and folder choice, as
+   * `proposedWorkflowRunBlob` writes them. Null otherwise.
+   */
+  workflowRun?: string | null;
 }
 
 export function createProposal(
@@ -910,8 +951,8 @@ function insertProposal(
       `INSERT INTO chat_proposals
          (id, chat_id, created_at, kind, template_id, agent_id, model, model_note,
           provider, task_ids, title, task, prompt_override, mount_id, folder,
-          spec_id, depends_on, graph, schedule, guards_json, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+          spec_id, depends_on, graph, schedule, workflow_run, guards_json, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
     )
     .run(
       id,
@@ -942,6 +983,7 @@ function insertProposal(
       deps.length > 0 ? JSON.stringify(deps) : null,
       input.graph ?? null,
       input.schedule ?? null,
+      input.workflowRun ?? null,
       // Read here rather than at the click, and read from *settings* rather
       // than from anything on `input`: the card an untemplated proposal draws
       // spells its guards out, so the values it shows and the values the run
@@ -953,7 +995,9 @@ function insertProposal(
       // handle the operator can go and read, so it is resolved live at the
       // click; and approving a *workflow* proposal saves a graph rather than
       // starting anything, so the guards that matter there are the ones its
-      // blocks name when somebody later presses Run.
+      // blocks name when somebody later presses Run. A workflow-run proposal
+      // presses Run on a graph a person saved, and its guards are that graph's
+      // blocks' for the same reason.
       kind === "run" && input.templateId === null
         ? JSON.stringify(chatGuards())
         : null,
@@ -1085,10 +1129,12 @@ export type ProposalPlan =
  * Both readers of it — the card and the click — take it through here and fall
  * back to the live `chatGuards()` on null, which is what the two of them did
  * before any set was frozen. That fallback is the *only* thing null means, and
- * it means it for three separate rows: a templated proposal, whose guards are a
- * handle read live on purpose; a workflow one, which starts nothing; and every
- * proposal already pending across the upgrade that added the column, which must
- * still approve rather than refuse.
+ * it means it for three kinds of row: a templated proposal, whose guards are a
+ * handle read live on purpose; one that is not a run — a workflow or a schedule
+ * card, which start nothing at the click, and a workflow-run card, which does
+ * start agents but under the guards of the saved workflow's own blocks, so no
+ * set of this row's is ever read; and every proposal already pending across the
+ * upgrade that added the column, which must still approve rather than refuse.
  *
  * A blob that will not parse is null too, and that is not the same act as
  * accepting half of one. What comes back from `JSON.parse` is narrowed by
@@ -1373,9 +1419,9 @@ export interface BatchProposal {
 /** What a proposal in this chat that is *not* in the batch already became. */
 export interface SettledProposal {
   /**
-   * What approving it does. A workflow or schedule card holds a label only by
-   * inheriting it from a run card it replaced, and no decision on it is a run
-   * anything could start after.
+   * What approving it does. A workflow, schedule or workflow-run card holds a
+   * label only by inheriting it from a run card it replaced, and no decision
+   * on it is a run anything could start after.
    */
   kind: ProposalKind;
   status: ProposalStatus;
@@ -1571,13 +1617,17 @@ export function planApprovalBatch(
  *
  * Four different facts, and the operator can act on a different thing in each:
  * approve the other one too, look at why it did not start, ask the chat what it
- * meant, or ask it for a run in place of a card that saves something instead.
+ * meant, or ask it for a run in place of a card that is not one.
  * Collapsing them into "unknown dependency" is the sentence that sends someone
  * to read the database.
  *
  * Kind is asked before status, because a workflow or schedule card's status
  * says nothing the operator can use: pending, it would earn "approve them
  * together", which sends them to the one click that cannot satisfy the edge.
+ * A workflow-run card is refused beside them under words of its own: approving
+ * it does start agents, so "saves rather than starts" would be false of it,
+ * and what is true is that it starts a whole graph and never the one run an
+ * edge can name.
  */
 function unresolvedDependency(
   title: string,
@@ -1587,6 +1637,13 @@ function unresolvedDependency(
   const lead = `“${title}” is set to start after “${label}”, which`;
   if (settled === undefined) {
     return `${lead} is not in this batch and is not a proposal in this chat.`;
+  }
+  if (settled.kind === "workflow-run") {
+    return (
+      `${lead} is a proposal to start a saved workflow: approving it presses ` +
+      "Run on that workflow rather than starting one run, so nothing can " +
+      "start after it."
+    );
   }
   if (settled.kind !== "run") {
     const saves = settled.kind === "workflow" ? "a graph" : "a schedule";
@@ -1944,8 +2001,8 @@ export function approveRunBatch(
 
   // Every labelled proposal of this chat that is *not* in the batch, so a
   // dependency on one approved in an earlier click resolves to its run. The
-  // batch is the run cards, not the click: a workflow or schedule card ticked
-  // beside them is planned by nobody here, and skipping it as well left a
+  // batch is the run cards, not the click: a workflow, schedule or workflow-run
+  // card ticked beside them is planned by nobody here, and skipping it as well left a
   // label it holds in neither map — a card on the operator's screen, reported
   // as not in this click and not in this chat.
   const batched = new Set(proposals.map((p) => p.id));
@@ -2057,6 +2114,23 @@ export interface DecisionTally {
    * approval in the panel that spends money unattended.
    */
   scheduled: number;
+  /**
+   * Workflow-run proposals approved, each of which pressed Run on a saved
+   * workflow. Counted apart from `started`, which counts runs: one of these is
+   * a whole graph, whose blocks start and decide over hours, and "queued 1
+   * run(s)" would understate what the click set going. Apart from `saved` and
+   * `scheduled` for the opposite reason — those two start nothing now.
+   */
+  startedWorkflows: number;
+  /**
+   * Workflow-run proposals `startWorkflow` refused, which are **still
+   * pending**. Not in `failed`, whose every member is a card decided for good:
+   * nothing was created, and each reason `startWorkflow` gives is one the
+   * operator can clear — another press still working in that folder, a window
+   * past the workflow's limit, a deleted template, the install limit — so the
+   * sentence has to say the card is still there to be approved again.
+   */
+  waiting: Array<{ title: string; reason: string }>;
   /** Proposals of this chat that are no longer pending. */
   decided: number;
   /** Ids naming no proposal of this chat — another thread's, or gone. */
@@ -2068,6 +2142,7 @@ const FAILED_VERB: Record<ProposalKind, string> = {
   run: "start",
   workflow: "save",
   schedule: "schedule",
+  "workflow-run": "start",
 };
 
 /**
@@ -2094,7 +2169,16 @@ export function decisionNote(t: DecisionTally): string {
       ? `Put ${t.scheduled} workflow(s) on a schedule. Each now starts itself at ` +
         "every occurrence, with nobody present, under its own workflow-wide limits."
       : "",
+    t.startedWorkflows > 0
+      ? `Started ${t.startedWorkflows} workflow(s) with the inputs proposed. Each ` +
+        "is a press of Run on the workflow as saved, under its own blocks and limits."
+      : "",
     t.rejected > 0 ? `Rejected ${t.rejected} proposal(s).` : "",
+    ...t.waiting.map(
+      (w) =>
+        `Could not start “${w.title}” yet: ${w.reason} It is still waiting — ` +
+        "approve it again once that has cleared.",
+    ),
     ...t.failed.map(
       (f) =>
         `Could not ${FAILED_VERB[f.kind ?? "run"]} “${f.title}”: ${f.reason}`,
@@ -2110,11 +2194,14 @@ export function decisionNote(t: DecisionTally): string {
   // Nothing moved, so the first thing said has to be that nothing moved. Left
   // to the clauses above, a batch that did nothing reads as a report of two
   // proposals it declined to touch, which is what "the button appears to have
-  // done nothing" looks like from the thread.
+  // done nothing" looks like from the thread. A card left `waiting` is not
+  // something that moved: it is as pending as it was, so a click that did only
+  // that still opens with "Nothing was approved."
   const acted =
     t.started > 0 ||
     t.saved > 0 ||
     t.scheduled > 0 ||
+    t.startedWorkflows > 0 ||
     t.rejected > 0 ||
     t.failed.length > 0;
   if (!acted && parts.length > 0) {
@@ -2129,27 +2216,29 @@ export function decisionNote(t: DecisionTally): string {
 /**
  * Record what became of a proposal.
  *
- * Exported because a workflow proposal settles onto `workflow_id` and the
- * function that knows how to build a workflow lives in `workflows.ts`, which
- * imports this module. One writer either way — a second UPDATE over these
+ * Exported because a workflow proposal settles onto `workflow_id` — and a
+ * workflow-run one onto `instance_id` beside it — and the functions that know
+ * how to build and start a workflow live in `workflows.ts`, which imports this
+ * module. One writer either way — a second UPDATE over these
  * columns is a second place to forget `decided_at`, which is what stops a
  * decided proposal being offered for decision again.
  */
 export function markProposal(
   id: string,
   status: ProposalStatus,
-  o: { runId?: string; workflowId?: string; error?: string },
+  o: { runId?: string; workflowId?: string; instanceId?: string; error?: string },
 ): void {
   db()
     .prepare(
       "UPDATE chat_proposals SET status=?, decided_at=?, run_id=?," +
-        " workflow_id=?, error=? WHERE id=?",
+        " workflow_id=?, instance_id=?, error=? WHERE id=?",
     )
     .run(
       status,
       Date.now(),
       o.runId ?? null,
       o.workflowId ?? null,
+      o.instanceId ?? null,
       o.error ?? null,
       id,
     );

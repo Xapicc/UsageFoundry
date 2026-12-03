@@ -10,7 +10,7 @@ import type {
   WorkflowFolderDTO,
   WorkflowInstanceDTO,
 } from "@/lib/apiTypes";
-import { boardThresholds } from "@/lib/apiTypes";
+import { boardThresholds, variableDisplayName } from "@/lib/apiTypes";
 import {
   EDGE_CHIP_LABEL,
   costBlindNote,
@@ -31,7 +31,7 @@ import { startPoll } from "@/lib/poll";
 import { Badge } from "@/components/ui/Badge";
 import { Button, ButtonLink, ButtonRow } from "@/components/ui/Button";
 import { Card, CardTitle, Empty, SkeletonText } from "@/components/ui/Card";
-import { Select } from "@/components/ui/Field";
+import { Field, Select, Textarea } from "@/components/ui/Field";
 import { ListGroup, ListRow } from "@/components/ui/List";
 import { Notice } from "@/components/ui/Notice";
 import { Sheet } from "@/components/ui/Sheet";
@@ -109,6 +109,16 @@ export default function WorkflowPage() {
   // A `folderKey`, or null for "the first saved one". Never trusted on its own:
   // `runFolder` below reads it against the folders the newest read saved.
   const [chosenFolderKey, setChosenFolderKey] = useState<string | null>(null);
+  // What has been typed into each input, by the input's name, and only for an
+  // input somebody has typed in. A Map rather than an object because a name is
+  // any identifier, `constructor` included, and an object would answer for
+  // that one before anybody typed. Never trusted on its own, for the reason
+  // `chosenFolderKey` is not: the poll replaces the workflow every ten
+  // seconds, and `runValues` below reads this against the inputs the newest
+  // read declares.
+  const [typedValues, setTypedValues] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
   /** Which read is allowed to write; see `load`. */
   const loadRequest = useRef(0);
 
@@ -260,7 +270,17 @@ export default function WorkflowPage() {
         instance?: WorkflowInstanceDTO;
         workflow?: WorkflowDTO;
       };
-      if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
+      if (!res.ok) {
+        // A refused press of Run is most often this page's picture being
+        // stale — an input declared, renamed or made required in another tab,
+        // a saved folder dropped — and the route answers with the error alone.
+        // Without this the field the sentence is about stays as it was drawn
+        // for up to a poll, and a second press earns the same refusal. Not
+        // awaited: the message is already on its way up and the fields it
+        // corrects can arrive a moment later.
+        if (kind === "run") void load();
+        throw new Error(data.error ?? `Request failed (${res.status})`);
+      }
 
       if (kind === "run" && data.instance) {
         router.push(`/workflows/${id}/instances/${data.instance.id}`);
@@ -329,6 +349,16 @@ export default function WorkflowPage() {
         (r.folder ? folderKey(r.folder) : null) ===
         (runFolder ? folderKey(runFolder) : null),
     ) ?? null;
+  // Derived for `runFolder`'s reason, and from the declared inputs rather than
+  // from what was typed: an input renamed or removed elsewhere is neither drawn
+  // nor sent, where the server would refuse the stale name, and one nobody has
+  // typed in shows the default the newest read saved rather than the one this
+  // page opened on. A field emptied by hand stays empty — `??` passes `""`
+  // through — because an emptied field is an answer and not an absence.
+  const runValues = workflow.variables.map((variable) => ({
+    variable,
+    value: typedValues.get(variable.name) ?? variable.defaultValue,
+  }));
   const costBlind =
     workflow.instanceBudget.maxInstanceCostUSD === null
       ? null
@@ -390,12 +420,31 @@ export default function WorkflowPage() {
                   "run",
                   `/api/workflows/${id}/run`,
                   "POST",
-                  // No body at all without saved folders: that is the request
-                  // every press sent before they existed, and the one the
-                  // server still reads as "no choice".
-                  runFolder && {
-                    folder: { mountId: runFolder.mountId, folder: runFolder.folder },
-                  },
+                  // No body at all with neither saved folders nor inputs:
+                  // that is the request every press sent before they existed,
+                  // and the one the server still reads as "no choice, no
+                  // values". Every declared input is sent, the untouched ones
+                  // with the default drawn in their field, so what starts is
+                  // what was on screen at the press even where a default was
+                  // edited since the last read. A member left undefined is
+                  // dropped by `JSON.stringify`.
+                  runFolder || runValues.length > 0
+                    ? {
+                        folder: runFolder && {
+                          mountId: runFolder.mountId,
+                          folder: runFolder.folder,
+                        },
+                        values:
+                          runValues.length > 0
+                            ? Object.fromEntries(
+                                runValues.map(({ variable, value }) => [
+                                  variable.name,
+                                  value,
+                                ]),
+                              )
+                            : undefined,
+                      }
+                    : undefined,
                 )
               }
               busy={busy === "run"}
@@ -488,9 +537,63 @@ export default function WorkflowPage() {
         </div>
       )}
 
+      {/* First under the notices, because it is the only thing on this page
+          Run is waiting on a person for, and nothing at all for a workflow
+          that declares no inputs. No refusal is drawn here: an input left
+          empty is `startWorkflow`'s to refuse, and its sentence lands in the
+          notice above with every other refused press. */}
+      {runValues.length > 0 && (
+        <>
+          <CardTitle>Inputs</CardTitle>
+          <Card emphasis="quiet">
+            {/* `Field`'s own closing margin is cancelled on a wrapper, for the
+                reason `ui/Field` gives: the last one would otherwise stand
+                14px off the card's foot.
+
+                The break rule is on the same wrapper because the label element
+                is `Field`'s: `overflow-wrap` is inherited, and a label is 80
+                characters of somebody's own text and a name 40 with no space
+                in it, which unbroken is wider than a 390px pane that clips. */}
+            <div className="-mb-3.5 min-w-0 [overflow-wrap:anywhere]">
+              {runValues.map(({ variable, value }) => (
+                <Field
+                  key={variable.name}
+                  // The word on the page as well as `aria-required`: a marker
+                  // only assistive technology reads leaves everybody else to
+                  // find out from the refusal.
+                  label={
+                    variable.required
+                      ? `${variableDisplayName(variable)} (required)`
+                      : variableDisplayName(variable)
+                  }
+                  htmlFor={`wf-input-${variable.name}`}
+                >
+                  {/* No `maxLength`: on a paste it cuts the text without a
+                      word, and the server's refusal says the limit and the
+                      length it saw. */}
+                  <Textarea
+                    id={`wf-input-${variable.name}`}
+                    value={value}
+                    aria-required={variable.required || undefined}
+                    onChange={(e) => {
+                      const typed = e.target.value;
+                      setTypedValues((prev) =>
+                        new Map(prev).set(variable.name, typed),
+                      );
+                    }}
+                  />
+                </Field>
+              ))}
+            </div>
+          </Card>
+        </>
+      )}
+
       {/* Above the blocks, because it is the one thing on this page that bounds
           all of them, and because Run is the next thing pressed. */}
-      <CardTitle>Limits for the whole workflow</CardTitle>
+      <CardTitle className={runValues.length > 0 ? "mt-8" : ""}>
+        Limits for the whole workflow
+      </CardTitle>
       <Card emphasis="quiet">
         {/* Three rows of a grouped list rather than three sentences in a
             bulleted block: the value is what is being checked, so it belongs at
@@ -542,6 +645,15 @@ export default function WorkflowPage() {
         <div className="mt-3 text-sm text-ink-muted">
           A scheduled start works in {workflow.folders[0].label}, the first saved
           folder.
+        </div>
+      )}
+      {/* The same absence one question along: a fire sends no values, so what
+          is typed in the fields above is this press's and never a schedule's. */}
+      {workflow.variables.length > 0 && (
+        <div
+          className={`${workflow.folders.length > 0 ? "mt-1" : "mt-3"} text-sm text-ink-muted`}
+        >
+          A scheduled start uses each input&rsquo;s default.
         </div>
       )}
 
@@ -885,7 +997,14 @@ export default function WorkflowPage() {
                         label="Started by"
                         className="whitespace-nowrap align-top text-ink-muted"
                       >
-                        {inst.origin === "schedule" ? "schedule" : "you"}
+                        {/* "you" alone would be half of it for a press that
+                            was the approval of a chat's card: the click was
+                            the operator's and the input values were not. */}
+                        {inst.origin === "schedule"
+                          ? "schedule"
+                          : inst.proposedByChat
+                            ? "you, from a chat proposal"
+                            : "you"}
                       </Td>
                       {/* Above the value: a badge plus a clause naming how many
                           blocks never ran is a sentence, not a reading. */}

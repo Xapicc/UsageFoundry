@@ -451,6 +451,244 @@ describe("a workflow saved against more than one folder", () => {
 });
 
 /**
+ * The text a press of Run types for a workflow's declared inputs.
+ *
+ * Here rather than beside `chooseValues`' and `withVariables`' own cases for
+ * the folder cases' reason: the failure is past both functions. Values that
+ * were resolved and then not in the prompt `createRun` was handed are an
+ * agent working on a task with the braces still in it, and only the run row
+ * says what it was told.
+ */
+describe("a workflow that asks for inputs at Run", () => {
+  const VARIABLES = [
+    { name: "issue", label: "Issue link", required: true, defaultValue: "" },
+    { name: "branch", label: "", required: false, defaultValue: "main" },
+  ];
+
+  function promptOf(instanceId: string): string {
+    const row = dbMod
+      .db()
+      .prepare(
+        `SELECT r.prompt FROM workflow_instance_runs m JOIN runs r ON r.id = m.run_id
+          WHERE m.instance_id = ?`,
+      )
+      .get(instanceId) as { prompt: string };
+    return row.prompt;
+  }
+
+  function saveAskingWorkflow(name: string, variables = VARIABLES) {
+    return workflows.createWorkflow({
+      name,
+      graph: {
+        nodes: [block("run", "run", { task: "Fix {{issue}} on {{ branch }}" })],
+        edges: [],
+      },
+      instanceBudget: {
+        maxInstanceCostUSD: null,
+        maxSessionFraction: null,
+        maxWeeklyFraction: null,
+      },
+      variables,
+    });
+  }
+
+  it("starts the run on the typed text, and records it on the instance and its graph", async () => {
+    const workflow = saveAskingWorkflow("Fix an issue");
+    const outcome = workflows.startWorkflow(workflow.id, await orch.currentSnapshot(), {
+      kind: "manual",
+      values: { issue: " #12 ($& pending) " },
+    });
+    assert.ok(outcome.ok, `start refused: ${!outcome.ok && outcome.reason}`);
+    assert.equal(outcome.instance.graph.nodes[0].task, "Fix #12 ($& pending) on main");
+    assert.match(promptOf(outcome.instance.id), /Fix #12 \(\$& pending\) on main/);
+    assert.deepEqual(outcome.instance.variableValues, [
+      { name: "issue", label: "Issue link", value: "#12 ($& pending)" },
+      { name: "branch", label: "", value: "main" },
+    ]);
+    // The saved workflow still holds the placeholders for the next press.
+    assert.equal(
+      workflows.getWorkflow(workflow.id)?.graph.nodes[0].task,
+      "Fix {{issue}} on {{ branch }}",
+    );
+  });
+
+  it("refuses a press that leaves a required input empty, creating no instance and no run", async () => {
+    const workflow = saveAskingWorkflow("Needs an issue");
+    const outcome = workflows.startWorkflow(workflow.id, await orch.currentSnapshot(), {
+      kind: "manual",
+      values: { branch: "release" },
+    });
+    assert.ok(!outcome.ok);
+    assert.match(outcome.reason, /needs a value for “Issue link”/);
+    for (const table of ["runs", "workflow_instances"]) {
+      const count = dbMod.db().prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number };
+      assert.equal(count.n, 0, table);
+    }
+  });
+
+  it("refuses a press whose only text was an optional input left empty", async () => {
+    const workflow = workflows.createWorkflow({
+      name: "Whatever is typed",
+      graph: { nodes: [block("run", "run", { task: "{{what}}" })], edges: [] },
+      instanceBudget: {
+        maxInstanceCostUSD: null,
+        maxSessionFraction: null,
+        maxWeeklyFraction: null,
+      },
+      variables: [{ name: "what", label: "", required: false, defaultValue: "" }],
+    });
+    const outcome = workflows.startWorkflow(workflow.id, await orch.currentSnapshot());
+    assert.ok(!outcome.ok);
+    assert.match(outcome.reason, /“Do run” has no task once this press's inputs are filled in/);
+    const count = dbMod.db().prepare("SELECT COUNT(*) AS n FROM workflow_instances").get() as { n: number };
+    assert.equal(count.n, 0);
+  });
+
+  it("starts a schedule, which types nothing, on the saved defaults", async () => {
+    const workflow = saveAskingWorkflow("Nightly issue", [
+      { ...VARIABLES[0], defaultValue: "the oldest open issue" },
+      VARIABLES[1],
+    ]);
+    const outcome = workflows.startWorkflow(workflow.id, await orch.currentSnapshot(), {
+      kind: "schedule",
+      scheduleId: "sched-values",
+    });
+    assert.ok(outcome.ok, `start refused: ${!outcome.ok && outcome.reason}`);
+    assert.match(promptOf(outcome.instance.id), /Fix the oldest open issue on main/);
+    assert.deepEqual(
+      outcome.instance.variableValues.map((v) => v.value),
+      ["the oldest open issue", "main"],
+    );
+  });
+
+  it("starts a workflow that declares none with its braces as written, and records no values", async () => {
+    const workflow = workflows.createWorkflow({
+      name: "About templates",
+      graph: { nodes: [block("run", "run", { task: "Rename {{title}} in the handlebars files" })], edges: [] },
+      instanceBudget: {
+        maxInstanceCostUSD: null,
+        maxSessionFraction: null,
+        maxWeeklyFraction: null,
+      },
+    });
+    const outcome = workflows.startWorkflow(workflow.id, await orch.currentSnapshot());
+    assert.ok(outcome.ok, `start refused: ${!outcome.ok && outcome.reason}`);
+    assert.match(promptOf(outcome.instance.id), /Rename \{\{title\}\} in the handlebars files/);
+    assert.deepEqual(outcome.instance.variableValues, []);
+  });
+
+  it("copies a workflow's inputs onto its duplicate", () => {
+    const copy = workflows.duplicateWorkflow(saveAskingWorkflow("Copied with its inputs").id);
+    assert.deepEqual(copy?.variables, VARIABLES);
+  });
+});
+
+/**
+ * A press of Run made by approving a chat's card.
+ *
+ * It is a press of Run on a workflow and is recorded as one: `runs.origin`
+ * stays `workflow`, which many readers key on. What says a chat's card made it
+ * is the instance's own `proposal_id`, written at the press — recorded for
+ * this file's reason, rather than deduced from a card that goes when its chat
+ * is deleted.
+ */
+describe("a press of Run a chat's card made", () => {
+  const VARIABLES = [{ name: "what", label: "", required: true, defaultValue: "" }];
+  const unlimited = {
+    maxInstanceCostUSD: null,
+    maxSessionFraction: null,
+    maxWeeklyFraction: null,
+  };
+
+  function saveAsking(name: string, kind: "run" | "orchestrator") {
+    return workflows.createWorkflow({
+      name,
+      graph: { nodes: [block("A", kind, { task: "Look into {{what}}" })], edges: [] },
+      instanceBudget: unlimited,
+      variables: VARIABLES,
+    });
+  }
+
+  /** A card for it, as `propose_workflow_run` writes one. */
+  function proposeStart(workflow: { id: string; name: string }): string {
+    return chat.createProposal(chat.createChat().id, {
+      kind: "workflow-run",
+      templateId: null,
+      title: workflow.name,
+      task: "",
+      promptOverride: null,
+      mountId: null,
+      folder: null,
+      workflowRun: workflows.proposedWorkflowRunBlob({
+        workflowId: workflow.id,
+        values: { what: "the backlog" },
+        folder: null,
+      }),
+    }).id;
+  }
+
+  it("names the card on the instance, where a typed press names none, and both stay a press", async () => {
+    const snapshot = await orch.currentSnapshot();
+
+    const typed = workflows.startWorkflow(saveAsking("Typed", "run").id, snapshot, {
+      kind: "manual",
+      values: { what: "the backlog" },
+    });
+    assert.ok(typed.ok, `start refused: ${!typed.ok && typed.reason}`);
+    assert.equal(typed.instance.proposalId, null);
+
+    const proposalId = proposeStart(saveAsking("Proposed", "run"));
+    const approved = workflows.approveWorkflowRunProposal(proposalId, { claude: snapshot });
+    assert.ok(approved.ok, `approval refused: ${!approved.ok && approved.reason}`);
+    const instance = workflows.getInstance(approved.instanceId);
+    assert.equal(instance?.proposalId, proposalId);
+
+    // Not a sixth origin: the run is a workflow block's, started by a press.
+    const member = dbMod
+      .db()
+      .prepare("SELECT run_id AS id FROM workflow_instance_runs WHERE instance_id = ?")
+      .get(approved.instanceId) as { id: string };
+    assert.deepEqual(originOf(member.id), { origin: "workflow", ref: approved.instanceId });
+  });
+
+  it("records the click on the card when the press was made and what follows it throws", async () => {
+    // `startWorkflow` ends by starting whatever can start, after every row of
+    // the press is written. A fault there used to leave the card pending over
+    // an instance that exists: the click unrecorded, and a second click a
+    // second graph of agents. The fault is injected where an orchestrator
+    // block's turn is claimed, which is the first write of that tail.
+    const workflow = saveAsking("Decides, then faults", "orchestrator");
+    const proposalId = proposeStart(workflow);
+    const snapshot = await orch.currentSnapshot();
+
+    dbMod.db().exec(
+      "CREATE TRIGGER uf_test_fault BEFORE UPDATE ON workflow_instance_blocks" +
+        " BEGIN SELECT RAISE(ABORT, 'injected fault'); END",
+    );
+    try {
+      assert.throws(
+        () => workflows.approveWorkflowRunProposal(proposalId, { claude: snapshot }),
+        /injected fault/,
+        "the fault was swallowed",
+      );
+    } finally {
+      dbMod.db().exec("DROP TRIGGER uf_test_fault");
+    }
+
+    const { instances } = workflows.findInstances({ workflowId: workflow.id });
+    assert.equal(instances.length, 1, "the fixture's fault came before the press was made");
+    const settled = chat.getProposal(proposalId)!;
+    assert.equal(settled.status, "approved", "the card is still waiting over a press that was made");
+    assert.equal(settled.instance_id, instances[0].id);
+    assert.equal(settled.workflow_id, workflow.id);
+
+    const again = workflows.approveWorkflowRunProposal(proposalId, { claude: snapshot });
+    assert.ok(!again.ok && !again.stillPending, "a second click was offered the same card");
+    assert.equal(workflows.findInstances({ workflowId: workflow.id }).instances.length, 1);
+  });
+});
+
+/**
  * The runs a scheduled instance creates after `startWorkflow` has returned.
  *
  * The cases above only see the creating pass, which is handed its origin as an

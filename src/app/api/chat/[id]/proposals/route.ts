@@ -15,7 +15,11 @@ import {
   rejectProposal,
   type DecisionTally,
 } from "../../../../../lib/chat";
-import { approveWorkflowProposal } from "../../../../../lib/workflows";
+import {
+  approveWorkflowProposal,
+  approveWorkflowRunProposal,
+  workflowRunGuardWindows,
+} from "../../../../../lib/workflows";
 import { approveScheduleProposal } from "../../../../../lib/schedules";
 import { currentSnapshot, promoteQueued } from "../../../../../lib/orchestrator";
 import { readJsonObject } from "../../../../../lib/http";
@@ -61,6 +65,15 @@ type Ctx = { params: Promise<{ id: string }> };
  * settled after the run half and is not asked the install limit here: each
  * occurrence goes through `startWorkflow`, which is what a press of Run goes
  * through.
+ *
+ * A workflow-run proposal is the fourth, and beside `run` the only one whose
+ * approval starts agents inside this click: it presses Run on a workflow a
+ * person saved, with the text the chat wrote for the inputs that workflow
+ * declares. `startWorkflow` claims folders exactly as `createRun` does, so it
+ * is settled in the same synchronous turn, after the run batch, and the
+ * readings it is judged against are fetched before that turn begins. A
+ * refusal from `startWorkflow` leaves the card waiting rather than failing
+ * it, and `approveWorkflowRunProposal` has why.
  */
 async function postHandler(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
@@ -81,7 +94,13 @@ async function postHandler(req: Request, ctx: Ctx) {
   // `ids` is required even for "approve all": the page sends what it displayed,
   // so a proposal the chat added between the render and the click is not swept
   // into an approval nobody saw. Bounded by what is pending on this chat.
-  const wanted = Array.isArray(body.ids) ? body.ids.map(String) : [];
+  //
+  // Each id once, whatever the body repeats. Everything below walks this list
+  // against the cards that were pending when the click arrived, so a card
+  // named twice was decided by its first mention and then handed to the same
+  // function again as if still waiting — a start reported as made and, beside
+  // it, as failed for being "no longer waiting".
+  const wanted = Array.isArray(body.ids) ? [...new Set(body.ids.map(String))] : [];
   if (wanted.length === 0) {
     return NextResponse.json({ error: "No proposals selected." }, { status: 400 });
   }
@@ -95,9 +114,18 @@ async function postHandler(req: Request, ctx: Ctx) {
   // than `targets` for the same reason, and only the windows some pending run
   // proposal needs, so the stock install — no fraction in its guards — pays for
   // no transcript scan, as at `POST /api/fleet`. A reject needs none.
+  //
+  // A workflow-run card adds its own: `startWorkflow` takes Claude's reading
+  // as an argument whatever the workflow's guards say, and Codex's when a block
+  // of the workflow needs it. Asked of the pending cards in `wanted`, for the
+  // paragraph above's reason — nothing after `eligible` may await.
   const snapshots: GuardSnapshots = {};
   if (action === "approve") {
-    const windows = approvalGuardWindows(id, wanted);
+    const asked = new Set(wanted);
+    const windows = [
+      ...approvalGuardWindows(id, wanted),
+      ...workflowRunGuardWindows(pendingProposals(id).filter((p) => asked.has(p.id))),
+    ];
     if (windows.includes("claude")) snapshots.claude = await currentSnapshot();
     if (windows.includes("codex")) snapshots.codex = await codexGuardSnapshot();
     const notServed = await localModelRefusal(id, wanted);
@@ -135,6 +163,8 @@ async function postHandler(req: Request, ctx: Ctx) {
           failed: [],
           saved: 0,
           scheduled: 0,
+          startedWorkflows: 0,
+          waiting: [],
           decided,
           foreign,
         }),
@@ -153,6 +183,8 @@ async function postHandler(req: Request, ctx: Ctx) {
       failed: [],
       saved: 0,
       scheduled: 0,
+      startedWorkflows: 0,
+      waiting: [],
       decided,
       foreign,
     });
@@ -163,14 +195,19 @@ async function postHandler(req: Request, ctx: Ctx) {
       failed: [],
       saved: [],
       scheduled: [],
+      startedWorkflows: [],
+      waiting: [],
       chat: chatDTO(getChat(id)!),
     });
   }
 
-  // Both halves are synchronous, so the whole approval is still one event-loop
-  // turn however they interleave. Runs first: a workflow proposal claims no
-  // folder and takes no slot, so nothing it does can change what a run
-  // proposal is admitted into.
+  // Every half is synchronous, so the whole approval is still one event-loop
+  // turn however they interleave. Runs first: a workflow or schedule proposal
+  // claims no folder and takes no slot, so nothing it does can change what a
+  // run proposal is admitted into. A workflow-run proposal does claim folders,
+  // and it goes after the runs, so a run card and a workflow block aimed at one
+  // folder in one click are settled by `createRun`'s claim in a fixed order:
+  // the run is admitted and the block's run queues behind it.
   const batch = approveRunBatch(id, targets, snapshots);
 
   // The click refused whole, before anything was decided, by a condition that
@@ -187,6 +224,30 @@ async function postHandler(req: Request, ctx: Ctx) {
   }
 
   const failed: DecisionTally["failed"] = [...batch.failed];
+
+  // Presses of Run, straight after the run batch and before the two kinds that
+  // only save. A plan refusal is a verdict on the card and joins `failed`; a
+  // refusal from `startWorkflow` is not, and the card is still pending, so it
+  // is reported apart as `waiting`.
+  const startedWorkflows: Array<{ workflowId: string; instanceId: string; name: string }> = [];
+  const waiting: DecisionTally["waiting"] = [];
+  for (const pid of targets) {
+    const proposal = getProposal(pid);
+    if (proposal?.kind !== "workflow-run") continue;
+    const res = approveWorkflowRunProposal(pid, snapshots);
+    if (res.ok) {
+      startedWorkflows.push({
+        workflowId: res.workflowId,
+        instanceId: res.instanceId,
+        name: res.name,
+      });
+    } else if (res.stillPending) {
+      waiting.push({ title: proposal.title, reason: res.reason });
+    } else {
+      failed.push({ title: proposal.title, reason: res.reason, kind: "workflow-run" });
+    }
+  }
+
   const saved: Array<{ workflowId: string; name: string }> = [];
 
   for (const pid of targets) {
@@ -220,9 +281,28 @@ async function postHandler(req: Request, ctx: Ctx) {
     failed,
     saved: saved.length,
     scheduled: scheduled.length,
+    startedWorkflows: startedWorkflows.length,
+    waiting,
     decided,
     foreign,
   });
+
+  // Nothing was decided: every card this click could act on is a workflow
+  // `startWorkflow` refused, and each is still pending. The same 400 a click
+  // refused whole gets above, for its reason — a 200 here would have the page
+  // clear the selection and read as an approval — and nothing is written into
+  // the thread, as nothing is for that one: the sentence is the refusal the
+  // page draws, and a second press would write it again.
+  const actedOn =
+    batch.started.length +
+    failed.length +
+    saved.length +
+    scheduled.length +
+    startedWorkflows.length;
+  if (actedOn === 0 && waiting.length > 0) {
+    return NextResponse.json({ error: note }, { status: 400 });
+  }
+
   if (note) appendMessage(id, "system", note);
 
   return NextResponse.json({
@@ -231,6 +311,8 @@ async function postHandler(req: Request, ctx: Ctx) {
     failed,
     saved,
     scheduled,
+    startedWorkflows,
+    waiting,
     chat: chatDTO(getChat(id)!),
   });
 }

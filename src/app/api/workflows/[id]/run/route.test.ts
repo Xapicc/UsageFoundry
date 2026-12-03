@@ -6,7 +6,11 @@ import path from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { runLoopsEnded } from "../../../../../lib/runLoopsEnded";
 import type { BudgetPolicy } from "../../../../../lib/budget";
-import type { WorkflowGraph, WorkflowNode } from "../../../../../lib/workflowGraph";
+import type {
+  WorkflowGraph,
+  WorkflowNode,
+  WorkflowVariable,
+} from "../../../../../lib/workflowGraph";
 
 /**
  * Pressing Run on a workflow refuses a fraction guard with nothing to read, and
@@ -35,11 +39,11 @@ import type { WorkflowGraph, WorkflowNode } from "../../../../../lib/workflowGra
 type Answer = { status: number; body: Record<string, unknown> };
 
 let root: string;
-let press: (workflowId: string) => Promise<Answer>;
+let press: (workflowId: string, body?: unknown) => Promise<Answer>;
 let budgetOf: () => BudgetPolicy;
 let withGuards: (budget: Partial<BudgetPolicy>) => void;
 let makeTemplate: (budget: Partial<BudgetPolicy>) => string;
-let makeWorkflow: (graph: WorkflowGraph) => string;
+let makeWorkflow: (graph: WorkflowGraph, variables?: WorkflowVariable[]) => string;
 let setReading: (weeklyCostLimit: number | null) => void;
 let count: (table: "runs" | "workflow_instances") => number;
 let tick: () => Promise<void>;
@@ -150,10 +154,11 @@ before(async () => {
       model: null,
       budget: { ...budgetOf(), ...budget },
     }).id;
-  makeWorkflow = (graph) =>
+  makeWorkflow = (graph, variables) =>
     workflows.createWorkflow({
       name: `Press ${serial++}`,
       graph,
+      variables,
       // A schedule will not press Run under a workflow with no limit of its
       // own (`scheduleRefusal`), and a dollar limit reads no window.
       instanceBudget: { maxInstanceCostUSD: 5, maxSessionFraction: null, maxWeeklyFraction: null },
@@ -162,9 +167,14 @@ before(async () => {
   count = (table) =>
     (db().prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 
-  press = async (workflowId) => {
+  // No body unless a case sends one, which is what a press sent before the
+  // route read any.
+  press = async (workflowId, body) => {
     const res = await POST(
-      new Request(`http://localhost/api/workflows/${workflowId}/run`, { method: "POST" }),
+      new Request(`http://localhost/api/workflows/${workflowId}/run`, {
+        method: "POST",
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
       { params: Promise.resolve({ id: workflowId }) },
     );
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
@@ -362,6 +372,86 @@ describe("POST /api/workflows/[id]/run — a fraction guard with nothing to read
     } finally {
       usage.v = undefined;
       fs.rmSync(path.join(process.env.CODEX_HOME!, "auth.json"), { force: true });
+    }
+  });
+});
+
+/**
+ * The text a press carries for the workflow's declared inputs.
+ *
+ * Route-level for the reason above: this is where JSON becomes the text
+ * `startWorkflow` pastes into a prompt, and a member that is not a string,
+ * let through, is a run briefed with "1,2" or "[object Object]" that looks
+ * exactly like one that worked.
+ */
+describe("POST /api/workflows/[id]/run — the values a press carries", () => {
+  const ISSUE: WorkflowVariable = { name: "issue", label: "Issue link", required: true, defaultValue: "" };
+  const asking = () => makeWorkflow(single({ task: "Fix {{issue}}" }), [ISSUE]);
+  const nothingRecorded = (reason: string) => {
+    assert.equal(count("workflow_instances"), 0, `${reason}: an instance was recorded`);
+    assert.equal(count("runs"), 0, `${reason}: a run was created`);
+  };
+
+  it("starts the workflow on the text it was sent, and answers with what it resolved", async () => {
+    const answer = await press(asking(), { values: { issue: "#12" } });
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+    assert.equal(answer.status, 200, reason);
+    // Narrowed for the one field read off the route's own DTO.
+    const instance = answer.body.instance as { variableValues: unknown; proposedByChat: unknown };
+    assert.deepEqual(instance.variableValues, [{ name: "issue", label: "Issue link", value: "#12" }], reason);
+    // Typed on the workflow's page: no chat's card made this press.
+    assert.equal(instance.proposedByChat, false, reason);
+    assert.equal(count("runs"), 1, reason);
+  });
+
+  it("refuses values that are not an object", async () => {
+    for (const values of [["#12"], "#12", 12]) {
+      const answer = await press(asking(), { values });
+      const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+      assert.equal(answer.status, 400, reason);
+      assert.match(String(answer.body.error), /^"values" has to be an object when it is given; got /, reason);
+      nothingRecorded(reason);
+    }
+  });
+
+  it("refuses a member that is not a string, by its name", async () => {
+    for (const member of [12, ["#12", "#13"], { url: "#12" }, null, true]) {
+      const answer = await press(asking(), { values: { issue: member } });
+      const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+      assert.equal(answer.status, 400, reason);
+      assert.match(String(answer.body.error), /so "issue" has to be a string; got /, reason);
+      nothingRecorded(reason);
+    }
+  });
+
+  it("refuses a name the workflow does not declare", async () => {
+    const answer = await press(asking(), { values: { issue: "#12", isue: "#13" } });
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+    assert.equal(answer.status, 400, reason);
+    assert.match(String(answer.body.error), /^“isue” is not an input this workflow declares/, reason);
+    nothingRecorded(reason);
+  });
+
+  it("refuses a value keyed __proto__ as undeclared, rather than starting without it", async () => {
+    // `JSON.parse`, because a literal `{ __proto__: … }` sets a prototype and
+    // sends nothing. Off the wire the key is an own property, and a copy made
+    // by assignment onto `{}` drops it: the press started on the other values
+    // with text somebody sent gone and nothing said.
+    const body = JSON.parse('{"values":{"issue":"#12","__proto__":"x"}}') as unknown;
+    const answer = await press(asking(), body);
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+    assert.equal(answer.status, 400, reason);
+    assert.match(String(answer.body.error), /^“__proto__” is not an input this workflow declares/, reason);
+    nothingRecorded(reason);
+  });
+
+  it("refuses a press with no body when an input is required, and one with no values for it", async () => {
+    for (const body of [undefined, {}, { values: {} }, { values: null }]) {
+      const answer = await press(asking(), body);
+      const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+      assert.equal(answer.status, 400, reason);
+      assert.match(String(answer.body.error), /needs a value for “Issue link”/, reason);
+      nothingRecorded(reason);
     }
   });
 });

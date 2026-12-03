@@ -23,10 +23,17 @@ import { type RunGuards } from "./settings";
 import { type RunTemplate } from "./templates";
 import { type WorkflowNodeKind } from "./apiTypes";
 import { guardsFor } from "./workflowBlockTurn";
+import { isJsonObject } from "./http";
 import {
+  chooseFolder,
+  chooseValues,
   commandVerdictRefusal,
+  emptiedTaskRefusal,
   isDependencyEdge,
   normalizeWorkflowInput,
+  withVariables,
+  type Workflow,
+  type WorkflowFolder,
   type WorkflowGraph,
   type WorkflowInput,
   type WorkflowKnowledge,
@@ -130,6 +137,11 @@ export function planWorkflowProposal(
   const parsed = normalizeWorkflowInput(
     // The name is the proposal's title, so what the operator approved and what
     // appears in the workflow list are the same string.
+    //
+    // No `variables`, as no `folders`: a chat cannot propose a declaration,
+    // and a workflow that declares no input has no placeholders, so `{{x}}` in
+    // a task a model wrote is saved as that literal text and never becomes a
+    // field Run asks a person to fill in. Inputs are added in the editor.
     { name: proposal.title, graph: raw, instanceBudget: null },
     known,
   );
@@ -184,6 +196,225 @@ export function summarizeProposedGraph(
       .map((e) => names.get(e.from) ?? e.from),
   }));
 }
+
+/* ------------------------------------------------------------------ */
+/* A press of Run the chat proposed                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What a workflow-run proposal carries: the workflow, the text the chat wrote
+ * for its inputs, and which of its saved folders the press works in.
+ *
+ * `values` holds only the inputs the chat **named**. An input it left out is
+ * not frozen as the default it would have taken: the default is a person's
+ * text on a workflow they can open and edit, so it is read live with the rest
+ * of the workflow, and the card marks it as theirs rather than the chat's.
+ *
+ * `folder` is the choice as `chooseFolder` resolved it when the card was
+ * written — the saved entry itself, or null for a workflow that saves none —
+ * so the card names one folder and a folder added to the list while it waited
+ * cannot turn "the only one" into a question nobody answered.
+ */
+export interface ProposedWorkflowRun {
+  workflowId: string;
+  values: Record<string, string>;
+  folder: WorkflowFolder | null;
+}
+
+export function proposedWorkflowRunBlob(proposed: ProposedWorkflowRun): string {
+  return JSON.stringify(proposed);
+}
+
+/**
+ * The column read back, or null.
+ *
+ * Never throws, for `proposalDeps`' reason: a row a hand edit left must not be
+ * able to 500 the chat page. Null is then refused by name at the click, which
+ * is the direction that starts nothing. A member of `values` that is not a
+ * string makes the whole blob unreadable rather than being dropped or coerced:
+ * every value is pasted into an agent's instructions, and a blob read
+ * leniently is a prompt holding "[object Object]" or missing a line the card
+ * showed.
+ */
+export function proposedWorkflowRunOf(row: {
+  workflow_run: string | null;
+}): ProposedWorkflowRun | null {
+  if (!row.workflow_run) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(row.workflow_run);
+  } catch {
+    return null;
+  }
+  if (!isJsonObject(raw) || typeof raw.workflowId !== "string") return null;
+  if (!isJsonObject(raw.values)) return null;
+  const entries: Array<[string, string]> = [];
+  for (const [name, value] of Object.entries(raw.values)) {
+    if (typeof value !== "string") return null;
+    entries.push([name, value]);
+  }
+  // `Object.fromEntries` and not assignment onto `{}`: `JSON.parse` makes a
+  // key called `__proto__` an own property, and assigning it hits the
+  // prototype setter and drops it. Kept, `chooseValues` refuses it by name as
+  // an input the workflow does not declare.
+  const values = Object.fromEntries(entries);
+  let folder: WorkflowFolder | null = null;
+  if (raw.folder !== null && raw.folder !== undefined) {
+    if (
+      !isJsonObject(raw.folder) ||
+      typeof raw.folder.mountId !== "string" ||
+      typeof raw.folder.folder !== "string"
+    ) {
+      return null;
+    }
+    folder = { mountId: raw.folder.mountId, folder: raw.folder.folder };
+  }
+  return { workflowId: raw.workflowId, values, folder };
+}
+
+/** One declared input as this click would fill it, and whose text that is. */
+export interface ResolvedWorkflowRunInput {
+  name: string;
+  label: string;
+  value: string;
+  /**
+   * The chat did not write this one. The value is then the workflow's saved
+   * default — or empty, where the input is optional and saves none.
+   */
+  fromDefault: boolean;
+}
+
+export type WorkflowRunProposalPlan =
+  | {
+      ok: true;
+      workflowId: string;
+      name: string;
+      /** `startWorkflow`'s trigger: the saved folder, or null where none is saved. */
+      folder: WorkflowFolder | null;
+      /** `startWorkflow`'s trigger: what the chat wrote, by input name. */
+      values: Record<string, string>;
+      /** Every declared input, resolved, in declared order — the card's list. */
+      inputs: ResolvedWorkflowRunInput[];
+    }
+  | { ok: false; reason: string };
+
+/**
+ * Whether a proposal to press Run on a saved workflow may be approved now, and
+ * what the press would be.
+ *
+ * Pure and unit-tested, for `planScheduleProposal`'s reason sharpened by what
+ * this one authorises: it is the step at which text a model wrote becomes the
+ * instructions of agents that start at the click. One function for the tool
+ * that records the card, the card's own refusal line and the click, so the
+ * three cannot disagree about whether the click will work. Every refusal is by
+ * name.
+ *
+ * The workflow is read **live** — its blocks, guards, folders and limits are a
+ * person's, on a page they can open — and the values and the folder are
+ * **frozen**, because the card spells them out. So what is asked here is
+ * whether the frozen half still fits the live half:
+ *
+ * - A workflow that declares **no inputs** is refused, whatever the row holds.
+ *   This is the restriction the whole kind rests on. A graph the chat wrote
+ *   through `propose_workflow` can never declare one — that tool has no
+ *   argument for a declaration — so no chat-written graph can be saved by one
+ *   card and started by another without a person having opened it in the
+ *   editor and saved it themselves. Asked at the click as well as at the tool,
+ *   because the last input can be removed while the card waits.
+ * - A workflow that holds a **deliver block** is refused, whatever it declares.
+ *   That block pushes branches and opens pull requests, and the doors that
+ *   take the person out of the press are shut on it: `scheduleRefusal`
+ *   refuses the same graph and `propose_workflow` cannot draft the block. A
+ *   card is the third such door. On the workflow's page Run is one press over
+ *   a graph that states what it publishes; here it would be one tick under
+ *   "Approve N" on a card that shows input text and says nothing of a push.
+ *   Asked at the click as well, because the block can be added while the card
+ *   waits.
+ * - The values go through `chooseValues` and the folder through
+ *   `chooseFolder`, the functions `startWorkflow` asks. A second reading of
+ *   what a press may carry would be confidently wrong about the click the day
+ *   one of them changed. Their refusals are handed on as they are, without
+ *   the workflow's name in front: the card's title is that name and so is the
+ *   thread note's lead, and the tool's reply adds it where the model, which
+ *   named the workflow by id, needs it.
+ * - The filled graph is asked `emptiedTaskRefusal`, `startWorkflow`'s own
+ *   question, here rather than only there: an optional input left empty that
+ *   blanks a block's task is a fact about these values, so the tool should
+ *   refuse it in the model's own turn, where it can write one.
+ *
+ * Nothing here reads a guard and nothing here could set one: the plan answers
+ * with a folder a person saved and text, which is all `WorkflowTrigger` has
+ * room for.
+ */
+export function planWorkflowRunProposal(
+  proposal: { workflow_run: string | null },
+  workflow: Pick<Workflow, "id" | "name" | "graph" | "folders" | "variables"> | null,
+): WorkflowRunProposalPlan {
+  const stored = proposedWorkflowRunOf(proposal);
+  if (!stored) {
+    return {
+      ok: false,
+      reason: "This proposal's workflow, inputs and folder could not be read.",
+    };
+  }
+  if (!workflow || workflow.id !== stored.workflowId) {
+    return {
+      ok: false,
+      reason:
+        "The workflow this start was proposed for has been deleted, so there " +
+        "is nothing to start.",
+    };
+  }
+  const declared = workflow.variables ?? [];
+  if (declared.length === 0) {
+    return {
+      ok: false,
+      reason:
+        `“${workflow.name}” declares no inputs, and a chat can only propose ` +
+        "starting a workflow that asks for some: its Run is the operator's " +
+        "to press, on the workflow's own page.",
+    };
+  }
+
+  const deliver = workflow.graph.nodes.find((n) => n.kind === "deliver");
+  if (deliver) {
+    return {
+      ok: false,
+      reason:
+        `“${workflow.name}” has a deliver block, “${deliver.name}”, which pushes ` +
+        "branches and opens pull requests, and approving a card is not where a " +
+        "publish is agreed to: its Run is the operator's to press, on the " +
+        "workflow's own page.",
+    };
+  }
+
+  const resolved = chooseValues(declared, stored.values);
+  if (!resolved.ok) return { ok: false, reason: resolved.reason };
+  const choice = chooseFolder(workflow.folders ?? [], {
+    kind: "manual",
+    folder: stored.folder,
+  });
+  if (!choice.ok) return { ok: false, reason: choice.reason };
+  const emptied = emptiedTaskRefusal(withVariables(workflow.graph, resolved.values));
+  if (emptied) return { ok: false, reason: emptied };
+
+  return {
+    ok: true,
+    workflowId: workflow.id,
+    name: workflow.name,
+    folder: choice.folder,
+    values: stored.values,
+    inputs: declared.map((variable) => ({
+      name: variable.name,
+      label: variable.label,
+      value: resolved.values[variable.name],
+      // `chooseValues`' own test for "was it sent": an input the chat named
+      // with an empty value was cleared on purpose and is not the default.
+      fromDefault: !Object.hasOwn(stored.values, variable.name),
+    })),
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* One node becomes one run                                            */
 /* ------------------------------------------------------------------ */
