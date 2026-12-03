@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { db } from "./db";
 import { notStringRefusal } from "./http";
-import { describeFolder, resolveWorkspaceFolder } from "./orchestrator";
+import { describeFolder, resolveWorkspaceFolder } from "./workspaceFolder";
 import type {
   RunTaskDTO,
   TaskDepsDTO,
