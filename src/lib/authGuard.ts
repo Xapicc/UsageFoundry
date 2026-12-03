@@ -55,15 +55,17 @@ const REFUSAL = [
   "  * or, if this install is bound to loopback on a machine only you use, set",
   "      UF_ALLOW_NO_AUTH=1",
   "    to say so explicitly. The app then starts with no authentication at all",
-  "    and says so on every page.",
+  "    and says so on every page — and every agent it runs can drive it too,",
+  "    since they reach the port over loopback.",
 ].join("\n");
 
 const WARNING = [
   "[usagefoundry] ################################################################",
   "[usagefoundry] AUTHENTICATION IS OFF. UF_AUTH_TOKEN is empty and",
   "[usagefoundry] UF_ALLOW_NO_AUTH=1 was set, so this server is serving every",
-  "[usagefoundry] route — including run creation and settings — to anyone who",
-  "[usagefoundry] can reach its port. Keep it bound to loopback.",
+  "[usagefoundry] route — including run creation and settings — to anything",
+  "[usagefoundry] that can reach its port, and the agents it runs reach it over",
+  "[usagefoundry] loopback. Binding to loopback keeps the network out, not them.",
   "[usagefoundry] ################################################################",
 ].join("\n");
 

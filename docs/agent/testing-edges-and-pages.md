@@ -122,7 +122,6 @@ Units that are about no test file in the tree:
 
 | Test file | Also in |
 |---|---|
-| `backupRestore.test.ts` |  |
 | `deployment.test.ts` | [build-context], [stacks], [token-economizer] |
 
 ## [The image's build context](testing/image-build-context.md)
@@ -130,6 +129,12 @@ Units that are about no test file in the tree:
 | Test file | Also in |
 |---|---|
 | `deployment.test.ts` | [container], [stacks], [token-economizer] |
+
+## [Backups and restore](testing/backup-and-restore.md)
+
+| Test file | Also in |
+|---|---|
+| `backupRestore.test.ts` |  |
 
 ## [The knowledge vault reader, vault skill and graph view](testing/knowledge-vault-and-graph.md)
 
@@ -140,7 +145,7 @@ Units that are about no test file in the tree:
 | `knowledge.test.ts` |  |
 | `knowledgeGraph.test.ts` | [harnesses] |
 | `vaultPointer.test.ts` |  |
-| `vaultPointerCredentialSpawn.test.ts` |  |
+| `vaultPointerCredentialSpawn.test.ts` | [cycle] |
 | `vaultSkill.test.ts` |  |
 
 ## [Dreaming](testing/dreaming.md)

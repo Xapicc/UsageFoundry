@@ -506,7 +506,7 @@ to what is stored.
 |---|---|
 | `UF_WORKSPACE` | Host directory mounted at `/workspace`. Runs are confined to it. Absolute path; compose refuses to start without it. |
 | `UF_AUTH_TOKEN` | Shared secret for the UI. Blank makes the server **refuse to start** unless `UF_ALLOW_NO_AUTH=1` is also set. |
-| `UF_ALLOW_NO_AUTH` | `1` to run with no authentication at all. Only for a loopback-bound install on a machine you alone use; every page then says so. |
+| `UF_ALLOW_NO_AUTH` | `1` to run with no authentication at all. Only for a loopback-bound install on a machine you alone use; every page then says so. Loopback does not keep out the agents this app runs, which reach the port over it and can then drive the whole API. |
 | `UF_STATUS_TOKEN` | Optional. A second, read-only credential, for `/api/status` and nothing else — never point a monitor at any other route, because `UF_AUTH_TOKEN` also starts billed runs. Blank leaves that route behind the ordinary gate, so a monitor gets a 401 rather than the endpoint being public. |
 | `UF_BIND_ADDRESS` | Which host interface the port is published on. Default `127.0.0.1` — this machine only. See *Reaching it from another machine* below. |
 | `ANTHROPIC_ADMIN_KEY` | Optional. Enables the API-account page. Org Admin key only. |

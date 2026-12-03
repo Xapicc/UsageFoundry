@@ -941,3 +941,95 @@ test("PUT /api/settings refuses a per-repository check that is not a folder-to-c
     assert.match(((await res.json()) as { error: string }).error, /landVerifyCommandByRepo/);
   }
 });
+
+/**
+ * A value of the wrong type, or a key that is no setting, is refused by name
+ * and stores nothing.
+ *
+ * The route used to coerce: `String(…)` stored an object as the prompt
+ * "[object Object]", `Boolean(…)` read the string "false" as on, `Number(…)`
+ * read `true` as 1, a non-string model or agent id silently cleared the
+ * default, and a key with no branch answered 200 having stored nothing. Each
+ * row is one field broken one way, and every row failed against the old route.
+ * The stored settings are compared whole, because a refusal that still stored
+ * the other half of the body would pass on the status alone.
+ */
+const WRONG_TYPES: { body: Record<string, unknown>; error: RegExp }[] = [
+  { body: { dreamingEnable: true }, error: /Not a setting: "dreamingEnable"/ },
+  { body: { readGuard: false, readGuardMax: 900 }, error: /Not a setting: "readGuardMax"/ },
+  { body: { dreamingEnabled: "false" }, error: /"dreamingEnabled" has to be true or false; got a string/ },
+  { body: { telemetryForRuns: 1 }, error: /"telemetryForRuns" has to be true or false; got a number/ },
+  { body: { killProcessGroup: null }, error: /"killProcessGroup" has to be true or false; got null/ },
+  { body: { codexNetworkAccess: "true" }, error: /"codexNetworkAccess" has to be true or false; got a string/ },
+  { body: { continuationPrompt: { text: "go on" } }, error: /"continuationPrompt" has to be a string when it is given; got an object/ },
+  { body: { isolationPreamble: ["a", "b"] }, error: /"isolationPreamble" has to be a string when it is given; got an array/ },
+  { body: { landVerifyCommand: 5 }, error: /"landVerifyCommand" has to be a string when it is given; got a number/ },
+  { body: { dreamingTimeZone: {} }, error: /"dreamingTimeZone" has to be a string when it is given; got an object/ },
+  { body: { defaultModel: { id: "claude-sonnet-5" } }, error: /"defaultModel" has to be a string when it is given; got an object/ },
+  { body: { defaultAgentId: 5 }, error: /"defaultAgentId" has to be a string when it is given; got a number/ },
+  { body: { knowledgeBaseSubpath: ["vault"] }, error: /"knowledgeBaseSubpath" has to be a string when it is given; got an array/ },
+  { body: { defaultPermissionMode: ["default"] }, error: /"defaultPermissionMode" has to be a string when it is given; got an array/ },
+  { body: { landStrategy: ["merge"] }, error: /"landStrategy" has to be a string when it is given; got an array/ },
+  { body: { dreamingMinutes: true }, error: /"dreamingMinutes" has to be a number; got a boolean/ },
+  { body: { dreamingMinDays: "3" }, error: /"dreamingMinDays" has to be a number; got a string/ },
+  { body: { tokenEconomizerQuietMinutes: null }, error: /"tokenEconomizerQuietMinutes" has to be a number; got null/ },
+  { body: { weeklyAnchor: false }, error: /"weeklyAnchor" has to be an object or null; got a boolean/ },
+  { body: { weeklyAnchor: { weekday: "3", hourUTC: 9 } }, error: /weeklyAnchor\.weekday must be an integer/ },
+  { body: { sessionResetOverrideAt: true }, error: /sessionResetOverrideAt must be a past or near-future epoch/ },
+  { body: { isolationCopyGlobs: [{ glob: ".env" }] }, error: /"isolationCopyGlobs" has to be a list of strings/ },
+  { body: { resolveAllowedTools: 5 }, error: /"resolveAllowedTools" has to be a list of strings or a string of lines; got a number/ },
+  { body: { isolationCopyGlobsByRepo: ".env" }, error: /"isolationCopyGlobsByRepo" has to be an object of folder to patterns; got a string/ },
+  { body: { isolationCopyGlobsByRepo: { app: [1] } }, error: /"isolationCopyGlobsByRepo\["app"\]" has to be a list of strings/ },
+  { body: { chatDefaultGuards: "plan" }, error: /"chatDefaultGuards" has to be an object when it is given; got a string/ },
+  {
+    body: { chatDefaultGuards: { permissionMode: ["plan"], budget: { maxIterations: 3 } } },
+    error: /"chatDefaultGuards\.permissionMode" has to be a string when it is given; got an array/,
+  },
+  {
+    body: { chatDefaultGuards: { permissionMode: "plan", isolate: "false", budget: { maxIterations: 3 } } },
+    error: /"chatDefaultGuards\.isolate" has to be true or false; got a string/,
+  },
+];
+
+describe("PUT /api/settings with a value of the wrong type or a key that is no setting", () => {
+  for (const { body, error } of WRONG_TYPES) {
+    test(`refuses ${JSON.stringify(body)} and stores nothing`, async () => {
+      const { PUT } = await import("./route");
+      const before = await read();
+      const res = await PUT(
+        new Request("http://localhost/api/settings", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+      );
+      const answer = (await res.json()) as { error?: string };
+      assert.equal(res.status, 400, `answered ${res.status}: ${JSON.stringify(answer)}`);
+      assert.match(String(answer.error), error);
+      assert.deepEqual(await read(), before, "a refused body changed what is stored");
+    });
+  }
+
+  // The settings page PUTs back the whole object it was given, so whatever
+  // `GET` answers has to be a body `PUT` accepts — including on an install
+  // whose stored blob still holds a key a later build removed, which `GET`
+  // used to answer and the stricter route would now refuse on every Save.
+  test("accepts the whole object GET answers, with a dead key in the stored blob", async () => {
+    const { getJSON, setJSON } = await import("../../../lib/db");
+    setJSON("settings", { ...getJSON<Record<string, unknown>>("settings", {}), contextPruningRetired: true });
+
+    const { settings } = await readAll();
+    assert.equal("contextPruningRetired" in settings, false, "GET answered a key Settings does not have");
+
+    const { PUT } = await import("./route");
+    const res = await PUT(
+      new Request("http://localhost/api/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(settings),
+      }),
+    );
+    const answer = (await res.json()) as { error?: string };
+    assert.equal(res.status, 200, `the page's own Save was refused: ${answer.error}`);
+  });
+});

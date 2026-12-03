@@ -104,8 +104,8 @@ const HANDLERS: Record<OperatorRoute, Partial<Record<OperatorMethod, Handler>>> 
 /**
  * The headers the inner request keeps: the credential and the source address,
  * so its audit row names the same actor and address the outer request had.
- * `accept-encoding` is deliberately not one of them — the handlers gzip for a
- * client that asks, and this reply is read here, as text.
+ * `accept-encoding` is deliberately not one of them — this reply is read here,
+ * as text, so nothing may ask for it to come back encoded.
  */
 const FORWARDED_HEADERS = ["authorization", "cookie", "x-forwarded-for", "x-real-ip"];
 

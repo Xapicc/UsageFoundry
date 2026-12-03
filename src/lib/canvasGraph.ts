@@ -257,7 +257,7 @@ export const CANVAS_PAD = 24;
 
 /** One link's identity, for a React key and for what is selected. */
 export function linkKey(link: { from: string; to: string }): string {
-  return `${link.from} ${link.to}`;
+  return `${link.from}\u0000${link.to}`;
 }
 
 /**

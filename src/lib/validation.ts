@@ -238,16 +238,53 @@ function verdictFromJson(raw: string): ParsedVerdict | null {
  * fallback for no fence at all, because any fence — a quoted `package.json` —
  * used to shut the fallback off. A fenced verdict is found by both patterns,
  * which is harmless: the same text parses to the same answer.
+ *
+ * A bare object is read to its matching brace, skipping braces inside JSON
+ * strings, rather than by a pattern. The pattern this replaces ended at the
+ * first `}` after `"verdict"`, so a reason quoting code — "returns {} on
+ * error" — cut the object inside a string and the reply read as no verdict.
+ * Every `{` is a start, nested ones included, so a verdict inside a wrapper
+ * object is still a candidate as it was under the pattern.
  */
 function jsonCandidates(text: string): string[] {
   const found: { at: number; raw: string }[] = [];
   for (const m of text.matchAll(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/g)) {
     found.push({ at: m.index + m[0].indexOf("{"), raw: m[1]! });
   }
-  for (const m of text.matchAll(/\{[^{}]*"verdict"[\s\S]*?\}/g)) {
-    found.push({ at: m.index, raw: m[0] });
+  for (let at = text.indexOf("{"); at !== -1; at = text.indexOf("{", at + 1)) {
+    const raw = balancedObjectAt(text, at);
+    if (raw?.includes('"verdict"')) found.push({ at, raw });
   }
   return found.sort((a, b) => a.at - b.at).map((c) => c.raw);
+}
+
+/**
+ * Longest span a bare candidate is followed for. A verdict is three short
+ * fields, and the cap keeps a reply full of unmatched braces — prose, or a
+ * quoted diff — from costing a scan to the end of the text per brace.
+ */
+const MAX_BARE_OBJECT = 16_000;
+
+/** The object opened at `start`, to its matching brace, or null if none. */
+function balancedObjectAt(text: string, start: number): string | null {
+  const end = Math.min(text.length, start + MAX_BARE_OBJECT);
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < end; i += 1) {
+    const c = text[i];
+    if (inString) {
+      if (c === "\\") i += 1;
+      else if (c === '"') inString = false;
+    } else if (c === '"') {
+      inString = true;
+    } else if (c === "{") {
+      depth += 1;
+    } else if (c === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------ */

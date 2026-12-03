@@ -369,3 +369,14 @@ nothing about it.
   it, because nothing the page had could tell. Found by the audit; fixed by
   carrying `checkoutStoreUnignored` on each mount and saying, under *Where
   Claude writes*, that the run works in the folder and which line to add.
+- **2026-12-03, audit finding L43, class E, arguably B.** A proposal card in
+  the orchestrator panel clamped its task to three lines with `line-clamp-3`
+  and said nothing, so a brief whose first lines were routine and whose rest
+  ran to any length looked like a short one, and "Approve N" approved the rest
+  unread — the text a prompt injection would ride. Arguably B because the clamp
+  is in the markup; E because that a silent cut matters here, and not on the
+  dozens of other clamps, turns on what the text is for, which only a person
+  weighs. Found by the audit, reading the card against the tool that writes it;
+  fixed by drawing `taskPreview`'s first 200 characters with "… N more
+  characters in Full task" beside them, and by a cap on the text at the door.
+  Checked in Chromium at 390 and 1280.

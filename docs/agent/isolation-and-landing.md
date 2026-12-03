@@ -42,6 +42,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - Two routes, split by who makes the commit.
   - The app's own commits take their trailers where they are made.
   - The agent's own commits are stamped by this server after the cycle that made them.
+- Never git's trailer machinery: no `--trailer`, no `git interpret-trailers`.
 - Why not a hook, and why not at land: a stamp changes SHAs, and a review's `head_sha`, a verify proof and `squashBase` all read one.
 - What `stampBranchCommits` never rewrites.
 - What it cannot cover, and what says so.

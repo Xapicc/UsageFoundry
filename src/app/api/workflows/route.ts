@@ -9,7 +9,6 @@ import {
   normalizeWorkflowInput,
 } from "@/lib/workflows";
 import { workflowDTO, workflowListDTO } from "./dto";
-import { jsonMaybeGzipped } from "@/lib/http";
 import { auditMutation } from "../../../lib/requestLog";
 
 export const runtime = "nodejs";
@@ -39,7 +38,7 @@ export async function GET(req: Request) {
   // anything and both clients cast what they get — the graph would simply
   // return to the wire and the block count would keep rendering.
   const workflows: WorkflowListItemDTO[] = listWorkflows().map(workflowListDTO);
-  return jsonMaybeGzipped(req, { workflows });
+  return NextResponse.json({ workflows });
 }
 
 async function postHandler(req: Request) {

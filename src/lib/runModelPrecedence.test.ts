@@ -94,3 +94,34 @@ describe("the model createRun freezes for a run started as an agent", () => {
     assert.notEqual(admit({ agent: reviewer, provider: "codex" }).model, AGENT_MODEL);
   });
 });
+
+// The registry stores any model id, and every door checked only the run's own
+// model, so an agent whose model was mistyped or since switched off passed the
+// form, the chat and a workflow alike and failed at the spawn. `createRun` is
+// the one door they all end at, which is why the case is asked there.
+describe("an agent's model held to the operator's list", () => {
+  it("refuses a run that would start on an agent's model the list does not allow", () => {
+    const catalogue = getSettings().modelCatalogue;
+    saveSettings({
+      modelCatalogue: catalogue.map((entry) =>
+        entry.id === AGENT_MODEL ? { ...entry, enabled: false } : entry,
+      ),
+    });
+    try {
+      assert.throws(
+        () => admit({ agent: reviewer }),
+        new RegExp(`“reviewer” agent[^]*Model "${AGENT_MODEL.replace(/[[\]]/g, "\\$&")}" is switched off`),
+      );
+      assert.throws(
+        () => admit({ agent: { ...reviewer, model: "claude-opsu-5" } }),
+        /Model "claude-opsu-5" is not on this install's list/,
+      );
+      // Not asked where the agent's model is not the one the run starts on: a
+      // run's own model outranks it at the spawn, and a Codex run never takes it.
+      assert.equal(admit({ agent: reviewer, model: OWN }).model, OWN);
+      assert.doesNotThrow(() => admit({ agent: reviewer, provider: "codex" }));
+    } finally {
+      saveSettings({ modelCatalogue: catalogue });
+    }
+  });
+});

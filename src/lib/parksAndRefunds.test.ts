@@ -73,11 +73,13 @@ const {
   createRun,
   getRun,
   MAX_PAUSES_PER_RUN,
+  MAX_RUN_PROMPT_BYTES,
   reopenRun,
   resumeRun,
   stopRun,
 } = require("./orchestrator") as typeof import("./orchestrator");
 const { db } = require("./db") as typeof import("./db");
+const { saveSettings } = require("./settings") as typeof import("./settings");
 
 /**
  * What the stubbed child does on one work cycle.
@@ -515,5 +517,112 @@ describe("what a work cycle refused before its spawn is charged", () => {
       `a cycle was charged for an argument no child could be given: ${row.stop_reason}`,
     );
     assert.equal(row.follow_up, note, "the note was cleared although no cycle carried it");
+  });
+
+  // The other argument Node's `spawn` cannot hand over: one of `MAX_ARG_STRLEN`
+  // bytes or more, which the kernel refuses with `E2BIG`. The task is one, so a
+  // run admitted with a long one failed its first cycle on "spawn E2BIG" with
+  // the cycle charged, and every pick-up charged another. Refused at the door
+  // instead, in bytes, with no row written.
+  it("refuses a task too long to be one argument at the door, in bytes", async () => {
+    const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+    const argv = (n: number) => [process.execPath, ["-e", "0", "a".repeat(n)]] as const;
+    assert.equal(spawnSync(...argv(131_071)).status, 0, "the premise: an argument one byte short of the limit spawns");
+    assert.equal(
+      (spawnSync(...argv(131_072)).error as NodeJS.ErrnoException | undefined)?.code,
+      "E2BIG",
+      "the premise: the kernel refuses an argument of 128 KiB",
+    );
+
+    fs.mkdirSync(path.join(tmp, "workspace", "long-prompt"), { recursive: true });
+    const rows = () => (db().prepare("SELECT COUNT(*) AS n FROM runs").get() as { n: number }).n;
+    const before = rows();
+    spawned = 0;
+    const tryCreate = (prompt: string) =>
+      createRun({ folder: "long-prompt", mountId: null, prompt, budget: { maxIterations: 1 }, origin: "form" });
+
+    assert.throws(
+      () => tryCreate("a".repeat(MAX_RUN_PROMPT_BYTES + 1)),
+      /100,001 bytes, and a run's prompt can be at most 100,000 bytes/,
+    );
+    // A third of the characters, three bytes each: counted in characters this
+    // would pass, and the kernel counts bytes.
+    const euros = "€".repeat(Math.ceil((MAX_RUN_PROMPT_BYTES + 1) / 3));
+    assert.ok(euros.length < MAX_RUN_PROMPT_BYTES, "the premise: well under the limit in characters");
+    assert.throws(() => tryCreate(euros), /100,002 bytes/);
+    assert.equal(rows(), before, "a refused task still wrote a run");
+    assert.equal(spawned, 0, "a refused task still reached a spawn");
+
+    // The boundary itself is admitted, so the limit is the one the sentence names.
+    script = [];
+    const admitted = tryCreate("a".repeat(MAX_RUN_PROMPT_BYTES));
+    scriptedRun = admitted.id;
+    await settled(admitted.id);
+    assert.equal(spawned, 1, "a task of exactly the limit was not started");
+  });
+
+  // Below the increment and the clear there is more than the refusals above
+  // know about: database writes, the board's config file, the read boundary's
+  // listing, the argv. `stackGrants()` is read once per cycle, after the board
+  // file is written, so a throw from its cache stands for all of them.
+  it("gives back a cycle, its note and its board file when the build throws after the charge", async () => {
+    const id = start("build-throws", [], { maxIterations: 5 });
+    await settled(id);
+    const before = getRun(id)!;
+    assert.equal(spawned, 1, "the premise: the first cycle ran against the stub");
+
+    const grants = (globalThis as unknown as { __ufStackGrants: { value: unknown } }).__ufStackGrants;
+    let grantReads = 0;
+    Object.defineProperty(grants, "value", {
+      configurable: true,
+      get() {
+        grantReads += 1;
+        throw new Error("the stack receipts could not be read");
+      },
+      set() {},
+    });
+    const boardDir = fs.mkdtempSync(path.join(tmp, "board-"));
+    const realTmpdir = process.env.TMPDIR;
+    process.env.TMPDIR = boardDir;
+    // What was made there, so an empty directory afterwards means removed
+    // rather than never written.
+    const made: string[] = [];
+    const realMkdir = fs.mkdirSync;
+    fs.mkdirSync = ((dir: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
+      if (String(dir).startsWith(boardDir)) made.push(String(dir));
+      return realMkdir(dir, options);
+    }) as typeof fs.mkdirSync;
+    saveSettings({ taskboardForRuns: true });
+    const note = "Please only touch README.md";
+    try {
+      const reopened = reopenRun(id, { maxIterations: 5 }, note);
+      assert.equal(reopened.ok, true, JSON.stringify(reopened));
+      await settled(id);
+    } finally {
+      fs.mkdirSync = realMkdir;
+      saveSettings({ taskboardForRuns: false });
+      if (realTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = realTmpdir;
+      Object.defineProperty(grants, "value", { configurable: true, writable: true, value: null });
+    }
+
+    const row = getRun(id)!;
+    assert.equal(row.status, "failed", `the build's throw was not reached: ${row.status} ${row.stop_reason}`);
+    assert.match(row.stop_reason ?? "", /stack receipts could not be read/);
+    assert.equal(grantReads, 1, "the premise: the throw came from the one read below the board file");
+    assert.equal(spawned, 1, "no second child was spawned");
+    assert.equal(
+      row.iterations,
+      before.iterations,
+      `a cycle no child ran was charged: ${row.stop_reason}`,
+    );
+    assert.equal(row.follow_up, note, "the note was cleared although no cycle carried it");
+    assert.equal(made.length, 1, "the premise: the cycle wrote its board config file there");
+    assert.match(path.basename(made[0]), /^uf-mcp-/);
+    assert.deepEqual(
+      fs.readdirSync(boardDir),
+      [],
+      "the board's config file, which names a live token, was left on disk",
+    );
   });
 });

@@ -6,6 +6,7 @@ import { AsciiArt, MARK } from "@/components/ui/AsciiArt";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Field, Input } from "@/components/ui/Field";
+import { signInRefusalMessage } from "@/lib/format";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -33,7 +34,11 @@ export default function LoginPage() {
         };
         throw new Error(body.error ?? "Authentication is disabled");
       }
-      if (!res.ok) throw new Error("Invalid token");
+      if (!res.ok) {
+        throw new Error(
+          signInRefusalMessage(res.status, res.headers.get("retry-after"), Date.now()),
+        );
+      }
       router.push("/");
       router.refresh();
     } catch (err) {

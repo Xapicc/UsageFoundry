@@ -218,7 +218,7 @@ export type KnowledgeRoot =
  * Containment inside a mount, both phases.
  *
  * This mirrors `containedIn` in `plugins.ts` (which itself mirrors
- * `resolveInMount` in `orchestrator.ts`) rather than calling it, and for the
+ * `resolveInMount` in `workspaceFolder.ts`) rather than calling it, and for the
  * same reason that one gives: the duplication buys a module that does not have
  * to import a stranger's internals, and both phases are load-bearing exactly as
  * they are there — the lexical check first, so an escape reports as an escape
@@ -965,12 +965,16 @@ function shortest(candidates: readonly string[]): string {
  * draws an edge nobody wrote, and one that resolves to nothing is reported as
  * broken on a page whose whole job is to say which links are broken.
  *
- * 1. **Basename.** `[[Terraform State]]` names a file, from anywhere in the
+ * 1. **Path, when the target has a folder in it.** `[[Terraform/State]]`
+ *    names a place; the suffix map means a link may write as much of the path
+ *    as it takes to be unambiguous and no more. It is first because the folder
+ *    is the part that tells two same-named notes apart: asked by basename
+ *    first, that link reached a root-level `State.md`.
+ * 2. **Basename.** `[[Terraform State]]` names a file, from anywhere in the
  *    vault, at any depth. This is how nearly every link in a real vault is
- *    written, which is why it is first.
- * 2. **Path, then shortest-unique suffix.** `[[Terraform/State]]` names a
- *    place; the suffix map means a link may write as much of the path as it
- *    takes to be unambiguous and no more.
+ *    written. A target whose folder matched no path is asked here by its last
+ *    segment. There is no path step after it: without a folder, the suffix
+ *    map answers exactly what the basename map does.
  * 3. **Alias.** Last of the three, because a real file whose *name* is the
  *    target must beat a different note that merely answers to it — otherwise
  *    adding an alias to one note silently repoints every link to another.
@@ -1000,10 +1004,12 @@ function resolveTarget(
   }
 
   const bare = NOTE_EXTENSIONS.has(ext) ? key.slice(0, -ext.length) : key;
+  if (bare.includes("/")) {
+    const byPath = r.byPath.get(bare);
+    if (byPath?.length) return { kind: "note", rel: shortest(byPath) };
+  }
   const byName = r.byName.get(path.basename(bare));
   if (byName?.length) return { kind: "note", rel: shortest(byName) };
-  const byPath = r.byPath.get(bare);
-  if (byPath?.length) return { kind: "note", rel: shortest(byPath) };
   const byAlias = r.byAlias.get(bare);
   if (byAlias?.length) return { kind: "note", rel: shortest(byAlias) };
   return null;

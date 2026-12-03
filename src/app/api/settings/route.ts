@@ -19,8 +19,11 @@ import {
 } from "../../../lib/settings";
 import { budgetNumberRefusal, normalizePolicy, policyNumberRefusal } from "../../../lib/budget";
 import {
-  jsonMaybeGzipped,
+  isJsonObject,
+  jsonKind,
+  notStringRefusal,
   optionalObjectField,
+  optionalStringField,
   readJsonObject,
 } from "../../../lib/http";
 import { normalizeSubpath } from "../../../lib/knowledge";
@@ -130,7 +133,7 @@ function nonDefaultKeys(settings: Settings): string[] {
 
 export async function GET(req: Request) {
   const settings = getSettings();
-  return jsonMaybeGzipped(req, {
+  return NextResponse.json({
     settings,
     // A third top-level field rather than a member of `env`: that object is
     // about the environment the container was given, and this is about the
@@ -233,13 +236,60 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
     return zeroMeansOff && n === 0 ? null : n;
   };
 
+  // Refused rather than dropped: a key this route has no branch for answered
+  // 200 with nothing stored, so a misspelt setting read as saved.
+  const unknownKeys = Object.keys(body).filter(
+    (key) => !(SETTINGS_KEYS as readonly string[]).includes(key),
+  );
+  if (unknownKeys.length > 0) {
+    throw new FieldRefusal(
+      `Not a setting: ${unknownKeys.map((key) => JSON.stringify(key)).join(", ")}.`,
+    );
+  }
+
+  // The type checks every field below goes through, each refusing with the
+  // field's name. `String(…)` stored an object as "[object Object]" — a billed
+  // prompt on every cycle — and `Boolean(…)` read the string "false" as on.
+  // Absent and `null` read as blank text, `optionalStringField`'s rule; a
+  // switch and a number have no blank, so `null` is refused for them.
+  const textField = (key: string): string => {
+    const read = optionalStringField(body, key);
+    if (!read.ok) throw new FieldRefusal(read.error);
+    return read.value ?? "";
+  };
+  const booleanField = (key: string): boolean => {
+    const v = body[key];
+    if (typeof v !== "boolean") {
+      throw new FieldRefusal(`"${key}" has to be true or false; got ${jsonKind(v)}.`);
+    }
+    return v;
+  };
+  const numberField = (key: string): number => {
+    const v = body[key];
+    if (typeof v !== "number") {
+      throw new FieldRefusal(`"${key}" has to be a number; got ${jsonKind(v)}.`);
+    }
+    return v;
+  };
+  // The two shapes the list settings take: the page sends an array and a
+  // person pasting into a textarea sends lines.
+  const listOf = (key: string, raw: unknown): string[] => {
+    if (raw === null || raw === undefined) return [];
+    if (typeof raw === "string") return raw.split(/[\n,]/);
+    if (Array.isArray(raw) && raw.every((item) => typeof item === "string")) return raw;
+    throw new FieldRefusal(
+      `"${key}" has to be a list of strings or a string of lines; got ${jsonKind(raw)}` +
+        `${Array.isArray(raw) ? " holding something that is not a string" : ""}.`,
+    );
+  };
+
   const patch: Partial<Settings> = {};
 
   // A string, trimmed, and never validated into a pass here: `landGate` is the
   // one place that decides whether a command is runnable, and duplicating that
   // judgement in the route is how the two drift into disagreeing.
   if ("landVerifyCommand" in body)
-    patch.landVerifyCommand = String(body.landVerifyCommand ?? "").trim();
+    patch.landVerifyCommand = textField("landVerifyCommand").trim();
 
   // The same hands-off stance as the line above, and a blank command is dropped
   // rather than stored: it would read as "no check for this folder" when the
@@ -285,11 +335,15 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("weeklyAnchor" in body) {
-    const a = body.weeklyAnchor as { weekday?: unknown; hourUTC?: unknown } | null;
-    if (!a) patch.weeklyAnchor = null;
-    else {
-      const weekday = Number(a.weekday);
-      const hourUTC = Number(a.hourUTC);
+    const a = body.weeklyAnchor;
+    if (a === null) patch.weeklyAnchor = null;
+    else if (!isJsonObject(a)) {
+      throw new FieldRefusal(`"weeklyAnchor" has to be an object or null; got ${jsonKind(a)}.`);
+    } else {
+      // Not `Number(…)`, which read `true` as Monday and `"3"` as Wednesday;
+      // `Number.isInteger` below refuses anything that is not a number.
+      const weekday = a.weekday as number;
+      const hourUTC = a.hourUTC as number;
       // Out of range is refused rather than folded to `null`: `null` is a
       // rolling seven days, so a mistyped hour would silently replace the week
       // the operator meant with a window that moves — the same silent blank
@@ -313,7 +367,8 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
     if (raw === null || raw === undefined || raw === "") {
       patch.sessionResetOverrideAt = null;
     } else {
-      const at = Number(raw);
+      // Not `Number(raw)`, which stored `true` as an anchor at epoch 1 ms.
+      const at = typeof raw === "number" ? raw : Number.NaN;
       // A window resets five hours after it opens and it cannot have opened in
       // the future, so anything past now+5h describes no window at all — almost
       // always a date typo. Refusing beats storing it: it would silently blank
@@ -323,7 +378,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
           {
             error:
               "sessionResetOverrideAt must be a past or near-future epoch " +
-              `(no more than 5 hours ahead); got ${String(raw)}.`,
+              `(no more than 5 hours ahead); got ${JSON.stringify(raw)}.`,
           },
           { status: 400 },
         );
@@ -334,7 +389,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
 
   if ("defaultPermissionMode" in body) {
     const allowed = ["default", "acceptEdits", "bypassPermissions", "plan"];
-    const v = String(body.defaultPermissionMode);
+    const v = textField("defaultPermissionMode");
     if (allowed.includes(v)) patch.defaultPermissionMode = v as Settings["defaultPermissionMode"];
   }
 
@@ -352,8 +407,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("defaultModel" in body) {
-    const v = body.defaultModel;
-    const model = typeof v === "string" && v.trim() ? v.trim() : null;
+    const model = textField("defaultModel").trim() || null;
     // `defaultAgentId`'s rule: refuse where the person is. A default naming a
     // model this install has switched off pre-fills a run form with a value
     // every other door would then refuse.
@@ -378,8 +432,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("codexDefaultModel" in body) {
-    const v = body.codexDefaultModel;
-    const model = typeof v === "string" && v.trim() ? v.trim() : null;
+    const model = textField("codexDefaultModel").trim() || null;
     const refusal = modelRefusal(
       patch.codexModelCatalogue ?? getSettings().codexModelCatalogue,
       model,
@@ -390,8 +443,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("defaultAgentId" in body) {
-    const raw = body.defaultAgentId;
-    const id = typeof raw === "string" ? raw.trim() : "";
+    const id = textField("defaultAgentId").trim();
     if (!id) {
       patch.defaultAgentId = null;
     } else {
@@ -408,8 +460,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("knowledgeBaseMountId" in body) {
-    const raw = body.knowledgeBaseMountId;
-    const id = typeof raw === "string" ? raw.trim() : "";
+    const id = textField("knowledgeBaseMountId").trim();
     if (!id) {
       patch.knowledgeBaseMountId = null;
     } else if (!WORKSPACE_MOUNTS.some((m) => m.id === id)) {
@@ -426,7 +477,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("knowledgeBaseSubpath" in body) {
-    const raw = typeof body.knowledgeBaseSubpath === "string" ? body.knowledgeBaseSubpath : "";
+    const raw = textField("knowledgeBaseSubpath");
     const subpath = normalizeSubpath(raw);
     // Refused rather than normalized away: `../vault` is a person describing a
     // place outside the mount, and silently storing `vault` would answer with a
@@ -441,11 +492,11 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("dreamingEnabled" in body) {
-    patch.dreamingEnabled = Boolean(body.dreamingEnabled);
+    patch.dreamingEnabled = booleanField("dreamingEnabled");
   }
 
   if ("dreamingMinutes" in body) {
-    const v = Number(body.dreamingMinutes);
+    const v = numberField("dreamingMinutes");
     // A time of day, so the range is the day. Refused rather than clamped:
     // `1440` is somebody meaning midnight and getting the wrong end of it, and
     // silently storing `0` would fire a day earlier than they asked for.
@@ -459,7 +510,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("dreamingTimeZone" in body) {
-    const zone = String(body.dreamingTimeZone ?? "").trim();
+    const zone = textField("dreamingTimeZone").trim();
     // Asked of the platform rather than matched against a list this app would
     // have to keep: `defaultAgentId`'s rule, refuse where the person is. A zone
     // stored now and found unknown later silently moves every day boundary the
@@ -476,7 +527,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("dreamingMinDays" in body) {
-    const v = Number(body.dreamingMinDays);
+    const v = numberField("dreamingMinDays");
     if (!Number.isInteger(v) || v < 1 || v > 30) {
       return NextResponse.json(
         { error: "A failure must span between 1 and 30 days before it is written." },
@@ -487,7 +538,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("dreamingMaxCostUSD" in body) {
-    const v = Number(body.dreamingMaxCostUSD);
+    const v = numberField("dreamingMaxCostUSD");
     // No way to express "no limit", on `scheduleRefusal`'s reasoning: a clock
     // removes the person who would have seen what the last run cost.
     if (!Number.isFinite(v) || v <= 0) {
@@ -500,7 +551,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("dreamingMaxPerNight" in body) {
-    const v = Number(body.dreamingMaxPerNight);
+    const v = numberField("dreamingMaxPerNight");
     if (!Number.isInteger(v) || v < 1 || v > 50) {
       return NextResponse.json(
         { error: "A night may write between 1 and 50 notes." },
@@ -511,20 +562,20 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("continuationPrompt" in body) {
-    const v = String(body.continuationPrompt ?? "").trim();
+    const v = textField("continuationPrompt").trim();
     if (v) patch.continuationPrompt = v;
   }
 
   if ("telemetryForRuns" in body) {
-    patch.telemetryForRuns = Boolean(body.telemetryForRuns);
+    patch.telemetryForRuns = booleanField("telemetryForRuns");
   }
 
   if ("taskboardForRuns" in body) {
-    patch.taskboardForRuns = Boolean(body.taskboardForRuns);
+    patch.taskboardForRuns = booleanField("taskboardForRuns");
   }
 
   if ("validateTaskCompletion" in body) {
-    patch.validateTaskCompletion = Boolean(body.validateTaskCompletion);
+    patch.validateTaskCompletion = booleanField("validateTaskCompletion");
   }
 
   if ("validationBudgetUSD" in body) {
@@ -544,21 +595,21 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("planUsageFromApi" in body) {
-    patch.planUsageFromApi = Boolean(body.planUsageFromApi);
+    patch.planUsageFromApi = booleanField("planUsageFromApi");
   }
 
   if ("includeSidechains" in body) {
-    patch.includeSidechains = Boolean(body.includeSidechains);
+    patch.includeSidechains = booleanField("includeSidechains");
   }
 
   if ("forwardSubAgentText" in body) {
-    patch.forwardSubAgentText = Boolean(body.forwardSubAgentText);
+    patch.forwardSubAgentText = booleanField("forwardSubAgentText");
   }
 
-  // Strictly `true` rather than `Boolean(…)`: this one widens what a run may
-  // do, so a stray string must not switch it on.
+  // This one widens what a run may do, so a stray string must not switch it
+  // on — which `booleanField` now refuses for every switch, not only this one.
   if ("codexNetworkAccess" in body) {
-    patch.codexNetworkAccess = body.codexNetworkAccess === true;
+    patch.codexNetworkAccess = booleanField("codexNetworkAccess");
   }
 
   if ("runEffort" in body) {
@@ -586,7 +637,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("localAutoReview" in body) {
-    patch.localAutoReview = Boolean(body.localAutoReview);
+    patch.localAutoReview = booleanField("localAutoReview");
   }
 
   if ("localFixRounds" in body) {
@@ -628,15 +679,15 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("readGuard" in body) {
-    patch.readGuard = Boolean(body.readGuard);
+    patch.readGuard = booleanField("readGuard");
   }
 
   if ("runAutoMemory" in body) {
-    patch.runAutoMemory = Boolean(body.runAutoMemory);
+    patch.runAutoMemory = booleanField("runAutoMemory");
   }
 
   if ("tokenEconomizer" in body) {
-    patch.tokenEconomizer = Boolean(body.tokenEconomizer);
+    patch.tokenEconomizer = booleanField("tokenEconomizer");
   }
 
   // The three modes are refused rather than coerced: each value reaches a
@@ -675,7 +726,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
     // and falls back to its own 60, so a typo would read as saved and change
     // nothing. Zero is a real answer — write at once — and a day is the
     // plugin's own ceiling on any wait.
-    const n = Number(body.tokenEconomizerQuietMinutes);
+    const n = numberField("tokenEconomizerQuietMinutes");
     if (!Number.isInteger(n) || n < 0 || n > 1440) {
       return NextResponse.json(
         { error: "tokenEconomizerQuietMinutes must be a whole number of minutes from 0 to 1440" },
@@ -737,27 +788,15 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("isolationCopyGlobs" in body) {
-    const raw = body.isolationCopyGlobs;
-    const list = Array.isArray(raw)
-      ? raw.map((g) => String(g).trim()).filter(Boolean)
-      : String(raw ?? "")
-          .split(/[\n,]/)
-          .map((g) => g.trim())
-          .filter(Boolean);
-    patch.isolationCopyGlobs = list;
+    patch.isolationCopyGlobs = listOf("isolationCopyGlobs", body.isolationCopyGlobs)
+      .map((g) => g.trim())
+      .filter(Boolean);
   }
 
   if ("resolveAllowedTools" in body) {
-    // Same two shapes `isolationCopyGlobs` accepts, for the same reason: the
-    // page sends an array and a person pasting into the textarea sends lines.
     // An empty list is the meaningful default here rather than an omission —
     // it is how an operator turns the grant back off.
-    const raw = body.resolveAllowedTools;
-    patch.resolveAllowedTools = (
-      Array.isArray(raw)
-        ? raw.map((t) => String(t))
-        : String(raw ?? "").split(/[\n,]/)
-    )
+    patch.resolveAllowedTools = listOf("resolveAllowedTools", body.resolveAllowedTools)
       .map((t) => t.trim())
       .filter(Boolean);
   }
@@ -770,13 +809,19 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
 
   if ("isolationCopyGlobsByRepo" in body) {
     const raw = body.isolationCopyGlobsByRepo;
+    // Refused rather than read as `{}`, which cleared every repository's list.
+    if (raw !== null && !isJsonObject(raw)) {
+      throw new FieldRefusal(
+        `"isolationCopyGlobsByRepo" has to be an object of folder to patterns; got ${jsonKind(raw)}.`,
+      );
+    }
     const map: Record<string, string[]> = {};
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (raw) {
+      for (const [key, value] of Object.entries(raw)) {
         const folder = key.trim().replace(/\/+$/, "");
         if (!folder) continue;
-        const globs = (Array.isArray(value) ? value : String(value ?? "").split(/[\n,]/))
-          .map((g) => String(g).trim())
+        const globs = listOf(`isolationCopyGlobsByRepo[${JSON.stringify(key)}]`, value)
+          .map((g) => g.trim())
           .filter(Boolean);
         // An entry with no patterns is kept: "this repository copies nothing"
         // is a real answer, and the only way to say it — dropping it would
@@ -788,7 +833,7 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("isolationPreamble" in body) {
-    const v = String(body.isolationPreamble ?? "").trim();
+    const v = textField("isolationPreamble").trim();
     if (v) patch.isolationPreamble = v;
   }
 
@@ -797,14 +842,14 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
     // take: what is generated beside this guidance is facts — the branch, the
     // predecessor, the two commands — so emptying it would leave a continuing
     // agent told where the work is and nothing about not undoing it.
-    const v = String(body.continuedWorkPrompt ?? "").trim();
+    const v = textField("continuedWorkPrompt").trim();
     if (v) patch.continuedWorkPrompt = v;
   }
 
   if ("donePushbackPrompt" in body) {
     // Blank keeps whatever is stored, matching continuationPrompt: emptying it
     // would silently turn "carry on past DONE" into a wasted, contentless turn.
-    const v = String(body.donePushbackPrompt ?? "").trim();
+    const v = textField("donePushbackPrompt").trim();
     if (v) patch.donePushbackPrompt = v;
   }
 
@@ -836,22 +881,33 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("landStrategy" in body) {
-    const v = String(body.landStrategy);
+    const v = textField("landStrategy");
     if (v === "merge" || v === "squash") patch.landStrategy = v;
   }
 
   if ("killProcessGroup" in body) {
-    patch.killProcessGroup = Boolean(body.killProcessGroup);
+    patch.killProcessGroup = booleanField("killProcessGroup");
   }
 
   if ("chatDefaultGuards" in body) {
-    const g = (body.chatDefaultGuards ?? {}) as Record<string, unknown>;
+    const guardsField = optionalObjectField(body, "chatDefaultGuards");
+    if (!guardsField.ok) throw new FieldRefusal(guardsField.error);
+    const g = guardsField.value ?? {};
+    const notMode = notStringRefusal("chatDefaultGuards.permissionMode", g.permissionMode);
+    if (notMode) throw new FieldRefusal(notMode);
+    // Absent is the default, isolated; anything but a boolean is refused,
+    // since `!== false` read the string "false" as isolated.
+    if (g.isolate !== undefined && g.isolate !== null && typeof g.isolate !== "boolean") {
+      throw new FieldRefusal(
+        `"chatDefaultGuards.isolate" has to be true or false; got ${jsonKind(g.isolate)}.`,
+      );
+    }
     const budgetField = optionalObjectField(g, "budget");
     if (!budgetField.ok) {
       return NextResponse.json({ error: budgetField.error }, { status: 400 });
     }
     const rawBudget = budgetField.value ?? {};
-    const mode = String(g.permissionMode ?? "");
+    const mode = typeof g.permissionMode === "string" ? g.permissionMode : "";
     if (!(PERMISSION_MODES as readonly string[]).includes(mode)) {
       return NextResponse.json(
         { error: `Unknown permission mode: ${mode}` },
