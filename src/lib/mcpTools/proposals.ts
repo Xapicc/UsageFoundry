@@ -1210,13 +1210,17 @@ function proposeTemplateEdit(
         : "clears its model, so runs from it use the operator's default"
       : "",
   ].filter(Boolean);
+  const listed =
+    changed.length > 1
+      ? `${changed.slice(0, -1).join(", ")} and ${changed[changed.length - 1]}`
+      : changed[0];
   return text(
     `Proposed a change to the “${existing.name}” template (id ` +
-      `${written.proposal.id}) that ${changed.join(", ")}. Nothing changes ` +
-      "until the operator approves the card, which shows the template's name, " +
-      "prompt and model as they are now beside what you wrote. Approving " +
-      "writes exactly that, and is refused if the template is edited before " +
-      "then. Its guards, folder and agent are left as they are." +
+      `${written.proposal.id}) that ${listed}. Nothing changes until the ` +
+      "operator approves the card, which shows the template's name, prompt " +
+      "and model as they are now beside what you wrote. Approving writes " +
+      "exactly that, and is refused if the template is edited before then. " +
+      "Its guards, folder and agent are left as they are." +
       (superseded ? " It replaces the rewrite waiting before it, which is no longer waiting." : ""),
   );
 }
