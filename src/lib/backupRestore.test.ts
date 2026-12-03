@@ -183,6 +183,14 @@ function stillTheLiveDatabase(target: string): boolean {
   }
 }
 
+function kernelBootId(): string | null {
+  try {
+    return fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  } catch {
+    return null;
+  }
+}
+
 /** `server.lock` as `serverLock.ts` writes it, stamped once and left alone. */
 function writeLock(dir: string, heartbeatAt: number): void {
   fs.writeFileSync(
@@ -192,6 +200,8 @@ function writeLock(dir: string, heartbeatAt: number): void {
       ownerId: "test-owner",
       startedAt: heartbeatAt - 60_000,
       heartbeatAt,
+      hostname: os.hostname(),
+      bootId: kernelBootId(),
     }),
   );
 }
@@ -547,15 +557,25 @@ describe("restoring", () => {
       held.some((s) => s.at < swappedAt!),
       "the claim was not taken before the database was moved",
     );
+    // A server starting on this machine, named as `writeLock` names it. Its
+    // identity is the one an equal pid is compared against, so asking with it
+    // is what makes the equal-pid case below a real question.
+    const thisMachine = { hostname: os.hostname(), bootId: kernelBootId() };
     for (const { at, lock } of held) {
       // A starting server's first question, whether or not it can see the
-      // restore's pid: never `claim` while the restore holds the lock.
-      for (const ownerAlive of [true, false]) {
-        assert.notEqual(
-          lockMod.lockVerdict(lock, { pid: process.pid, now: at }, ownerAlive),
-          "claim",
-          `a server starting ${at - samples[0].at}ms in would have taken the directory`,
-        );
+      // restore's pid, and whether or not its own pid is the restore's: never
+      // `claim` while the restore holds the lock. The equal pid is the restore
+      // run through the image's entrypoint, or in a nested PID namespace on
+      // this host; it holds only because the record carries no hostname or
+      // bootId, so a record that gained them, to match `writeLock`, fails here.
+      for (const pid of [process.pid, lock!.pid]) {
+        for (const ownerAlive of [true, false]) {
+          assert.notEqual(
+            lockMod.lockVerdict(lock, { pid, now: at, ...thisMachine }, ownerAlive),
+            "claim",
+            `a server at pid ${pid} starting ${at - samples[0].at}ms in would have taken the directory`,
+          );
+        }
       }
     }
     // Its second, for a server that could not see the pid and watched for

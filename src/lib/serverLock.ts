@@ -127,8 +127,9 @@ export type LockVerdict = "claim" | "held" | "observe";
  * owner, and treating it as one would strand runs for ever.
  *
  * A lock with no `hostname` or `bootId` is still a lock, not an unreadable one:
- * it is what the previous version wrote, and reading it as absent would let a
- * new server claim outright over a live old one. Those two fields come back
+ * it is what the previous version wrote, and what `scripts/restore-db.mjs`
+ * writes on purpose, and reading it as absent would let a server claim outright
+ * over a live old one or over a restore mid-swap. Those two fields come back
  * `null` instead, which `lockVerdict` reads as "written somewhere else".
  */
 export function parseLock(raw: string): ServerLock | null {
@@ -194,14 +195,16 @@ function identityField(value: unknown): string | null {
  * namespace: a live server moves it every second and a dead one does not.
  *
  * Unknown on either side is not a match. A lock with no identity was written by
- * the previous version, which recorded only the pid — the one thing this no
- * longer trusts on its own — and it cannot strand an upgrade: the upgrade
- * stopped the server that wrote it, so the file does not move and the
- * observation ends in a claim four seconds later, or at once if the lock is
- * already stale. What it does refuse is an old server still beating on the
- * volume, which is the one case claiming outright would make the incident. A
- * process with no boot id to read (macOS) likewise never matches, and pays the
- * same four seconds in the rare case its pid comes round again.
+ * a restore, which leaves it out so that no server reads its lock as a
+ * predecessor's (`holdDataDir` in `scripts/restore-db.mjs`), or by the previous
+ * version, which recorded only the pid — the one thing this no longer trusts on
+ * its own. That cannot strand an upgrade: the upgrade stopped the server that
+ * wrote it, so the file does not move and the observation ends in a claim four
+ * seconds later, or at once if the lock is already stale. What it does refuse
+ * is an old server still beating on the volume, which is the one case claiming
+ * outright would make the incident. A process with no boot id to read (macOS)
+ * likewise never matches, and pays the same four seconds in the rare case its
+ * pid comes round again.
  *
  * The line is the container, not the namespace, and two things fall inside it
  * that this rule does not separate: two containers handed one hostname on one
