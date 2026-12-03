@@ -9,9 +9,15 @@ import type { BudgetPolicy } from "./budget";
 import type { PersistedRunEvent, RunStatus } from "./orchestrator";
 
 /**
- * Covers the folder-collision predicate, and only that.
+ * Most of what `orchestrator.ts` decides that a test can reach: folder
+ * collision, queue order and blockers, isolation, the argv and environment a
+ * work cycle is spawned with, stream and refusal parsing, picking up and
+ * parking. Some blocks write to the throwaway database under `DATA_DIR` below.
+ * Each block's grounds are stated in whichever topic file under
+ * `docs/agent/testing/` names it — `docs/agent/testing.md`'s row for this file
+ * lists them — not here.
  *
- * It earns a test where the rest of this codebase does not: it is pure, and
+ * The folder-collision predicate is still first, and is why the file exists:
  * every way it can be wrong ends with two agents writing the same working tree.
  * The mounts have to be configured before the module is loaded, because
  * `WORKSPACE_MOUNTS` is fixed at import time.

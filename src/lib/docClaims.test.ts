@@ -41,11 +41,12 @@ import { describe, it } from "node:test";
  *
  * What is deliberately not pinned: claims about intent, claims about *kinds*
  * rather than counts, and readings that carry their own date.
- * `docs/agent/testing.md`'s `# 109 as this is written` is the second idiom this
- * repository uses for the same problem, and it does not decay because it never
- * claimed to be current. Only a claim about a countable thing in the tree can
- * be pinned, and adding one here is a decision about that claim rather than a
- * pattern to apply to the rest of the prose.
+ * `docs/agent/testing/test-harnesses.md`'s "as this is written, 2026-09-29" is
+ * the second idiom this repository uses for the same problem, and it does not
+ * decay because it never claimed to be current. Only a claim about a countable
+ * thing in the tree, or a line quoted from it, can be pinned, and adding one
+ * here is a decision about that claim rather than a pattern to apply to the
+ * rest of the prose.
  */
 
 function repoRoot(): string {

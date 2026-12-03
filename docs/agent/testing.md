@@ -9,8 +9,8 @@ This page is the index. The bar every test is held to comes first, each of its p
 
 ## [The bar](testing/the-bar.md)
 
-- There is **no linter run** (`eslint.ignoreDuringBuilds` is on), and `npm test` covers a deliberately short list: `overlaps()`, `walkQueue()` — which is `selectPromotable()` with its reasons kept …
-- Every one earns it on the same grounds — pure functions whose failure modes are silent and expensive (two agents in one working tree, or a run queued behind something that will never move, …
+- There is **no linter run** (`eslint.ignoreDuringBuilds` is on), and `npm test` holds only what earned a place against this bar, each file named with its grounds in its area's topic file: most are pure functions, the rest …
+- Every one earns it on the same grounds — a failure mode that is silent and expensive (two agents in one working tree, or a run queued behind something that will never move, or a run told …
 - The twelve modules at the end of that list are the ones whose grounds are not obvious from the function's name …
 - That is the bar for adding another …
 
@@ -397,7 +397,7 @@ Units that are about no test file in the tree:
 Every test file is named in the paragraph that holds its grounds, in the topic file for its area — by basename, or by path for the `route.test.ts` files, which all share one — and that name is the whole of what the check below looks for. It reads the topic files and never this page. The tables above, and those in [testing-git-and-landing.md](testing-git-and-landing.md) and [testing-edges-and-pages.md](testing-edges-and-pages.md), name every test file by design, so a check that read them would pass a test whose row was added and whose paragraph never was, which is how it once printed nothing while four files had no grounds anywhere. For the same reason a paragraph that names only its subject, a function or a module, is invisible to it: when you write one, put the file's name in it too.
 
 ```
-find src -name '*.test.ts' -o -name '*.test.tsx' | wc -l          # 185 as this is written, 2026-10-01
+find src -name '*.test.ts' -o -name '*.test.tsx' | wc -l          # how many there are; no figure is kept here
 for f in $(find src -name '*.test.ts' -o -name '*.test.tsx' | sort); do
   name=$(basename "$f")
   [ "$name" = route.test.ts ] && name=$f          # every route handler's test has that basename
