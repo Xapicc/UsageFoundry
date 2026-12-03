@@ -127,6 +127,63 @@ export async function readJsonObject(
   return { ok: true, body: parsed };
 }
 
+/**
+ * The most `/api/login` and `/api/logout` will hold of a body.
+ *
+ * Both are exempt from the edge gate, so whoever reaches them has proved
+ * nothing, and both used to `req.json()` whatever arrived. What either is ever
+ * sent is a few dozen bytes — `{"token":"…"}` with a token `openssl rand -hex 32`
+ * printed, or `{"all":true}` — so 64 KiB is room for any token anybody would
+ * put in `.env` and nothing like room for a body meant to exhaust the process.
+ */
+export const MAX_CREDENTIAL_BODY_BYTES = 64 * 1024;
+
+/** What `readCappedBody` answers: the whole body, or a refusal to hold it. */
+export type CappedBody = { ok: true; text: string } | { ok: false };
+
+/**
+ * Read a request body, refusing rather than buffering past `maxBytes`.
+ *
+ * The count runs over the bytes as they arrive, because a limit checked after
+ * `req.json()` has already paid for the thing it exists to refuse — the body
+ * is in memory and parsed by the time such a check could read a length.
+ *
+ * `Content-Length` is deliberately not the check. It is absent under
+ * `Transfer-Encoding: chunked` and it is the sender's own claim either way, so
+ * the running count has to exist regardless and a header test could only ever
+ * be an optimisation on top of it.
+ *
+ * Only the size refusal is a return value. A read that fails for any other
+ * reason — a connection that died mid-body — still throws, so the caller's
+ * existing handling of a body it could not read is unchanged.
+ *
+ * The limit is the caller's, because it is a statement about one route: how
+ * much this process — which also runs every agent, the run loop and SQLite —
+ * will hold for that route's caller. Each one names its number where it calls.
+ */
+export async function readCappedBody(req: Request, maxBytes: number): Promise<CappedBody> {
+  if (!req.body) return { ok: true, text: "" };
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      // Drop the remainder rather than draining it: reading what has already
+      // been refused is the cost this cap was put here to avoid.
+      await reader.cancel();
+      return { ok: false };
+    }
+    chunks.push(value);
+  }
+
+  return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
+}
+
 const gzipAsync = promisify(gzip);
 
 /**
