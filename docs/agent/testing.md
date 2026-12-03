@@ -221,7 +221,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 |---|---|
 | `loopMergeOwnership.test.ts` |  |
 | `loopSection.test.ts` | [fleet], [loop-endings] |
-| `workflows.test.ts` | [functions], [pricing], [workflows], [decider], [pick-ups], [cycle], [edges], [loop-board], [loop-endings], [schedule-routes], [refusals], [chat], [delivery], [fleet], [local], [merge-queue], [bodies], [queue], [task-deps], [gates] |
+| `workflows.test.ts` | [functions], [pricing], [workflows], [decider], [pick-ups], [cycle], [edges], [loop-board], [loop-endings], [schedule-routes], [refusals], [chat], [delivery], [fleet], [local-review], [merge-queue], [bodies], [queue], [board-mcp], [gates] |
 
 Units that are about no test file in the tree:
 
@@ -277,14 +277,19 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 |---|---|
 | `tasks.test.ts` |  |
 
-## [Task comments, dependencies and the board's MCP surface](testing/taskboard-comments-deps-and-mcp.md)
+## [Task comments, dependencies and the capability a run carries](testing/taskboard-comments-deps-and-mcp.md)
+
+| Test file | Also in |
+|---|---|
+| `taskComments.test.ts` |  |
+| `taskDepGraph.test.ts` |  |
+| `taskDeps.test.ts` |  |
+
+## [The board's MCP surface](testing/board-mcp-surface.md)
 
 | Test file | Also in |
 |---|---|
 | `src/app/api/mcp/route.test.ts` | [projects], [bodies], [harnesses] |
-| `taskComments.test.ts` |  |
-| `taskDepGraph.test.ts` |  |
-| `taskDeps.test.ts` |  |
 
 ## [The completion validator](testing/completion-validation.md)
 
@@ -430,6 +435,7 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [refusals]: testing/chat-proposal-door-refusals.md
 [tasks]: testing/taskboard-authority-and-moves.md
 [task-deps]: testing/taskboard-comments-deps-and-mcp.md
+[board-mcp]: testing/board-mcp-surface.md
 [landing]: testing/landing-and-delivery.md
 [link-rechecks]: testing/link-rechecks.md
 [merge-queue]: testing/merge-queue.md
@@ -445,6 +451,7 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [codex-cycle]: testing/codex-cycle-readings.md
 [status]: testing/health-and-status-routes.md
 [knowledge]: testing/knowledge-vault-and-graph.md
+[graph-view]: testing/knowledge-graph-and-canvas.md
 [cards]: testing/components-usage-and-run-cards.md
 [stacks]: testing/stacks-and-tool-inventory.md
 [harnesses]: testing/test-harnesses.md
@@ -458,6 +465,7 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [run-form]: testing/run-form-limits.md
 [token-economizer]: testing/token-economizer.md
 [local]: testing/local-provider.md
+[local-review]: testing/local-review-blocks.md
 [review-coverage]: testing/review-coverage.md
 [bodies]: testing/request-bodies-settings-and-run-streams.md
 [gates]: testing/workflow-gates.md

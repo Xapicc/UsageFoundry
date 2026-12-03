@@ -37,13 +37,20 @@ Units that are about no test file in the tree:
 | Test file | Also in |
 |---|---|
 | `localCertification.test.ts` |  |
-| `localLandGate.test.ts` | [harnesses] |
+| `localLandGate.test.ts` | [harnesses], [local-review] |
 | `localProvider.test.ts` |  |
 | `piCycle.test.ts` |  |
-| `reviewBlock.test.ts` |  |
-| `reviewBlockRun.test.ts` | [workflows], [harnesses] |
+| `reviewBlock.test.ts` | [local-review] |
 | `sendBackTasks.test.ts` |  |
 | `src/app/api/runs/[id]/agent-cost/route.test.ts` |  |
+
+## [Workflow review blocks on a local branch](testing/local-review-blocks.md)
+
+| Test file | Also in |
+|---|---|
+| `localLandGate.test.ts` | [harnesses], [local] |
+| `reviewBlock.test.ts` | [local] |
+| `reviewBlockRun.test.ts` | [workflows], [harnesses] |
 
 ## [A local cycle's prompts after a compaction](testing/local-task.md)
 
@@ -123,17 +130,22 @@ Units that are about no test file in the tree:
 | `backupRestore.test.ts` |  |
 | `deployment.test.ts` | [stacks], [token-economizer] |
 
-## [The knowledge vault reader, vault skill and graph view](testing/knowledge-vault-and-graph.md)
+## [The knowledge vault reader, vault skill and pointer](testing/knowledge-vault-and-graph.md)
+
+| Test file | Also in |
+|---|---|
+| `knowledge.test.ts` |  |
+| `vaultPointer.test.ts` |  |
+| `vaultPointerCredentialSpawn.test.ts` |  |
+| `vaultSkill.test.ts` |  |
+
+## [The knowledge graph view, its layout and the canvas](testing/knowledge-graph-and-canvas.md)
 
 | Test file | Also in |
 |---|---|
 | `canvasView.test.ts` |  |
 | `forceLayout.test.ts` |  |
-| `knowledge.test.ts` |  |
 | `knowledgeGraph.test.ts` | [harnesses] |
-| `vaultPointer.test.ts` |  |
-| `vaultPointerCredentialSpawn.test.ts` |  |
-| `vaultSkill.test.ts` |  |
 
 ## [Dreaming](testing/dreaming.md)
 
@@ -237,3 +249,5 @@ Units that are about no test file in the tree:
 [landing]: testing/landing-and-delivery.md
 [sandbox]: testing/sandbox-and-read-guard.md
 [workflows]: testing/workflow-instances.md
+[local]: testing/local-provider.md
+[local-review]: testing/local-review-blocks.md
