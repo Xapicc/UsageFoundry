@@ -223,20 +223,26 @@
   # expect {"Type":"json-file","Config":{"max-file":"5","max-size":"20m"}}
   ```
 
-- **The image with `gh` in it.** The install layer, the checksum check and the
-  arch mapping have not been built — no Docker on the machine this was written
-  on — so `docker compose up --build` is the first thing to run against this.
-
-- **That a fresh `usagefoundry-data` volume is writable under a non-1000
-  `UF_UID`.** `/data` is 0777, relying on Docker copying that mode onto a new
-  volume; no `docker build` since. On Linux with `id -u` not 1000, then again
-  with both uid variables unset:
+- **`gh` in the image on amd64.** The linux-arm64 image built on 2026-11-08
+  (above) includes the `gh` layer, which ends in `gh --version`, so its
+  download, checksum check and arm64 mapping passed there — inferred from the
+  build passing, not read off it. The amd64 mapping has not been built. On an
+  amd64 host:
   ```bash
-  UF_UID=1001 UF_GID=1001 UF_PORT=3100 UF_CONTAINER_NAME=usagefoundry-uidtest \
-    docker compose -p uf-uidtest up --build -d
-  docker compose -p uf-uidtest exec usagefoundry ls -ld /data   # expect drwxrwxrwx
-  curl -fsS localhost:3100/api/usage >/dev/null && echo OK      # with UF_AUTH_TOKEN blank
-  docker compose -p uf-uidtest down -v
+  docker compose build
+  docker compose run --rm --no-deps --entrypoint gh usagefoundry --version
+  ```
+
+- **That `/data` is root-owned 0700, on a fresh volume and on one an older
+  image left `node:node` 0777.** The `Dockerfile` ships it `root:root` 0700 and
+  `docker-entrypoint.sh` re-asserts that on every boot; the server runs as root
+  and `UF_UID` reaches only the agents, as `UF_AGENT_UID`, so it no longer
+  bears on `/data`. No `ls -ld /data` of either kind of volume is recorded.
+  After `docker compose up --build -d`, and again on a volume an older image
+  created:
+  ```bash
+  docker compose exec usagefoundry ls -ld /data                  # expect drwx------ root root
+  docker compose logs usagefoundry | grep 'cannot reclaim /data'  # expect nothing
   ```
 
 - **Backup and restore inside Docker.** Driven against real databases and the
