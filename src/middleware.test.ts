@@ -12,7 +12,9 @@ import { NextRequest } from "next/server";
  * to its `no-cors` `text/plain` POST, which needs no preflight, and the gate
  * passed it on the cookie alone: a billed run started, a plugin directory
  * enabled for every later child, a branch landed. Nothing threw, every page
- * worked, and the only trace was the change itself.
+ * worked, and the only trace was the change itself. With `UF_ALLOW_NO_AUTH=1`
+ * the same POST needed no cookie at all, because the gate returned before
+ * asking where it came from.
  *
  * Its bearer branch, as a guess at the master token. `/api/login` was given a
  * budget so that `UF_AUTH_TOKEN` could not be guessed at the rate of the event
@@ -173,6 +175,48 @@ test("the credential-free doors refuse a page the browser says is elsewhere, and
   // A client that names no origin is not a page in somebody's browser, and
   // has no ambient credential to borrow: it can already reach the route.
   assert.equal((await gate("/api/login", {})).passed, true, "a header-less sign-in was refused");
+});
+
+test("with no token, a change from another page is still refused, and nothing else is", async () => {
+  // `UF_ALLOW_NO_AUTH=1`. The gate used to return before any check at all, so
+  // the cross-port `no-cors` POST the first case pins — a page on
+  // `localhost:5173`, which an agent may have written — started a billed run on
+  // an install whose only defence was being bound to loopback.
+  delete process.env.UF_AUTH_TOKEN;
+  try {
+    const crossPort = {
+      origin: "http://localhost:5173",
+      "sec-fetch-site": "same-site",
+      "sec-fetch-mode": "no-cors",
+      "content-type": "text/plain;charset=UTF-8",
+    };
+    for (const pathname of ["/api/runs", "/api/settings", "/api/runs/r1/land", "/api/operator/mcp"]) {
+      const refused = await gate(pathname, crossPort);
+      assert.equal(refused.passed, false, `${pathname} let a cross-origin POST through with auth off`);
+      assert.equal(refused.status, 403, pathname);
+    }
+    // Plain http on a LAN address, where no Sec-Fetch-Site is sent: Origin
+    // against the Host the browser addressed, as with a token.
+    const lan = { url: "http://0.0.0.0:3000" };
+    const fromElsewhere = await gate("/api/runs", { host: "192.168.1.5:3000", origin: "http://192.168.1.5:5173" }, lan);
+    assert.equal(fromElsewhere.status, 403, "a foreign Origin passed on plain http with auth off");
+
+    // What has to keep working. The app's own pages, by either signal.
+    const own = await gate("/api/runs", { origin: APP, "sec-fetch-site": "same-origin", "content-type": "application/json" });
+    assert.equal(own.passed, true, "the app's own page was refused with auth off");
+    const ownLan = await gate("/api/runs", { host: "192.168.1.5:3000", origin: "http://192.168.1.5:3000" }, lan);
+    assert.equal(ownLan.passed, true, "the app's own page on a LAN address was refused with auth off");
+    // The operator's MCP client and any script name no origin, and with no token
+    // there is nothing else for them to present — unlike the cookie branch,
+    // where naming none is refused because the token is the alternative.
+    const operatorMcp = await gate("/api/operator/mcp", { "content-type": "application/json", accept: "application/json, text/event-stream" });
+    assert.equal(operatorMcp.passed, true, "the operator MCP client was refused with auth off");
+    // Reading is not what this closes, from anywhere.
+    const navigation = await gate("/runs/r1", { "sec-fetch-site": "cross-site" }, { method: "GET" });
+    assert.equal(navigation.passed, true, "a cross-site GET was refused with auth off");
+  } finally {
+    process.env.UF_AUTH_TOKEN = TOKEN;
+  }
 });
 
 test("wrong bearers past the budget are refused, and the right one is refused with them", async () => {

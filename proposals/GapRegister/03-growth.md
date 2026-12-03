@@ -12,7 +12,10 @@ Five gaps, and the first is the shape of the other two.
 > first row on this axis argued from a query plan rather than from a constant.
 > One of the two refutations at the bottom of this file is now stale in its
 > facts and unchanged in its conclusion: the three npm advisories were cleared by
-> `102050d` and `npm audit` reports `found 0 vulnerabilities`.
+> `102050d` and `npm audit` reports `found 0 vulnerabilities`. **That figure did
+> not last:** advisories published later put `npm audit` at three again, one of
+> them critical, and an in-range lockfile bump cleared them on 2026-12-03 — see
+> the correction at the head of that refutation.
 
 Two candidates that look like growth limits are documented deliberate ceilings.
 They are refuted at the bottom of this file rather than registered, on the same
@@ -370,6 +373,24 @@ Not a gap.
 **The three high-severity npm advisories — since cleared, and the refutation
 outlived them.**
 
+> **Corrected again on 2026-12-03.** The `found 0 vulnerabilities` below
+> stopped being true when new advisories were published against the locked
+> versions. At `4a0707ea` `npm audit` reported
+> `3 vulnerabilities (2 high, 1 critical)`: `next` <=15.5.28 (seven advisories,
+> among them GHSA-2464-fhr4-w9xw, an unauthenticated RCE in the image
+> optimiser), `sharp` <0.35.5 and `source-map-js` 1.0.0 - 1.2.1. And
+> `npm audit --audit-level=critical`, the CI gate, exited 1 — the state
+> `proposals/audit-report.md` filed as H2. All three had a fix inside the ranges
+> `package.json` allows, so `npm update next sharp source-map-js` moved the
+> lockfile to 15.5.29, 0.35.6 and 1.3.0, and `npm audit` reports
+> `found 0 vulnerabilities` again. The move was not free: 15.5.29 drops a route
+> handler's `Content-Encoding`, so the app's own gzip of its API answers was
+> removed with it (`docs/agent/conventions/route-handlers-and-server-modules.md`).
+> The gate is still `critical`, and its comment no longer names the August
+> advisories. **What this refutation missed is time rather than reasoning:** the
+> gate ran only on a push, so a critical published against an unchanged tree
+> went unseen until someone pushed. It now also runs weekly.
+>
 > **Corrected at `66fdbab`.** `npm audit` on this tree now reports
 > `found 0 vulnerabilities`, and `npm audit --audit-level=high` exits 0. The fix
 > was not the semver-major move this section reasoned about: commit `102050d`,

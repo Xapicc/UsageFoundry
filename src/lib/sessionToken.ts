@@ -9,9 +9,10 @@
  * for a month.
  *
  * What replaces it is a *handle*: 32 random bytes naming a row in
- * `auth_sessions`, an absolute expiry, and an HMAC over both keyed by
- * `UF_AUTH_TOKEN`. Three properties follow, and each answers one half of the
- * old shape:
+ * `auth_sessions`, an absolute expiry, and an HMAC over both keyed by a
+ * subkey derived from `UF_AUTH_TOKEN` (see `sessionKey` for why derived and
+ * why slowly). Three properties follow, and each answers one half of the old
+ * shape:
  *
  * - the value is not the token, so a captured cookie is not a bearer credential
  *   and opens nothing that keys on the token itself;
@@ -45,8 +46,12 @@ export const SESSION_COOKIE = "uf_session";
  * The format marker, and it is inside the signed payload rather than beside it.
  * A version that could be edited without invalidating the signature would be a
  * downgrade path to whatever the next format's weakest predecessor was.
+ *
+ * `v1` was signed with the token itself as the HMAC key; `v2` is signed with
+ * `sessionKey`'s subkey. The key change alone would refuse a `v1` cookie, so
+ * the bump is for whoever reads one: the marker says which key it was under.
  */
-const VERSION = "v1";
+const VERSION = "v2";
 
 export interface SessionClaim {
   /** The `auth_sessions` row this cookie names. */
@@ -62,32 +67,80 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 /**
- * The CryptoKey, kept for as long as the key material is the same one.
+ * The HMAC key: a subkey derived from the token, never the token itself.
  *
- * `importKey` on every request would be a needless few hundred microseconds on
- * a gate that runs for every page and every poll. The comparison is against a
- * process-level configuration value rather than anything a caller supplies, so
- * there is nothing here for a timing attack to learn.
+ * Keyed by the token directly, one captured cookie was an offline oracle for
+ * it — a payload and its HMAC let anyone test candidate tokens at the speed of
+ * one HMAC each, with no limiter in the loop, and a short token is only a boot
+ * warning. Two things answer that, and they are why this is PBKDF2 rather than
+ * HKDF. The salt is a label naming this one use, so the key that signs cookies
+ * is not the key anything else derived from the token would be. And the
+ * iteration count is the cost of each offline guess: 600,000 rounds of
+ * PBKDF2-HMAC-SHA256, OWASP's figure for the hash, measured at about 50 ms on
+ * the development container (2026-12-03) — paid once per process, since the
+ * key is cached, and paid on every guess by somebody holding a cookie. HKDF
+ * would separate the domains and leave the guess as cheap as it was.
+ *
+ * A long token is out of reach either way; this is for the short one the boot
+ * check warns about and deliberately does not refuse.
  */
-let cached: { material: string; key: CryptoKey } | null = null;
+const SESSION_KEY_SALT = "usagefoundry uf_session hmac-sha256 v2";
+const SESSION_KEY_ITERATIONS = 600_000;
 
-async function hmacKey(material: string): Promise<CryptoKey> {
+/**
+ * The derived key, kept for as long as the token it came from is the same one.
+ *
+ * Deriving on every request would put the guess's whole cost on every page and
+ * every poll. The promise is what is kept, so a burst of first requests after a
+ * boot waits on one derivation rather than starting one each. On `globalThis`
+ * for the reason every long-lived module state here is: a dev reload re-runs
+ * this module, and each re-run would pay the derivation again. The comparison
+ * is against a process-level configuration value rather than anything a caller
+ * supplies, so there is nothing here for a timing attack to learn.
+ */
+const store = globalThis as unknown as {
+  __ufSessionKey?: { material: string; key: Promise<CryptoKey> };
+};
+
+function sessionKey(material: string): Promise<CryptoKey> {
+  const cached = store.__ufSessionKey;
   if (cached && cached.material === material) return cached.key;
-  const key = await crypto.subtle.importKey(
+  const key = deriveSessionKey(material);
+  store.__ufSessionKey = { material, key };
+  // A rejected derivation must not be what every later request is handed.
+  key.catch(() => {
+    if (store.__ufSessionKey?.key === key) store.__ufSessionKey = undefined;
+  });
+  return key;
+}
+
+async function deriveSessionKey(material: string): Promise<CryptoKey> {
+  const encoder = new TextEncoder();
+  const base = await crypto.subtle.importKey(
     "raw",
-    new TextEncoder().encode(material),
-    { name: "HMAC", hash: "SHA-256" },
+    encoder.encode(material),
+    "PBKDF2",
+    false,
+    ["deriveKey"],
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      salt: encoder.encode(SESSION_KEY_SALT),
+      iterations: SESSION_KEY_ITERATIONS,
+    },
+    base,
+    { name: "HMAC", hash: "SHA-256", length: 256 },
     false,
     ["sign"],
   );
-  cached = { material, key };
-  return key;
 }
 
 async function sign(payload: string, material: string): Promise<string> {
   const signature = await crypto.subtle.sign(
     "HMAC",
-    await hmacKey(material),
+    await sessionKey(material),
     new TextEncoder().encode(payload),
   );
   return toBase64Url(new Uint8Array(signature));
@@ -100,12 +153,20 @@ export function newSessionId(): string {
   return toBase64Url(bytes);
 }
 
-/** The cookie value for a session. Never the token, and never derived from it. */
+/**
+ * The cookie value for a session. Never the token, and never something the
+ * token can be read back out of, or cheaply tested against.
+ */
 export async function mintSessionCookie(
   id: string,
   expiresAt: number,
   material: string,
 ): Promise<string> {
+  // PBKDF2 takes an empty password where an HMAC key import refused one, so
+  // without this a cookie would be minted under a key anybody can derive.
+  if (!material) {
+    throw new Error("mintSessionCookie: refusing to sign a session with an empty key; UF_AUTH_TOKEN is unset.");
+  }
   const payload = `${VERSION}.${id}.${Math.floor(expiresAt / 1000)}`;
   return `${payload}.${await sign(payload, material)}`;
 }
@@ -130,7 +191,7 @@ export async function readSessionCookie(
   material: string,
   now: number,
 ): Promise<SessionClaim | null> {
-  // An empty key would make every value verifiable against a key of nothing.
+  // An empty token derives a key like any other, which anybody can derive too.
   // Unreachable today — the gate returns before this on an empty token — and
   // cheap to make unreachable by construction.
   if (!value || !material) return null;

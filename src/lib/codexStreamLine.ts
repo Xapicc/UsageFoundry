@@ -13,7 +13,7 @@
 import type { IterationResult } from "./cycleInvocation";
 import { clipToolInput, toolArgs } from "./logLine";
 import { isCodexPolicyRefusal, isCodexUsageLimit } from "./codexRefusals";
-import { emit, log, noteUnknownStreamEvent } from "./runEvents";
+import { emit, log, noteUnknownStreamEvent, parseStreamEvent } from "./runEvents";
 import { toolResultText, type ToolFailure } from "./streamLine";
 
 /**
@@ -288,18 +288,14 @@ function handleCodexStreamLine(
   acc: IterationResult,
   onSession: (sessionId: string) => void,
 ) {
-  let ev: Record<string, unknown>;
-  try {
-    ev = JSON.parse(line);
-  } catch {
-    // Stdout under `--json` was measured to be pure JSONL — tracing, warnings
-    // and the "Reading additional input from stdin" notice all go to stderr — so
-    // unlike the Claude path, where the CLI genuinely interleaves plain text,
-    // this branch means the format changed. It is logged as the line itself for
-    // the same reason either way: the bytes are the only evidence there is.
-    log(runId, line, { stream: "stdout" });
-    return;
-  }
+  // Stdout under `--json` was measured to be pure JSONL — tracing, warnings
+  // and the "Reading additional input from stdin" notice all go to stderr — so
+  // unlike the Claude path, where the CLI genuinely interleaves plain text, a
+  // line that is not an event object means the format changed. It is logged as
+  // the line itself for the same reason either way: the bytes are the only
+  // evidence there is.
+  const ev = parseStreamEvent(runId, line);
+  if (ev === null) return;
 
   const type = String(ev.type ?? "");
 

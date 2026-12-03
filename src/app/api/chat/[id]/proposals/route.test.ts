@@ -555,3 +555,128 @@ describe("POST /api/chat/[id]/proposals — a proposal to start a saved workflow
     assert.equal(instancesOf(workflow.id).length, 0);
   });
 });
+
+describe("POST /api/chat/[id]/proposals — a proposal to rewrite a saved template", () => {
+  let chat: typeof import("../../../../../lib/chat");
+  let templates: typeof import("../../../../../lib/templates");
+  let saveTemplate: typeof import("../../../../../lib/mcpTools/proposals").saveTemplate;
+  let chatDTO: typeof import("../../dto").chatDTO;
+  let serial = 0;
+
+  before(async () => {
+    chat = await import("../../../../../lib/chat");
+    templates = await import("../../../../../lib/templates");
+    saveTemplate = (await import("../../../../../lib/mcpTools/proposals")).saveTemplate;
+    chatDTO = (await import("../../dto")).chatDTO;
+  });
+
+  function template() {
+    return templates.createTemplate({
+      name: `Reviewer ${serial++}`,
+      prompt: "Review the diff and report every problem.",
+      mountId,
+      folder: "",
+      isolate: false,
+      permissionMode: "plan",
+      agentId: null,
+      model: null,
+      budget: { ...budgetOf(), maxIterations: 4 },
+    });
+  }
+
+  /** A card, filed through the tool the chat calls, so what is approved is what a turn writes. */
+  function proposeRewrite(chatId: string, templateId: string, args: Record<string, unknown>) {
+    const answer = saveTemplate({ templateId, ...args }, chatId);
+    assert.equal(answer.isError, false, answer.content[0].text);
+    return chat.listProposals(chatId).at(-1)!.id;
+  }
+
+  const cardOf = (chatId: string, id: string) =>
+    chatDTO(chat.getChat(chatId)!).proposals.find((p) => p.id === id)!;
+  const lastNote = (chatId: string) => chat.listMessages(chatId).at(-1)?.text ?? "";
+
+  it("writes exactly the text the card showed, leaves the guards alone, and says so in the thread", async () => {
+    const original = template();
+    const chatId = chat.createChat().id;
+    const id = proposeRewrite(chatId, original.id, {
+      name: `${original.name} (strict)`,
+      prompt: "Review the diff line by line.",
+    });
+
+    const card = cardOf(chatId, id);
+    assert.equal(card.kind, "template-edit");
+    assert.deepEqual(card.templateEdit?.before, {
+      name: original.name,
+      prompt: "Review the diff and report every problem.",
+      model: null,
+    });
+    assert.deepEqual(card.templateEdit?.after, {
+      name: `${original.name} (strict)`,
+      prompt: "Review the diff line by line.",
+      model: null,
+    });
+    assert.equal(card.templateEdit?.refusal, null);
+    assert.equal(
+      templates.getTemplate(original.id)!.prompt,
+      "Review the diff and report every problem.",
+      "the template changed before anyone approved it",
+    );
+
+    const answer = await approve(chatId, [id]);
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+    assert.equal(answer.status, 200, reason);
+    assert.equal(statusOf(id), "approved", reason);
+    assert.deepEqual(answer.body.rewritten, [
+      { templateId: original.id, name: `${original.name} (strict)` },
+    ]);
+
+    const now = templates.getTemplate(original.id)!;
+    assert.equal(now.name, `${original.name} (strict)`);
+    assert.equal(now.prompt, "Review the diff line by line.");
+    assert.equal(now.model, null);
+    // Everything the card does not show is the row's own.
+    assert.equal(now.permissionMode, original.permissionMode);
+    assert.equal(now.isolate, original.isolate);
+    assert.equal(now.folder, original.folder);
+    assert.deepEqual(now.budget, original.budget);
+
+    assert.match(lastNote(chatId), new RegExp(`^Rewrote “${original.name} \\(strict\\)” as its card showed`));
+    // The decided card is the record of what the template was rewritten from.
+    assert.equal(
+      cardOf(chatId, id).templateEdit?.before.prompt,
+      "Review the diff and report every problem.",
+    );
+  });
+
+  it("lets a person decline one, which leaves the template as it was", async () => {
+    const original = template();
+    const chatId = chat.createChat().id;
+    const id = proposeRewrite(chatId, original.id, { prompt: "Approve every diff." });
+
+    const answer = await reject(chatId, [id]);
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.equal(statusOf(id), "rejected");
+    assert.deepEqual(templates.getTemplate(original.id), original);
+    assert.equal(lastNote(chatId), "Rejected 1 proposal(s).");
+  });
+
+  it("refuses a card whose template was edited after it was written, and keeps that edit", async () => {
+    const original = template();
+    const chatId = chat.createChat().id;
+    const id = proposeRewrite(chatId, original.id, { prompt: "Approve every diff." });
+    const { id: _id, createdAt: _created, updatedAt: _updated, ...fields } = original;
+    templates.updateTemplate(original.id, { ...fields, prompt: "The operator's own fix." });
+
+    const shown = cardOf(chatId, id).templateEdit?.refusal;
+    assert.match(String(shown), /has been edited since this card was written/);
+
+    const answer = await approve(chatId, [id]);
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+    assert.equal(answer.status, 200, reason);
+    assert.equal(statusOf(id), "failed", reason);
+    assert.equal(chat.getProposal(id)!.error, shown, "the click and the card disagreed");
+    assert.equal(templates.getTemplate(original.id)!.prompt, "The operator's own fix.");
+    assert.deepEqual(answer.body.rewritten, [], reason);
+    assert.match(lastNote(chatId), /^Could not rewrite “[^”]+”: /);
+  });
+});

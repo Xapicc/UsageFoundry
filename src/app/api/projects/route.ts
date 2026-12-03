@@ -1,5 +1,5 @@
 import { projectInventory } from "@/lib/projects";
-import { jsonMaybeGzipped } from "@/lib/http";
+import { NextResponse } from "next/server";
 import { tokenEconomizerSwitch } from "@/lib/tokenEconomizerReport";
 
 export const runtime = "nodejs";
@@ -17,7 +17,7 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(req: Request) {
   const params = new URL(req.url).searchParams;
-  return jsonMaybeGzipped(req, {
+  return NextResponse.json({
     ...(await projectInventory({
       offset: Number(params.get("offset") ?? 0),
       limit: Number(params.get("limit") ?? 0),

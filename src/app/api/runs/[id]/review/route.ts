@@ -5,7 +5,6 @@ import { getRun } from "@/lib/orchestrator";
 import { listReviews, startReview } from "@/lib/review";
 import { parseUnreadPaths } from "@/lib/reviewCoverage";
 import { auditMutation } from "../../../../../lib/requestLog";
-import { jsonMaybeGzipped } from "../../../../../lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -50,9 +49,7 @@ export async function GET(req: Request, ctx: Ctx) {
     preReview: preReviewState(id),
     sendBack: offerable ? await sendBackOffer(id, latest.id) : null,
   };
-  // Gzipped: `text` is a whole model-written review per row and nothing caps
-  // how many rows a run accumulates, so this is prose that only grows.
-  return jsonMaybeGzipped(req, body);
+  return NextResponse.json(body);
 }
 
 /**

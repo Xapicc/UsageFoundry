@@ -390,4 +390,31 @@ function noteUnknownStreamEvent(
   recordOpsEvent("warn", "stream.unknown_event", { cli, type, runId });
 }
 
-export { bus, emit, log, noteUnknownStreamEvent };
+/**
+ * One line of a CLI's stdout as the event object it should be, or null once the
+ * line has been logged as the bytes it is.
+ *
+ * Shared by the three parsers for `noteUnknownStreamEvent`'s reason: a guard
+ * written three times is a guard one of them loses. The object test is what
+ * it adds. `JSON.parse` answers `null`, a number, a string or an array for a
+ * line that is valid JSON and not an event, and each parser reads `ev.type`
+ * next, which throws on `null` inside the stdout handler. The rest are not
+ * events either, so they go the way a line that is not JSON goes, rather than
+ * being filed as an event type with no name.
+ */
+function parseStreamEvent(runId: string, line: string): Record<string, unknown> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    parsed = undefined;
+  }
+  if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+    // A JSON object's keys are strings, so this is what `parsed` is.
+    return parsed as Record<string, unknown>;
+  }
+  log(runId, line, { stream: "stdout" });
+  return null;
+}
+
+export { bus, emit, log, noteUnknownStreamEvent, parseStreamEvent };

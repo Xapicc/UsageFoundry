@@ -1,5 +1,5 @@
 import path from "node:path";
-import { jsonMaybeGzipped } from "../../../../lib/http";
+import { jsonNoStore } from "../../../../lib/http";
 import {
   readReceipts,
   stateBytes,
@@ -67,7 +67,7 @@ export async function GET(req: Request, ctx: Ctx) {
       stateBytes: stateBytes(receipt.name),
       absence: null,
     };
-    return jsonMaybeGzipped(req, body, { headers: { "Cache-Control": "no-store" } });
+    return jsonNoStore(body);
   }
 
   const broken = unreadable.find((entry) => entry.name === name);
@@ -90,5 +90,5 @@ export async function GET(req: Request, ctx: Ctx) {
             "on the last one",
         },
   };
-  return jsonMaybeGzipped(req, body, { headers: { "Cache-Control": "no-store" } });
+  return jsonNoStore(body);
 }

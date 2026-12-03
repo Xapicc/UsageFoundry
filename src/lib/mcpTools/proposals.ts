@@ -12,9 +12,13 @@ import {
   normalizeChoices,
   pendingProposals,
   pendingQuestions,
+  planTemplateEditProposal,
   proposalByReference,
   proposalDeps,
   proposalGuards,
+  proposedTemplateEditBlob,
+  proposedTemplateEditOf,
+  templateTextOf,
   type ChatProposalRow,
   type ProposalDependency,
   type ProposalInput,
@@ -45,7 +49,9 @@ import {
   createTemplate,
   getTemplate,
   normalizeTemplateInput,
-  updateTemplate,
+  templateHoldingName,
+  type RunTemplate,
+  type TemplateInput,
 } from "../templates";
 import { agentRefusal, currentAgentKnowledge, getAgent } from "../agents";
 import { decideRunModel, deciderApplies, type ModelDecision } from "../modelDecider";
@@ -780,11 +786,12 @@ export function proposeWorkflowRun(args: Record<string, unknown>, chatId: string
  * coming here, and what to do instead, because a receipt that only confirms
  * the write reads as a step in a sequence rather than as the end of one.
  *
- * Nothing is appended to the thread. `save_template` does, because a template
- * write leaves nothing behind for the operator to act on; a question leaves a
- * row of its own that the chat payload carries, and the answer message quotes
- * the question back — so it survives even the replay a lost session falls back
- * to, without a system message saying twice what the row already says.
+ * Nothing is appended to the thread. `save_template` does when it creates a
+ * template, because that write leaves nothing behind for the operator to act
+ * on; a question leaves a row of its own that the chat payload carries, and
+ * the answer message quotes the question back — so it survives even the
+ * replay a lost session falls back to, without a system message saying twice
+ * what the row already says.
  */
 export function askOperator(args: Record<string, unknown>, chatId: string) {
   const raw = Array.isArray(args.questions) ? args.questions : [];
@@ -957,7 +964,8 @@ function pendingLimitMessage(count: number): string {
 }
 
 /**
- * Write a template's name, prompt and model, and nothing else.
+ * Create a template, or propose rewriting one, by its name, prompt and model
+ * and nothing else.
  *
  * The guards are read off the existing row or off `chatGuards()` and written
  * straight back, so there is no argument on this tool that could move one. That
@@ -969,17 +977,21 @@ function pendingLimitMessage(count: number): string {
  * The model is the third thing rather than a hole in that division, on the
  * ground `agents.ts` states and `planProposal` restates: it moves cost rather
  * than capability, and every cost guard already covers it because the run's
- * spend lands on its own `result` event whatever model produced it. What it can
- * outlive the conversation as is a template that costs more or less than it
- * did, which is why the write is said in the thread rather than only returned.
+ * spend lands on its own `result` event whatever model produced it.
  *
- * The write is recorded in the thread rather than left to the model to mention.
- * A proposal has a card; this has nothing, and rewriting a prompt the operator
- * wrote and tested is not something they should find out about by reading a
- * template weeks later and wondering when it changed.
+ * **Creating writes; rewriting proposes.** A new template is written straight
+ * away, because nothing names it yet: a run, a workflow block or a schedule
+ * reaches a template only by its id, which `createTemplate` mints fresh, and
+ * the name another template holds is refused by the index rather than taken
+ * over. An existing template is a different thing — it is read live by every
+ * workflow block that names it, scheduled ones included, so the text written
+ * here would reach agents nobody is watching with no person having read it.
+ * So a rewrite is a `template-edit` card holding the text before and after,
+ * and the row changes only when the operator approves it
+ * (`approveTemplateEditProposal`).
  */
 export function saveTemplate(args: Record<string, unknown>, chatId: string) {
-  const notString = nonStringArg(args, "prompt", "name", "templateId", "model");
+  const notString = nonStringArg(args, "prompt", "name", "templateId", "model", "supersedes");
   if (notString) return notString;
   const prompt = String(args.prompt ?? "").trim();
   if (!prompt) return text("A template needs a prompt.", true);
@@ -1045,32 +1057,37 @@ export function saveTemplate(args: Record<string, unknown>, chatId: string) {
   });
   if (!normalized.ok) return text(normalized.error, true);
 
+  const supersedesRef = String(args.supersedes ?? "").trim() || null;
+  if (existing) {
+    return proposeTemplateEdit(existing, normalized.value, supersedesRef, chatId);
+  }
+  if (supersedesRef !== null) {
+    return text(
+      "supersedes replaces a waiting rewrite of a template, and creating one " +
+        "files no card. Pass templateId to correct a rewrite, or leave " +
+        "supersedes out to create a template. Nothing was saved.",
+      true,
+    );
+  }
+
   try {
-    const saved = existing
-      ? updateTemplate(existing.id, normalized.value)
-      : createTemplate(normalized.value);
-    if (!saved) return text("That template was deleted while saving.", true);
-    // Said in the thread as well as the prompt, because it is the second saved
-    // value this tool writes and the one the operator would otherwise meet on a
-    // bill: a template that quietly changed price weeks ago is a fact nothing
-    // else on the page reports. Said outside the guard sentence, which stays
-    // exactly as true — the same separation the proposal card makes.
+    const saved = createTemplate(normalized.value);
+    // Said in the thread as well as the prompt, because a template the chat
+    // made is a saved value the operator did not type, and the model it runs
+    // on is the one they would otherwise meet on a bill.
     const onModel = saved.model
       ? ` It runs on ${saved.model}.`
       : " It names no model, so runs from it use your default.";
     appendMessage(
       chatId,
       "system",
-      existing
-        ? `The chat rewrote the prompt of the “${saved.name}” template.${onModel} ` +
-          "Its guards are unchanged."
-        : `The chat saved a new template, “${saved.name}”, under your default ` +
-          `guard set.${onModel}`,
+      `The chat saved a new template, “${saved.name}”, under your default ` +
+        `guard set.${onModel}`,
     );
     return text(
-      `${existing ? "Rewrote" : "Saved"} template “${saved.name}” (id ${saved.id}). ` +
+      `Saved template “${saved.name}” (id ${saved.id}). ` +
         `Model: ${saved.model ?? "none, so the operator's default applies"}. ` +
-        `Its guards are unchanged: ${saved.permissionMode}, ` +
+        `Its guards are the operator's default set: ${saved.permissionMode}, ` +
         `${saved.isolate ? "own checkout" : "the operator's own folder"}, ` +
         `${saved.budget.maxIterations ?? "no"} work-cycle limit.`,
     );
@@ -1078,6 +1095,134 @@ export function saveTemplate(args: Record<string, unknown>, chatId: string) {
     // A duplicate name arrives here as the sentence the form would show.
     return text(err instanceof Error ? err.message : String(err), true);
   }
+}
+
+/**
+ * File the card that rewrites an existing template, refusing anything the
+ * click would refuse.
+ *
+ * The card freezes the template's name, prompt and model as they read now
+ * beside the ones this call asks for, and approval writes the second only
+ * while the template still reads as the first — `planTemplateEditProposal`
+ * has why, and it is asked here too with the row as it stands, so a rename
+ * onto a name another template holds is refused in the model's turn rather
+ * than failing the card at the click.
+ *
+ * `supersedes` may name only another waiting rewrite. A card of this kind
+ * carries no label — the tool has no id argument — and replacing a run card
+ * would hand it that card's label, which a sibling's `dependsOn` resolves
+ * against and which no rewrite can satisfy. A second waiting rewrite of the
+ * same template is refused, for the second-schedule-card reason: two cards are
+ * two answers to one question, and approving both would write one and then
+ * fail the other against text the first had just replaced.
+ */
+function proposeTemplateEdit(
+  existing: RunTemplate,
+  value: TemplateInput,
+  supersedesRef: string | null,
+  chatId: string,
+) {
+  const edit = {
+    templateId: existing.id,
+    before: templateTextOf(existing),
+    after: templateTextOf(value),
+  };
+  const plan = planTemplateEditProposal(
+    { template_edit: proposedTemplateEditBlob(edit) },
+    existing,
+    { agents: currentAgentKnowledge() },
+    templateHoldingName(edit.after.name, existing.id),
+  );
+  if (!plan.ok) return text(`${plan.reason} Nothing was proposed.`, true);
+  if (
+    edit.before.name === edit.after.name &&
+    edit.before.prompt === edit.after.prompt &&
+    edit.before.model === edit.after.model
+  ) {
+    return text(
+      `The “${existing.name}” template already reads exactly that, so there ` +
+        "is nothing to change and nothing was proposed.",
+    );
+  }
+
+  let superseded: ChatProposalRow | null = null;
+  if (supersedesRef !== null) {
+    const found = supersedeTarget(listProposals(chatId), supersedesRef);
+    if (!found.ok) return text(found.message, true);
+    if (found.target.kind !== "template-edit") {
+      return text(
+        `“${found.target.title}” is not a template rewrite, and save_template ` +
+          "replaces only those. Nothing was proposed.",
+        true,
+      );
+    }
+    superseded = found.target;
+  }
+
+  const pending = pendingProposals(chatId).filter((p) => p.id !== superseded?.id);
+  const rival = pending.find(
+    (p) => p.kind === "template-edit" && proposedTemplateEditOf(p)?.templateId === existing.id,
+  );
+  if (rival) {
+    return text(
+      `A rewrite of “${existing.name}” is already waiting (proposalId ` +
+        `${rival.id}). Pass that as supersedes to correct it rather than ` +
+        "proposing a second one. Nothing was proposed.",
+      true,
+    );
+  }
+  if (pending.length >= MAX_PENDING_PROPOSALS) {
+    return text(pendingLimitMessage(pending.length), true);
+  }
+
+  const input: ProposalInput = {
+    kind: "template-edit",
+    // Null although the card is about a template: that column is the template
+    // a *run* inherits its guards from, and every reader of it means that.
+    templateId: null,
+    title: existing.name,
+    // The new prompt, so `list_proposals` and a search of past proposals read
+    // what the card would write. The card draws both texts off the blob.
+    task: edit.after.prompt,
+    promptOverride: null,
+    mountId: null,
+    folder: null,
+    templateEdit: proposedTemplateEditBlob(edit),
+    specId: null,
+  };
+  const written = superseded
+    ? createProposalReplacing(chatId, input, superseded.id)
+    : { ok: true as const, proposal: createProposal(chatId, input) };
+  if (!written.ok) {
+    return text(
+      `${written.reason} You named "${supersedesRef}", and nothing was ` +
+        "proposed — not this rewrite, and no change to that one.",
+      true,
+    );
+  }
+
+  const changed = [
+    edit.before.name !== edit.after.name ? `renames it “${edit.after.name}”` : "",
+    edit.before.prompt !== edit.after.prompt ? "rewrites its prompt" : "",
+    edit.before.model !== edit.after.model
+      ? edit.after.model
+        ? `moves it to ${edit.after.model}`
+        : "clears its model, so runs from it use the operator's default"
+      : "",
+  ].filter(Boolean);
+  const listed =
+    changed.length > 1
+      ? `${changed.slice(0, -1).join(", ")} and ${changed[changed.length - 1]}`
+      : changed[0];
+  return text(
+    `Proposed a change to the “${existing.name}” template (id ` +
+      `${written.proposal.id}) that ${listed}. Nothing changes until the ` +
+      "operator approves the card, which shows the template's name, prompt " +
+      "and model as they are now beside what you wrote. Approving writes " +
+      "exactly that, and is refused if the template is edited before then. " +
+      "Its guards, folder and agent are left as they are." +
+      (superseded ? " It replaces the rewrite waiting before it, which is no longer waiting." : ""),
+  );
 }
 
 /**

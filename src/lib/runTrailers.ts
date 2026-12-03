@@ -22,10 +22,20 @@ import { git } from "./git";
  * ## Two routes, and why neither is a hook
  *
  * The commits this app makes itself (`commitPending`, the land's merge and
- * squash, a resolution's merge) take their trailers where they are made, with
- * `--trailer` or in the message handed to `git merge`. The commits the agent
- * makes on its own are stamped by `stampBranchCommits`, after the cycle that
- * made them, with `git interpret-trailers` over the commits it finds.
+ * squash, a resolution's merge) take their trailers where they are made, as
+ * the last paragraph of the message handed to `git commit` or `git merge`.
+ * The commits the agent makes on its own are stamped by `stampBranchCommits`,
+ * after the cycle that made them, with the lines `addTrailers` adds.
+ *
+ * ## Never git's trailer machinery
+ *
+ * Neither route hands git `--trailer` or runs `git interpret-trailers`. Both
+ * read the repository's `trailer.*` configuration, which a work cycle can
+ * write, and `trailer.<x>.command` there is a program git runs on every such
+ * call, and `trailer.<token>.cmd` one it runs for a trailer of that token:
+ * the app's own git child, as this server, outside the sandbox (audit H1,
+ * measured on 2.39.5). The lines are fixed, so the message is finished here
+ * and git is handed it whole.
  *
  * A `prepare-commit-msg` hook would be the obvious route and cannot be this
  * app's: `git()` runs with `core.hooksPath=/dev/null`, so no hook of the
@@ -89,14 +99,247 @@ export function nightOf(originRef: string | null): string | null {
   return originRef?.startsWith("dreaming:") ? originRef.slice("dreaming:".length) : null;
 }
 
-/** What a commit or squash made for `run` is handed: `git commit --trailer ...`. */
-export function trailerFlags(trailers: readonly Trailer[]): string[] {
-  return trailers.flatMap(([token, value]) => ["--trailer", `${token}: ${value}`]);
-}
-
-/** The same lines as one paragraph, for a message `git merge -m` is given. */
+/**
+ * The lines as one paragraph, for the last `-m` of a message this app writes:
+ * `git commit -m a -m b -m <this>` and `git merge -m a -m <this>` write each
+ * `-m` as its own paragraph, which is what `--trailer` would have made of a
+ * message whose last paragraph is not already a trailer block. Every message
+ * handed this has a fixed sentence or a subject as that paragraph.
+ */
 export function trailerParagraph(trailers: readonly Trailer[]): string {
   return trailers.map(([token, value]) => `${token}: ${value}`).join("\n");
+}
+
+// What follows is git 2.39.5's `trailer.c` and `ignore_non_trailer` under no
+// configuration: `#` comments, `:` the one separator, the trailers added at
+// the end, a trailer the last line already says not added again. It is a port
+// rather than a call because the call honours the repository's `trailer.*`
+// keys, and `trailer.<x>.command` is a program git runs on every
+// `interpret-trailers` (audit H1). `addTrailers`' test holds it to git's own
+// output, byte for byte.
+
+const COMMENT = "#";
+const SCISSORS = "\n# ------------------------ >8 ------------------------\n";
+const GIT_GENERATED_PREFIXES = ["Signed-off-by: ", "(cherry picked from commit "];
+
+/** git's `isspace`, which is narrower than C's: no vertical tab, no form feed. */
+function isSpace(ch: string | undefined): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
+function isAlnum(ch: string | undefined): boolean {
+  return ch !== undefined && /^[A-Za-z0-9]$/.test(ch);
+}
+
+/** `strbuf_trim`: git's `isspace` off both ends. */
+function trimSpace(s: string): string {
+  let start = 0;
+  let end = s.length;
+  while (end > start && isSpace(s[end - 1])) end--;
+  while (start < end && isSpace(s[start])) start++;
+  return s.slice(start, end);
+}
+
+/** ASCII-only lower case, as `strcasecmp` folds in git's C locale. */
+function foldCase(s: string): string {
+  return s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+/** Where the line after the one at `at` starts, or the end. */
+function nextLine(s: string, at: number): number {
+  const nl = s.indexOf("\n", at);
+  return nl === -1 ? s.length : nl + 1;
+}
+
+/** Where the last line of the first `len` characters starts, or -1 when there are none. */
+function lastLine(s: string, len: number): number {
+  if (len === 0) return -1;
+  if (len === 1) return 0;
+  for (let i = len - 2; i >= 0; i--) if (s[i] === "\n") return i + 1;
+  return 0;
+}
+
+/** Whether the line at `at` holds nothing but spaces; the end of the text counts as one. */
+function isBlankLine(s: string, at: number): boolean {
+  let i = at;
+  while (i < s.length && s[i] !== "\n" && isSpace(s[i])) i++;
+  return i >= s.length || s[i] === "\n";
+}
+
+/** Where the `:` of a `<token>: <value>` line at `at` is, relative to `at`, or -1. */
+function findSeparator(s: string, at: number): number {
+  let whitespaceFound = false;
+  for (let c = at; c < s.length; c++) {
+    const ch = s[c];
+    if (ch === ":") return c - at;
+    if (!whitespaceFound && (isAlnum(ch) || ch === "-")) continue;
+    if (c !== at && (ch === " " || ch === "\t")) {
+      whitespaceFound = true;
+      continue;
+    }
+    break;
+  }
+  return -1;
+}
+
+/** `ignore_non_trailer`: where the message ends once trailing comments, blank lines and an old `Conflicts:` block are left off. */
+function trailerEnd(s: string): number {
+  let cutoff = s.length;
+  if (s.startsWith(SCISSORS.slice(1))) cutoff = 0;
+  else if (s.includes(SCISSORS)) cutoff = s.indexOf(SCISSORS) + 1;
+  // 0 is git's "none" here as well as an offset, which is why a comment on
+  // the very first line does not start the run it would anywhere else.
+  let boc = 0;
+  let inOldConflicts = false;
+  for (let bol = 0; bol < cutoff; bol = nextLine(s, bol)) {
+    if (s[bol] === COMMENT || s[bol] === "\n") {
+      if (!boc) boc = bol;
+    } else if (s.startsWith("Conflicts:\n", bol)) {
+      inOldConflicts = true;
+      if (!boc) boc = bol;
+    } else if (inOldConflicts && s[bol] === "\t") {
+      // A path in the old conflicts block.
+    } else if (boc) {
+      boc = 0;
+      inOldConflicts = false;
+    }
+  }
+  return boc ? boc : cutoff;
+}
+
+/** `find_trailer_start`: where the last paragraph starts if it is a trailer block, else `len`. */
+function trailerStart(s: string, len: number): number {
+  let title = 0;
+  for (; title < len; title = nextLine(s, title)) {
+    if (s[title] === COMMENT) continue;
+    if (isBlankLine(s, title)) break;
+  }
+  let onlySpaces = true;
+  let recognizedPrefix = false;
+  let trailerLines = 0;
+  let nonTrailerLines = 0;
+  let possibleContinuationLines = 0;
+  for (let bol = lastLine(s, len); bol >= title; bol = lastLine(s, bol)) {
+    if (s[bol] === COMMENT) {
+      nonTrailerLines += possibleContinuationLines;
+      possibleContinuationLines = 0;
+      continue;
+    }
+    if (isBlankLine(s, bol)) {
+      if (onlySpaces) continue;
+      nonTrailerLines += possibleContinuationLines;
+      if (recognizedPrefix && trailerLines * 3 >= nonTrailerLines) return nextLine(s, bol);
+      if (trailerLines && !nonTrailerLines) return nextLine(s, bol);
+      return len;
+    }
+    onlySpaces = false;
+    if (GIT_GENERATED_PREFIXES.some((prefix) => s.startsWith(prefix, bol))) {
+      trailerLines++;
+      possibleContinuationLines = 0;
+      recognizedPrefix = true;
+      continue;
+    }
+    if (findSeparator(s, bol) >= 1 && !isSpace(s[bol])) {
+      trailerLines++;
+      possibleContinuationLines = 0;
+    } else if (isSpace(s[bol])) {
+      possibleContinuationLines++;
+    } else {
+      nonTrailerLines += 1 + possibleContinuationLines;
+      possibleContinuationLines = 0;
+    }
+  }
+  return len;
+}
+
+/** A line of the trailer block: a trailer, or a line git keeps as it is (`token` null). */
+interface BlockItem {
+  token: string | null;
+  value: string;
+}
+
+/** The block's lines as `trailer_info_get` and `process_input_file` read them. */
+function blockItems(block: string): BlockItem[] {
+  const lines: string[] = [];
+  let continues = -1;
+  for (let at = 0; at < block.length; ) {
+    const end = nextLine(block, at);
+    const line = block.slice(at, end);
+    at = end;
+    if (continues !== -1 && isSpace(line[0])) {
+      lines[continues] += line;
+      continue;
+    }
+    lines.push(line);
+    continues = findSeparator(line, 0) >= 1 ? lines.length - 1 : -1;
+  }
+  const items: BlockItem[] = [];
+  for (const line of lines) {
+    if (line[0] === COMMENT) continue;
+    const separator = findSeparator(line, 0);
+    if (separator >= 1) {
+      items.push({ token: trimSpace(line.slice(0, separator)), value: trimSpace(line.slice(separator + 1)) });
+    } else {
+      items.push({ token: null, value: line.endsWith("\n") ? line.slice(0, -1) : line });
+    }
+  }
+  return items;
+}
+
+/** A token's length without the non-alphanumerics at its end. */
+function tokenLength(token: string): number {
+  let len = token.length;
+  while (len > 0 && !isAlnum(token[len - 1])) len--;
+  return len;
+}
+
+/** `same_token` and `same_value`: tokens compared over the shorter one, both without case. */
+function sameTrailer(item: BlockItem, token: string, value: string): boolean {
+  if (item.token === null) return false;
+  const len = Math.min(tokenLength(item.token), tokenLength(token));
+  return (
+    foldCase(item.token.slice(0, len)) === foldCase(token.slice(0, len)) &&
+    foldCase(item.value) === foldCase(value)
+  );
+}
+
+/**
+ * `message` with `trailers` added, exactly as `git interpret-trailers
+ * --no-divider --trailer <t>...` adds them in a repository with no `trailer.*`
+ * configuration: into the message's own trailer block when its last paragraph
+ * is one (git re-writes that block's lines as `<token>: <value>`), else as a
+ * new paragraph; and a trailer the block's last line already is, compared
+ * without case, is not added a second time.
+ *
+ * The stamp needs git's placement and not a paragraph of its own, because an
+ * agent's commit usually ends in a trailer block already (`Co-Authored-By`),
+ * and a second paragraph under it would leave the agent's lines out of what
+ * `git log --format=%(trailers)` and a forge read.
+ *
+ * Text after a NUL is carried over and not read, as git's C strings do.
+ */
+export function addTrailers(message: string, trailers: readonly Trailer[]): string {
+  for (const [token, value] of trailers) {
+    // `trailersFor` builds every one of these, so a token git would split
+    // elsewhere, or a value that would start a second line, is a bug here.
+    if (!/^[A-Za-z0-9-]+$/.test(token) || value !== trimSpace(value) || value.includes("\n")) {
+      throw new Error(`${JSON.stringify(`${token}: ${value}`)} cannot be added as one trailer line`);
+    }
+  }
+  const nul = message.indexOf("\0");
+  const read = nul === -1 ? message : message.slice(0, nul);
+  const end = trailerEnd(read);
+  const start = trailerStart(read, end);
+  const items = blockItems(read.slice(start, end));
+  for (const [token, value] of trailers) {
+    const last = items[items.length - 1];
+    if (last && sameTrailer(last, token, value)) continue;
+    items.push({ token, value });
+  }
+  const lastBefore = lastLine(read, start);
+  const blankBefore = lastBefore >= 0 && isBlankLine(read, lastBefore);
+  const block = items.map((item) => (item.token === null ? item.value : `${item.token}: ${item.value}`) + "\n");
+  return read.slice(0, start) + (blankBefore ? "" : "\n") + block.join("") + message.slice(end);
 }
 
 /**
@@ -292,7 +535,7 @@ export async function stampBranchCommits(opts: {
   for (const sha of order) {
     // Ahead of the children rather than only ahead of `commit-tree`: a link
     // planted while the previous commit was being made would otherwise have
-    // `cat-file` and `interpret-trailers` read through it first.
+    // `cat-file` read through it first.
     const goneBeforeRead = opts.refuseWrite();
     if (goneBeforeRead !== null) return { ok: false, reason: goneBeforeRead };
     const object = await git(cwd, ["cat-file", "commit", sha], { trim: false });
@@ -305,24 +548,18 @@ export async function stampBranchCommits(opts: {
 
     const needsStamp = !hasRunTrailer(commit.message);
     if (!needsStamp && !moved) continue;
-    let message = commit.message;
-    if (needsStamp) {
-      const added = await git(cwd, ["interpret-trailers", "--no-divider", ...trailerFlags(trailers)], {
-        trim: false,
-        input: commit.message,
-      });
-      if (!added.ok) return { ok: false, reason: `git interpret-trailers failed: ${added.stderr.split("\n")[0]}` };
-      message = added.stdout;
-      stamped += 1;
-    }
+    // Added here and not by `git interpret-trailers`, which runs every
+    // `trailer.<x>.command` the repository's config names (`addTrailers`).
+    const message = needsStamp ? addTrailers(commit.message, trailers) : commit.message;
+    if (needsStamp) stamped += 1;
 
     const author = identityEnv("AUTHOR", commit.author);
     const committer = identityEnv("COMMITTER", commit.committer);
     if (!author || !committer) {
       return { ok: false, reason: `commit ${sha.slice(0, 12)} has an identity that cannot be carried over` };
     }
-    // `interpret-trailers` was awaited since the check at the top of the loop,
-    // and `commit-tree` writes its object into whatever repository `cwd` names.
+    // `cat-file` was awaited since the check at the top of the loop, and
+    // `commit-tree` writes its object into whatever repository `cwd` names.
     const goneBeforeWrite = opts.refuseWrite();
     if (goneBeforeWrite !== null) return { ok: false, reason: goneBeforeWrite };
     const made = await git(
