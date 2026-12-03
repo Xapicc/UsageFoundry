@@ -72,6 +72,7 @@ Units that are about no test file in the tree:
 | `authGuard.test.ts` |  |
 | `config.test.ts` |  |
 | `configCheck.test.ts` |  |
+| `FirstRun.test.tsx` |  |
 | `credential-audit.test.ts` |  |
 | `requestLog.test.ts` |  |
 | `sessionToken.test.ts` |  |
@@ -101,6 +102,7 @@ Units that are about no test file in the tree:
 |---|---|
 | `claudeAuth.test.ts` |  |
 | `codexAuth.test.ts` |  |
+| `src/app/api/runs/claudeSignedOut.test.ts` |  |
 
 ## [The health and status routes](testing/health-and-status-routes.md)
 
@@ -120,8 +122,19 @@ Units that are about no test file in the tree:
 
 | Test file | Also in |
 |---|---|
+| `deployment.test.ts` | [build-context], [stacks], [token-economizer] |
+
+## [The image's build context](testing/image-build-context.md)
+
+| Test file | Also in |
+|---|---|
+| `deployment.test.ts` | [container], [stacks], [token-economizer] |
+
+## [Backups and restore](testing/backup-and-restore.md)
+
+| Test file | Also in |
+|---|---|
 | `backupRestore.test.ts` |  |
-| `deployment.test.ts` | [stacks], [token-economizer] |
 
 ## [The knowledge vault reader, vault skill and graph view](testing/knowledge-vault-and-graph.md)
 
@@ -132,7 +145,7 @@ Units that are about no test file in the tree:
 | `knowledge.test.ts` |  |
 | `knowledgeGraph.test.ts` | [harnesses] |
 | `vaultPointer.test.ts` |  |
-| `vaultPointerCredentialSpawn.test.ts` |  |
+| `vaultPointerCredentialSpawn.test.ts` | [cycle] |
 | `vaultSkill.test.ts` |  |
 
 ## [Dreaming](testing/dreaming.md)
@@ -233,6 +246,8 @@ Units that are about no test file in the tree:
 [bodies]: testing/request-bodies-settings-and-run-streams.md
 [edges]: testing/dependency-edges-and-rivals.md
 [token-economizer]: testing/token-economizer.md
+[container]: testing/container-and-deployment.md
+[build-context]: testing/image-build-context.md
 [pricing]: testing/pricing-and-models.md
 [landing]: testing/landing-and-delivery.md
 [sandbox]: testing/sandbox-and-read-guard.md

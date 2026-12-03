@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 // Relative, not "@/…" — see the note in the login route.
 import { AUTH_TOKEN, COOKIE_SECURE, authEnabled } from "../../../lib/config";
-import { isJsonObject } from "../../../lib/http";
+import { MAX_CREDENTIAL_BODY_BYTES, isJsonObject, readCappedBody } from "../../../lib/http";
 import { bearerGuessMatches } from "../../../lib/loginAttempts";
 import { recordDurableMutation } from "../../../lib/requestLog";
 import { revokeAllSessions, revokeSession } from "../../../lib/sessions";
@@ -61,12 +61,31 @@ export const dynamic = "force-dynamic";
  * browsers"; it is not yet the right button for "a cookie got out".
  */
 export async function POST(req: Request) {
+  // Capped at the read, before anything else is looked at: this path is exempt
+  // from the edge gate, and `req.json()` buffered whatever an anonymous caller
+  // sent. Past the cap is refused rather than read as no options, because no
+  // page of this app sends one and answering it as a sign-out would tell a
+  // caller who asked for `all` that it had happened. Nothing durable is written
+  // above this line, for the exempted-path rule below.
+  const read = await readCappedBody(req, MAX_CREDENTIAL_BODY_BYTES);
+  if (!read.ok) {
+    return NextResponse.json(
+      { error: "Payload too large", limitBytes: MAX_CREDENTIAL_BODY_BYTES },
+      { status: 413 },
+    );
+  }
+
   // No body is the ordinary sign-out, not a malformed one, so this does not go
   // through `readJsonObject`. A body that is not an object asks for no options
   // either: only `all: true` widens what this does, and `null` used to throw
   // before the cookie was cleared — a 500 and a stack trace for anyone who can
   // reach the port, and a sign-out that never happened.
-  const parsed: unknown = await req.json().catch(() => ({}));
+  let parsed: unknown = {};
+  try {
+    if (read.text) parsed = JSON.parse(read.text);
+  } catch {
+    // Not JSON is no options, as above.
+  }
   const body = isJsonObject(parsed) ? parsed : {};
 
   if (authEnabled()) {

@@ -26,7 +26,7 @@ import {
   type SubagentFold,
 } from "./liveSubagents";
 import type { LiveSubagentsDTO, RunToolActivityDTO } from "./apiTypes";
-import { bus, emit, log, noteUnknownStreamEvent } from "./runEvents";
+import { bus, emit, log, noteUnknownStreamEvent, parseStreamEvent } from "./runEvents";
 
 /**
  * What a hook printed on stdout, trimmed, and that parsed when it is a JSON
@@ -755,13 +755,8 @@ function handleStreamLine(
   acc: IterationResult,
   onSession: (sessionId: string) => void,
 ) {
-  let ev: Record<string, unknown>;
-  try {
-    ev = JSON.parse(line);
-  } catch {
-    log(runId, line, { stream: "stdout" });
-    return;
-  }
+  const ev = parseStreamEvent(runId, line);
+  if (ev === null) return;
 
   const type = String(ev.type ?? "");
 

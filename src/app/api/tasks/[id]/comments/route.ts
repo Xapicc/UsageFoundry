@@ -6,7 +6,7 @@ import {
 } from "../../../../../lib/taskComments";
 import { getTask, type TaskActor } from "../../../../../lib/tasks";
 import { auditMutation } from "../../../../../lib/requestLog";
-import { jsonMaybeGzipped } from "../../../../../lib/http";
+import { jsonNoStore } from "../../../../../lib/http";
 import { MAX_TASK_COMMENTS, type TaskCommentListDTO } from "../../../../../lib/apiTypes";
 
 export const runtime = "nodejs";
@@ -53,10 +53,7 @@ export async function GET(req: Request, ctx: Ctx) {
     total: thread.total,
     limit: thread.limit,
   };
-  // Gzipped rather than plain for the board listing's reason: a thread is prose
-  // and nothing here clips a note. `Cache-Control` at the call site, since the
-  // helper knows nothing about caching.
-  return jsonMaybeGzipped(req, body, { headers: { "Cache-Control": "no-store" } });
+  return jsonNoStore(body);
 }
 
 /**

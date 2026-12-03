@@ -3,7 +3,7 @@ import path from "node:path";
 import { githubTokenFor, type GithubTokenScope } from "./config";
 import { db } from "./db";
 import { parseRemote, redactUrl, type Remote } from "./delivery";
-import { git } from "./git";
+import { git, URL_READ_TOKEN } from "./git";
 import { jsonKind } from "./http";
 import {
   branchOwnerOf,
@@ -242,7 +242,7 @@ interface Upstream {
  * placeholder stands in and the real one stays off a call that needs none.
  */
 function urlReadEnv(): Record<string, string> {
-  return githubEnv("placeholder-not-a-credential");
+  return githubEnv(URL_READ_TOKEN);
 }
 
 /**

@@ -1,7 +1,13 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { WORKSPACE_MOUNTS, type WorkspaceMount } from "./config";
-import { activeRuns, conflictKey, overlaps, workDirOf } from "./orchestrator";
+import {
+  activeRuns,
+  checkoutStoreUnignored,
+  conflictKey,
+  overlaps,
+  workDirOf,
+} from "./orchestrator";
 import { git } from "./git";
 import type { WorkspaceFolderDTO, WorkspaceMountDTO } from "./apiTypes";
 
@@ -133,6 +139,13 @@ export async function scanWorkspace(): Promise<WorkspaceScan> {
 
     if (available) await scan(mount, mount.path, 1, count);
 
+    const isGitRepo = available
+      ? await fs
+          .stat(path.join(mount.path, ".git"))
+          .then(() => true)
+          .catch(() => false)
+      : undefined;
+
     mounts.push({
       id: mount.id,
       label: mount.label,
@@ -143,12 +156,16 @@ export async function scanWorkspace(): Promise<WorkspaceScan> {
       truncated: count.n >= MAX_FOLDERS_PER_MOUNT,
       // The same test the walk puts to a folder. `probeIsolation` still decides,
       // and refuses a mount-root repository that does not ignore the store.
-      ...(available
+      ...(isGitRepo === undefined ? {} : { isGitRepo }),
+      // That refusal asked ahead of the run, with the probe's own test, so the
+      // form can say a checkout of its own is not what this run will get —
+      // on the root or on any repository below it. Real path for the reason
+      // the probe takes `realMountPath`: git answers with one.
+      ...(isGitRepo
         ? {
-            isGitRepo: await fs
-              .stat(path.join(mount.path, ".git"))
-              .then(() => true)
-              .catch(() => false),
+            checkoutStoreUnignored: checkoutStoreUnignored(
+              await fs.realpath(mount.path).catch(() => mount.path),
+            ),
           }
         : {}),
       // A run started on the mount root overlaps every folder beneath it, so

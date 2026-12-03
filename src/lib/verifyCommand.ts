@@ -12,6 +12,13 @@
 /** Characters that only mean anything to a shell. Refused, never escaped. */
 const SHELL_METACHARACTERS = /[;&|<>$`(){}[\]!#*?~\n\r\\]/;
 
+/**
+ * Quotes, refused apart from the rest because their refusal needs its own
+ * reason. Nothing here implements quoting: the argv is the line split on
+ * whitespace, so a quote would reach the program as part of an argument.
+ */
+const QUOTES = /["']/;
+
 export type VerifyCommand =
   | { ok: true; argv: string[] }
   | { ok: false; reason: string };
@@ -33,6 +40,14 @@ export function parseVerifyCommand(raw: string): VerifyCommand {
       reason:
         "a verify command is argv, never a shell line — remove the shell " +
         "characters, or put them in a script and name the script here",
+    };
+  }
+  if (QUOTES.test(text)) {
+    return {
+      ok: false,
+      reason:
+        "quotes would reach the program as typed, since there is no shell " +
+        "to strip them — remove them, or name a script that runs the command",
     };
   }
   const argv = text.split(/\s+/).filter(Boolean);
