@@ -127,6 +127,10 @@ describe("checkConfig", () => {
     assert.equal(problems[0].severity, "refuse");
     assert.match(problems[0].message, /EACCES/);
     assert.match(problems[0].message, /uid 1001/);
+    // Audit L63: it sent the operator to `UF_UID`, which since the uid split
+    // names only the agents. The server writes `/data` as root.
+    assert.doesNotMatch(problems[0].message, /set UF_UID/);
+    assert.match(problems[0].message, /runs as root/);
   });
 
   it("reports a mount that is not a directory, and only warns about it", () => {
@@ -167,6 +171,10 @@ describe("checkConfig", () => {
     assert.equal(of(problems, "CLAUDE_HOME").length, 1);
     assert.equal(problems[0].severity, "warn");
     assert.match(problems[0].message, /projects\//);
+    // Audit L65: compose pins CLAUDE_HOME, so the warning names what decides
+    // the mount behind it.
+    assert.match(problems[0].message, /UF_CLAUDE_DIR/);
+    assert.match(problems[0].message, /docker compose up -d/);
   });
 
   it("warns once for a CLAUDE_HOME that is not there at all", () => {
@@ -181,6 +189,7 @@ describe("checkConfig", () => {
     );
     assert.equal(problems.length, 1);
     assert.equal(problems[0].severity, "warn");
+    assert.match(problems[0].message, /UF_CLAUDE_DIR/);
   });
 
   it("warns about an explicitly blank variable, and never twice about DATA_DIR", () => {

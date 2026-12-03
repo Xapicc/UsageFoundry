@@ -14,7 +14,7 @@
 
 import { CheckoutState, DIRT_NAMED, LandAsker, LandOutcome, NO_CLOCK, alreadyOnTargetRefusal, askingBeforeEachChild, blankedDriverLine, branchChain, chainBlocker, chainRuns, checkHoldsSlot, checkoutMoved, checkoutMovedRefusal, checkoutMovedSentence, checkoutRefusal, checkoutStateOf, gitFailureLine, isAncestor, isUnmerged, landState, loopRefusal, loopStillRepeating, mergeHeadIn, missingIdentityLine, overBase, parseStatusZ, repoPathFor, repositoryMoved, repositoryMovedSentence, resolutionRowRunning, short, slotMidOperation, squashBase, taskSubject, unsettledBranchRefusal, untrackedAt, untrackedInTheWay, writeMergeTree } from "./landState";
 import fs from "node:fs";
-import { runTrailers, trailerFlags, trailerParagraph, type Trailer } from "./runTrailers";
+import { runTrailers, trailerParagraph, type Trailer } from "./runTrailers";
 import path from "node:path";
 import { addWorktree, git, type GitResult, isSlotDirectory, isStoreDirectory } from "./git";
 import { withRepoAdmin } from "./repoLock";
@@ -286,6 +286,12 @@ export async function mergeIntoCheckout(job: {
     // `--squash` stages the change and stops, and so does a merge applied
     // past a squash. Without this the operator is left holding a staged merge
     // that the app claims to have landed.
+    //
+    // The trailers are the message's last paragraph and never `--trailer`,
+    // which runs the repository's `trailer.<x>.command` (`runTrailers.ts`).
+    // The merge past a squash restates its subject rather than taking
+    // MERGE_MSG, as `openMergePastSquash` does, since only `--trailer` could
+    // add to that file without this server reading it.
     const commit = await git(
       folder,
       strategy === "squash"
@@ -295,9 +301,10 @@ export async function mergeIntoCheckout(job: {
             taskSubject(run),
             "-m",
             `Squashed from ${branch} (UsageFoundry run ${run.id}).`,
-            ...trailerFlags(runTrailers(run, { withModel: true })),
+            "-m",
+            trailerParagraph(runTrailers(run, { withModel: true })),
           ]
-        : ["commit", "--no-edit", ...trailerFlags(mergeTrailers)],
+        : ["commit", "-m", mergeSubject(branch, target), "-m", trailerParagraph(mergeTrailers)],
       { ...NO_CLOCK, stands },
     );
     // A commit the ask refused falls into `unwind` like any other failure, and

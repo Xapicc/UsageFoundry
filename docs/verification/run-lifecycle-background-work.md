@@ -132,6 +132,21 @@
   `killed` and `stopped` states `stoppedTasksNotice` acts on, are still not
   measured on 2.1.319.
 
+- **A process a work cycle leaves in its process group outlived the cycle,
+  and is now ended before the cycle settles, 2026-12-03.** No CLI was
+  involved. The stub was this Node on an inline script, run through
+  `runIteration` inside the agent sandbox with `killProcessGroup` on. It
+  started one grandchild in its own group and wrote the pid to a file. Before
+  the fix: when the stub exited 0 while the grandchild held its stdout, the
+  cycle settled after the two-second grace and the grandchild was still alive.
+  When the grandchild ignored `SIGINT` and `SIGTERM` and a Stop ended the stub,
+  the grandchild was also alive after the cycle returned, because the
+  `SIGTERM` and `SIGKILL` rungs were skipped. After the fix, the grandchild is
+  dead in both cases when `runIteration` returns, and the first case's log
+  names the sweep. These are the two cases under "a work cycle that leaves a
+  process behind" in `cycleDeadline.test.ts`. Caveat: the stub's grandchild
+  stayed in the group. A process that calls `setsid` is not reached.
+
 ## Not yet verified by hand
 
 - **A real, billed cycle with a background sub-agent has not met the ceiling.**
@@ -162,3 +177,14 @@
   `replay.cjs <root> <build> bg`. Expect `task_updated` with `completed`, or
   with `killed` and then `stopped` under a short
   `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`.
+
+- **Whether the pinned Claude Code leaves anything in its process group at a
+  normal exit, or moves a sandboxed command out of it, is unmeasured.** If the
+  CLI's stdio MCP servers or a background shell are still in the group when it
+  exits, the sweep ends them and says so on every cycle's log. If the sandbox
+  starts a command in a session of its own (bubblewrap `--new-session`), the
+  sweep cannot reach that command. Settle in the container, where the CLI's
+  sandbox can start: run a cycle whose agent is asked to start `sleep 300` with
+  `run_in_background`. Before the cycle ends, check
+  `ps -o pid,pgid,sid,args -e | grep 'sleep 300'` against the CLI's pid. After
+  it ends, read the run's log for the sweep's line.

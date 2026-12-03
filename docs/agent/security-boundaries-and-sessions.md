@@ -121,6 +121,12 @@ This page is the second part of the index at [security.md](security.md), which s
 - The session cookie is a handle, and the master token is what it is deliberately not. (was line 31)
 - `/api/operator/mcp` is gated rather than exempted, and grants nothing a bearer does not already hold.
 
+## [An install with no token](security/no-token-installs.md)
+
+- With no token the gate still refuses a change the browser marks as from elsewhere, because that check is about where a request came from and needs no credential.
+- What no origin check can close, which is why the banner names the agents.
+- `Content-Type: application/json` is deliberately not required.
+
 ## [The audit trail](security/audit-trail.md)
 
 - The audit trail is two tables, and which one a line belongs in is decided by what evicts it. (was line 29)

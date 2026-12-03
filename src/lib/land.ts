@@ -42,7 +42,7 @@ import { LAND_SHUTDOWN_REFUSAL, LandStrategy, PASSING_ATTEMPTS, afterPassingRefu
 import { DELIVER_SHUTDOWN_REFUSAL, DELIVER_WITHDRAWN_REFUSAL, ReviewVerifyOutcome, commitToLeave, deliverHoldNow, deliverResolutionRefusal, pushAndOpen, seededForDeliver, verifyRunBranch } from "./landDelivery";
 import { branchInventory, purgeClaimedBranch } from "./landBranches";
 import fs from "node:fs";
-import { runTrailers, trailerFlags } from "./runTrailers";
+import { runTrailers, trailerParagraph } from "./runTrailers";
 import { type DeliveryRequest } from "./delivery";
 import path from "node:path";
 import { git, isSlotDirectory } from "./git";
@@ -548,8 +548,12 @@ async function commitClaimedSlot(
       `Committed from UsageFoundry run ${run.id}.`,
       // The uncommitted work is the run's agent's, so the model that wrote it
       // is named. Dreaming's landing commit is this call (`dreamingLanding.ts`)
-      // and takes its night from the run's origin.
-      ...trailerFlags(runTrailers(run, { withModel: true })),
+      // and takes its night from the run's origin. A paragraph and not
+      // `--trailer`, which runs the repository's `trailer.<x>.command`
+      // (`runTrailers.ts`); the sentence above it is never a trailer block,
+      // so the message is the one `--trailer` wrote.
+      "-m",
+      trailerParagraph(runTrailers(run, { withModel: true })),
     ],
     { ...NO_CLOCK, stands: () => movedBeforeCommit() === null },
   );

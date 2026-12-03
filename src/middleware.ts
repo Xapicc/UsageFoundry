@@ -15,6 +15,8 @@ import { checkBearerAllowed, recordBearerFailure } from "./lib/bearerLimiter";
  * whenever UF_AUTH_TOKEN is set; leaving it unset makes the server refuse to
  * boot unless UF_ALLOW_NO_AUTH=1 says the operator meant it, so an unset token
  * reaching this function is a state somebody chose and every page announces.
+ * Chosen or not, it does not switch off the cross-origin check below: that one
+ * decides where a change came from rather than who sent it, and needs no token.
  *
  * Two credentials, and they are deliberately different things. The bearer
  * header is UF_AUTH_TOKEN itself — what a script presents. The cookie is a
@@ -102,7 +104,21 @@ function crossOriginRefusal(req: NextRequest) {
 
 export async function middleware(req: NextRequest) {
   const token = process.env.UF_AUTH_TOKEN ?? "";
-  if (!token) return NextResponse.next();
+  // No token is no credential, so nothing here can tell the operator from
+  // anything else that reaches the port — the agents this app runs included,
+  // which share its loopback. What is still knowable is what the browser says
+  // about where a change came from, and that is what used to be skipped: this
+  // line returned before the check below ever ran, so a page on another port or
+  // another site could post `text/plain` to `/api/runs` with no preflight and
+  // start a billed run on an install bound to loopback. A change the browser
+  // marks as from elsewhere is refused, on every path, as it is with a token.
+  // One naming no origin at all is let by, unlike on the cookie branch below:
+  // that is the operator's MCP client, a script or a curl, and with no token
+  // there is nothing better for any of them to present.
+  if (!token) {
+    if (changesState(req) && requestSource(req) === "elsewhere") return crossOriginRefusal(req);
+    return NextResponse.next();
+  }
 
   const { pathname } = req.nextUrl;
   // The two credential-free doors refuse only a page the browser says is

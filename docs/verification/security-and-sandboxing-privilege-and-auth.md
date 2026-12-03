@@ -188,3 +188,59 @@
   `usermod -aG node root`, a fresh shell, then
   `node -e 'require("child_process").spawnSync("grep",["^Groups","/proc/self/status"],{uid:1000,gid:1000,stdio:"inherit"})'`.
   An empty `Groups:` confirms the drop.
+
+- **That an agent can read, delete and replace a snapshot in `/backups` is read
+  from the code, 2026-12-03, never measured.** `backup-db.mjs` runs as root and
+  sets no mode, so a snapshot's mode is SQLite's default for a new file under
+  that exec's umask; the directory's owner is the host's. Settle on a stock
+  install with the shipped `./backups`:
+  ```sh
+  docker compose exec usagefoundry node scripts/backup-db.mjs /backups
+  docker compose exec usagefoundry sh -c 'umask; ls -ln /backups'
+  uid=$(docker compose exec -T usagefoundry printenv UF_AGENT_UID)
+  gid=$(docker compose exec -T usagefoundry printenv UF_AGENT_GID)
+  docker compose exec --user "$uid:$gid" usagefoundry sh -c \
+    'f=$(ls -t /backups/usagefoundry-*.db | head -1)
+     test -r "$f" && echo BAD-readable || echo ok-unreadable
+     test -w /backups && echo BAD-dir-writable || echo ok-dir'
+  # the code predicts BAD-readable and BAD-dir-writable: a gap, not a check
+  ```
+
+- **That a Claude work cycle can read the Codex sign-in is read from the code,
+  2026-12-03, never measured.** `codexAuth.ts` has the CLI write
+  `$CODEX_HOME/auth.json` at `0600` as the agent uid, the entrypoint leaves
+  `/home/node/.codex` `1770 0:<agent gid>`, and the managed sandbox policy
+  denies nothing under it. Settle on an install signed in to Codex:
+  ```sh
+  docker compose exec usagefoundry sh -c \
+    'stat -c "%a %u:%g %n" /home/node/.codex /home/node/.codex/auth.json'
+  uid=$(docker compose exec -T usagefoundry printenv UF_AGENT_UID)
+  gid=$(docker compose exec -T usagefoundry printenv UF_AGENT_GID)
+  docker compose exec --user "$uid:$gid" usagefoundry sh -c \
+    'test -r /home/node/.codex/auth.json && echo BAD-readable || echo ok'
+  # the code predicts BAD-readable; then, with UF_SANDBOX=1, a Claude work
+  # cycle told to run `wc -c /home/node/.codex/auth.json` should print a count
+  ```
+
+- **That one work cycle can read a concurrent cycle's GitHub token out of
+  `/proc` is inferred, 2026-12-03.** A same-uid read of another process's
+  `environ` was measured for a local run's sandboxed command
+  ([other-providers-local-pi.md](other-providers-local-pi.md)) and for a Codex
+  cycle ([security-and-sandboxing-codex-project-config.md](security-and-sandboxing-codex-project-config.md)),
+  not for a Claude cycle's `GH_TOKEN`. The kernel's check compares gid as well
+  as uid, which is why the probe takes both. Settle with two runs working at
+  once, in two repositories, at least one of them with a `UF_GITHUB_TOKENS`
+  entry:
+  ```sh
+  uid=$(docker compose exec -T usagefoundry printenv UF_AGENT_UID)
+  gid=$(docker compose exec -T usagefoundry printenv UF_AGENT_GID)
+  docker compose exec --user "$uid:$gid" usagefoundry sh -c '
+    for p in $(pgrep -x claude); do
+      if tr "\0" "\n" < /proc/$p/environ > /dev/null 2>&1; then
+        tr "\0" "\n" < /proc/$p/environ | grep -q "^GH_TOKEN=" &&
+          echo "$p $(readlink /proc/$p/cwd) BAD-token-readable" ||
+          echo "$p readable, no token"
+      else echo "$p ok-unreadable"; fi
+    done'
+  # the code predicts BAD-token-readable for both runs' cycles
+  ```

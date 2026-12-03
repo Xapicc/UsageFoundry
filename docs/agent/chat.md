@@ -14,10 +14,12 @@ The paragraphs themselves live in `docs/agent/chat/`, one topic file per heading
 - The orchestrator chat picks what work to do; something a person wrote picks what an agent may do; a person decides whether it happens.
 - An untemplated proposal's guards are frozen when it is written; a templated one's are read at the click, and the asymmetry is the point.
 - A proposal may name the tasks on the board it is for, and it is the one field that is neither frozen nor a gate.
+- A card's task text is capped, and the card says how much of it is not drawn, because the card is the one place it is read before it is agreed to.
 
 ## [Prompt, agent and order: what a model may write](chat/what-a-model-may-write.md)
 
 - Prompt text is the one half of a run a model may write, and it is written down as an exception rather than absorbed.
+- A template the chat writes is a direct write only while nothing can name it; rewriting one that exists is a card.
 - Who does the work is the third half a model may write, and it is the same act as writing the task.
 - Which CLI runs it is a fourth thing a model may write, and the card is what makes that allowed.
 - The chat's own turn is not started as one, and the asymmetry with an orchestrator block is the whole reason.

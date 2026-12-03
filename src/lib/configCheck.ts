@@ -150,6 +150,22 @@ export function explicitlyBlank(
   return names.filter((n) => env[n] === "");
 }
 
+/**
+ * What an operator changes to point the app at another `~/.claude`.
+ *
+ * Not `CLAUDE_HOME` alone, which is what these warnings used to say: compose
+ * pins it to `/home/node/.claude`, so a container operator was sent to a line
+ * they cannot change. What is mounted there is `${UF_CLAUDE_DIR:-$HOME}/.claude`,
+ * and the directory compose wants is the one *holding* `.claude`, so naming
+ * `.claude` itself mounts an empty `.claude/.claude`.
+ */
+const CLAUDE_DIR_KNOBS =
+  `Under docker compose this path is fixed; what is mounted at it is ` +
+  `UF_CLAUDE_DIR/.claude when .env sets UF_CLAUDE_DIR (the directory holding ` +
+  `.claude, not .claude itself), else the .claude in the home of whoever ran ` +
+  `compose. Change that and run docker compose up -d. Outside a container, ` +
+  `set CLAUDE_HOME.`;
+
 function describe(at: PathProbe): string {
   switch (at.kind) {
     case "dir":
@@ -196,14 +212,20 @@ export function checkConfig(view: ConfigView): ConfigProblem[] {
         `database and the server lock both live there.`,
     });
   } else if (dataDir.write && !dataDir.write.ok) {
+    // Not `UF_UID`, which this used to send the operator to: since the uid split
+    // that names only the agents, and nothing an operator sets decides who owns
+    // the database volume.
     problems.push({
       severity: "refuse",
       variable: "DATA_DIR",
       message:
         `DATA_DIR (${dataDir.path}) is not writable by ${who}: a test write ` +
         `failed with ${dataDir.write.code}. Expected a directory this process ` +
-        `can create files in. On Linux set UF_UID/UF_GID to the owner of the ` +
-        `volume, or hand the volume over — docs/install.md has the command.`,
+        `can create files in. UF_UID does not decide this. In the image the ` +
+        `server runs as root and the entrypoint takes /data back at every ` +
+        `boot, so a failure there is the volume itself: read-only, full, or ` +
+        `on storage that maps root to another user. Outside the image, give ` +
+        `DATA_DIR a directory this user owns.`,
     });
   }
 
@@ -229,7 +251,7 @@ export function checkConfig(view: ConfigView): ConfigProblem[] {
         `CLAUDE_HOME (${home.path}): expected the Claude Code state directory ` +
         `— the one holding projects/ and .credentials.json — found ` +
         `${describe(home.at)}. Every usage figure on the dashboard reads zero ` +
-        `until it names one.`,
+        `until it names one. ${CLAUDE_DIR_KNOBS}`,
     });
   } else if (home.projects.kind !== "dir") {
     problems.push({
@@ -238,8 +260,8 @@ export function checkConfig(view: ConfigView): ConfigProblem[] {
       message:
         `CLAUDE_HOME (${home.path}) has no projects/ directory, so there are ` +
         `no transcripts to read and every usage figure reads zero. That is ` +
-        `correct on a machine that has never run Claude Code, and a mount ` +
-        `pointed one level too high otherwise.`,
+        `correct on a machine that has never run Claude Code, and the wrong ` +
+        `directory mounted otherwise. ${CLAUDE_DIR_KNOBS}`,
     });
   }
 

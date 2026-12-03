@@ -24,12 +24,21 @@ import { dataDirRefusal } from "./serverLock";
 import { installBudgetRefusal } from "./installBudget";
 import { isJsonObject } from "./http";
 import { checkLocalModelServed, getLocalSignIn } from "./localProvider";
-import { getTemplate, type RunTemplate } from "./templates";
+import {
+  getTemplate,
+  normalizeTemplateInput,
+  templateHoldingName,
+  updateTemplate,
+  type RunTemplate,
+  type TemplateInput,
+  type TemplateKnowledge,
+} from "./templates";
 import type { RunProviderDTO } from "./apiTypes";
 import {
   agentDefinition,
   agentKnowledgeOf,
   agentRefusal,
+  currentAgentKnowledge,
   getAgent,
   type RegistryAgent,
 } from "./agents";
@@ -118,8 +127,25 @@ export type QuestionStatus = "pending" | "answered" | "superseded";
  * the `workflow` kind's two decisions two: a graph the chat wrote can never
  * declare an input, so it cannot be saved by one card and started by another
  * with no person having opened it in the editor.
+ *
+ * `template-edit` is the fifth: approving one **rewrites a saved template's**
+ * name, prompt and model. It is a card rather than the direct write it used to
+ * be because a template is read live — every workflow block that names one,
+ * scheduled ones included, starts its next run with whatever the row says — so
+ * a rewrite written straight to the row reached unattended agents with nobody
+ * having read it. The text before and after is frozen on the row, and approval
+ * writes the frozen "after" only while the template still reads as the frozen
+ * "before" (`planTemplateEditProposal`): the card is a diff, and a diff applied
+ * to text the operator was not shown is a change nobody approved. Creating a
+ * template is still a direct write, since nothing can name it until a person
+ * or an approved card does.
  */
-export type ProposalKind = "run" | "workflow" | "schedule" | "workflow-run";
+export type ProposalKind =
+  | "run"
+  | "workflow"
+  | "schedule"
+  | "workflow-run"
+  | "template-edit";
 
 /**
  * "Start this proposal's run after that one's."
@@ -236,6 +262,13 @@ export interface ChatProposalRow {
    * null on every other kind, for `graph`'s reason.
    */
   workflow_run: string | null;
+  /**
+   * A template-edit proposal's template id and its name, prompt and model as
+   * they read when the card was written and as the chat would have them, as
+   * JSON, or null. Read through `proposedTemplateEditOf`; null on every other
+   * kind, for `graph`'s reason.
+   */
+  template_edit: string | null;
   /**
    * The untemplated guard set frozen at proposal time, as JSON, or null.
    *
@@ -389,6 +422,23 @@ export const MAX_QUESTION_CHARS = 2_000;
  * Comfortably more than anybody reads on a button either way.
  */
 export const MAX_CHOICE_CHARS = 150;
+
+/**
+ * How long the text a proposal card shows as its task may be, in UTF-16 code
+ * units (`String.length`): `propose_run`'s `task` and `propose_workflow`'s
+ * `summary`.
+ *
+ * Not a style limit either. The card is the one place a person reads what an
+ * agent will be told before agreeing to it, and that text is the part of a
+ * proposal most likely to carry something the chat read in an issue, a pull
+ * request or a file and passed on. Unbounded, a brief could be any length while
+ * the card showed its first lines and "Approve N" took the rest on trust, so
+ * the place an injected instruction would ride was exactly the place nobody
+ * read. Eight thousand is a few minutes' reading and several times a long
+ * brief; past it, the work is either several proposals or a brief pasting what
+ * the run could read for itself, and the refusal says both.
+ */
+export const MAX_PROPOSAL_TASK_CHARS = 8_000;
 
 /**
  * How many undecided proposals one chat may hold.
@@ -920,6 +970,8 @@ export interface ProposalInput {
    * `proposedWorkflowRunBlob` writes them. Null otherwise.
    */
   workflowRun?: string | null;
+  /** A template-edit proposal's record, as `proposedTemplateEditBlob` writes it. Null otherwise. */
+  templateEdit?: string | null;
 }
 
 export function createProposal(
@@ -951,8 +1003,9 @@ function insertProposal(
       `INSERT INTO chat_proposals
          (id, chat_id, created_at, kind, template_id, agent_id, model, model_note,
           provider, task_ids, title, task, prompt_override, mount_id, folder,
-          spec_id, depends_on, graph, schedule, workflow_run, guards_json, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+          spec_id, depends_on, graph, schedule, workflow_run, template_edit,
+          guards_json, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
     )
     .run(
       id,
@@ -984,6 +1037,7 @@ function insertProposal(
       input.graph ?? null,
       input.schedule ?? null,
       input.workflowRun ?? null,
+      input.templateEdit ?? null,
       // Read here rather than at the click, and read from *settings* rather
       // than from anything on `input`: the card an untemplated proposal draws
       // spells its guards out, so the values it shows and the values the run
@@ -2086,6 +2140,200 @@ export function rejectProposal(id: string): boolean {
   return res.changes > 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* Template rewrites                                                   */
+/* ------------------------------------------------------------------ */
+
+/** The three fields of a template the chat may write, and no fourth. */
+export interface TemplateText {
+  name: string;
+  prompt: string;
+  model: string | null;
+}
+
+/** What a template-edit card froze: which template, as it read, and as it would read. */
+export interface ProposedTemplateEdit {
+  templateId: string;
+  before: TemplateText;
+  after: TemplateText;
+}
+
+export function proposedTemplateEditBlob(edit: ProposedTemplateEdit): string {
+  return JSON.stringify(edit);
+}
+
+/** The three fields as a template holds them now. */
+export function templateTextOf(
+  template: Pick<RunTemplate, "name" | "prompt" | "model">,
+): TemplateText {
+  return { name: template.name, prompt: template.prompt, model: template.model };
+}
+
+function readTemplateText(raw: unknown): TemplateText | null {
+  if (!isJsonObject(raw)) return null;
+  const { name, prompt, model } = raw;
+  if (typeof name !== "string" || typeof prompt !== "string") return null;
+  if (model !== null && typeof model !== "string") return null;
+  return { name, prompt, model };
+}
+
+/**
+ * The column read back, or null.
+ *
+ * Never throws, for `proposalDeps`' reason: a row an older build or a hand
+ * edit left must not be able to 500 the chat page. Null is refused by name at
+ * the click, which is the direction that writes nothing.
+ */
+export function proposedTemplateEditOf(row: {
+  template_edit: string | null;
+}): ProposedTemplateEdit | null {
+  if (!row.template_edit) return null;
+  try {
+    const raw = JSON.parse(row.template_edit) as unknown;
+    if (!isJsonObject(raw) || typeof raw.templateId !== "string") return null;
+    const before = readTemplateText(raw.before);
+    const after = readTemplateText(raw.after);
+    return before && after ? { templateId: raw.templateId, before, after } : null;
+  } catch {
+    return null;
+  }
+}
+
+export type TemplateEditPlan =
+  | { ok: true; templateId: string; name: string; input: TemplateInput }
+  | { ok: false; reason: string };
+
+/**
+ * Whether a template-edit card may be approved now, and the row it writes.
+ *
+ * Pure, and the card's refusal and the click's are both this function, so the
+ * card cannot promise an approval the click then refuses.
+ *
+ * **The "before" is a gate, not a label.** The card shows a template's text
+ * as it read when the chat wrote the card beside the text the chat wants, and
+ * a person approves that difference. A template edited in between — by the
+ * operator on the run form, or by another chat's approved card — makes the
+ * left-hand side false, and writing the right-hand side anyway would replace
+ * text nobody on this card was shown. So it is refused by name rather than
+ * merged or written over: nothing here can know which of the two edits the
+ * operator meant to keep, and a fresh card against the template as it is now
+ * costs one turn.
+ *
+ * Every field the card does not show comes off the row as it stands at the
+ * click, because the card says the guards, the folder and the agent are left
+ * alone and they are the operator's: one they changed while the card waited
+ * is theirs to keep. The result goes through the template door's own
+ * `normalizeTemplateInput`, so what is written is a row the form could save.
+ * The model is not checked against the catalogue here, for `planProposal`'s
+ * reason: it moves cost, the tool checked it when the card was written, and
+ * the workflow door refuses one switched off since in front of the press.
+ */
+export function planTemplateEditProposal(
+  proposal: { template_edit: string | null },
+  template: RunTemplate | null,
+  knowledge: TemplateKnowledge,
+  nameHolder: Pick<RunTemplate, "id"> | null,
+): TemplateEditPlan {
+  const edit = proposedTemplateEditOf(proposal);
+  if (!edit) {
+    return { ok: false, reason: "This proposal's template change could not be read." };
+  }
+  if (!template || template.id !== edit.templateId) {
+    return {
+      ok: false,
+      reason:
+        `The “${edit.before.name}” template has been deleted since this was ` +
+        "proposed, so there is nothing to rewrite.",
+    };
+  }
+  const now = templateTextOf(template);
+  if (
+    now.name !== edit.before.name ||
+    now.prompt !== edit.before.prompt ||
+    now.model !== edit.before.model
+  ) {
+    return {
+      ok: false,
+      reason:
+        `The “${template.name}” template has been edited since this card was ` +
+        "written, so the text the card shows as the template's own is no " +
+        "longer what it says. Nothing was changed; ask the chat to propose " +
+        "the change again against the template as it is now.",
+    };
+  }
+  if (nameHolder) {
+    return {
+      ok: false,
+      reason:
+        `Another template is now called “${edit.after.name}”, so this one ` +
+        "cannot be renamed to it. Nothing was changed.",
+    };
+  }
+  const normalized = normalizeTemplateInput(
+    {
+      name: edit.after.name,
+      prompt: edit.after.prompt,
+      model: edit.after.model,
+      mountId: template.mountId,
+      folder: template.folder,
+      isolate: template.isolate,
+      permissionMode: template.permissionMode,
+      agentId: template.agentId,
+      budget: template.budget,
+    },
+    knowledge,
+  );
+  if (!normalized.ok) return { ok: false, reason: normalized.error };
+  return {
+    ok: true,
+    templateId: template.id,
+    name: normalized.value.name,
+    input: normalized.value,
+  };
+}
+
+export type TemplateEditApproval =
+  | { ok: true; templateId: string; name: string }
+  | { ok: false; reason: string };
+
+/**
+ * Write the text a template-edit card froze onto its template, and record
+ * that it did.
+ *
+ * Synchronous from the read to the write, so nothing can edit the template
+ * between `planTemplateEditProposal` comparing it to the card and
+ * `updateTemplate` replacing it — the comparison is only a gate if no turn of
+ * the event loop separates the two.
+ */
+export function approveTemplateEditProposal(id: string): TemplateEditApproval {
+  const proposal = getProposal(id);
+  if (!proposal) return { ok: false, reason: "No such proposal." };
+  if (proposal.kind !== "template-edit") {
+    return { ok: false, reason: `This proposal is a ${proposal.kind}, not a template rewrite.` };
+  }
+
+  const edit = proposedTemplateEditOf(proposal);
+  const plan = planTemplateEditProposal(
+    proposal,
+    edit ? getTemplate(edit.templateId) : null,
+    { agents: currentAgentKnowledge() },
+    edit ? templateHoldingName(edit.after.name, edit.templateId) : null,
+  );
+  if (!plan.ok) {
+    markProposal(id, "failed", { error: plan.reason });
+    return plan;
+  }
+
+  const saved = updateTemplate(plan.templateId, plan.input);
+  if (!saved) {
+    const reason = "The template was deleted while this was being approved.";
+    markProposal(id, "failed", { error: reason });
+    return { ok: false, reason };
+  }
+  markProposal(id, "approved", {});
+  return { ok: true, templateId: saved.id, name: saved.name };
+}
+
 /** What one click on Approve or Reject did, in the terms the thread records it. */
 export interface DecisionTally {
   action: "approve" | "reject";
@@ -2123,6 +2371,14 @@ export interface DecisionTally {
    */
   startedWorkflows: number;
   /**
+   * The names of the templates template-edit proposals rewrote. Names rather
+   * than a count, unlike its neighbours: a run, a workflow and a schedule each
+   * leave a page behind saying what was approved, and a template's prompt
+   * changing leaves nothing but the template — so the thread is where the
+   * operator later finds which of their templates a chat rewrote, and when.
+   */
+  rewritten: string[];
+  /**
    * Workflow-run proposals `startWorkflow` refused, which are **still
    * pending**. Not in `failed`, whose every member is a card decided for good:
    * nothing was created, and each reason `startWorkflow` gives is one the
@@ -2143,6 +2399,7 @@ const FAILED_VERB: Record<ProposalKind, string> = {
   workflow: "save",
   schedule: "schedule",
   "workflow-run": "start",
+  "template-edit": "rewrite",
 };
 
 /**
@@ -2173,6 +2430,12 @@ export function decisionNote(t: DecisionTally): string {
       ? `Started ${t.startedWorkflows} workflow(s) with the inputs proposed. Each ` +
         "is a press of Run on the workflow as saved, under its own blocks and limits."
       : "",
+    t.rewritten.length > 0
+      ? `Rewrote ${t.rewritten.map((name) => `“${name}”`).join(", ")} as ` +
+        `${t.rewritten.length === 1 ? "its card" : "their cards"} showed. Runs ` +
+        `started from ${t.rewritten.length === 1 ? "it" : "them"} from now on — ` +
+        "workflow blocks and schedules included — begin with the new text."
+      : "",
     t.rejected > 0 ? `Rejected ${t.rejected} proposal(s).` : "",
     ...t.waiting.map(
       (w) =>
@@ -2202,6 +2465,7 @@ export function decisionNote(t: DecisionTally): string {
     t.saved > 0 ||
     t.scheduled > 0 ||
     t.startedWorkflows > 0 ||
+    t.rewritten.length > 0 ||
     t.rejected > 0 ||
     t.failed.length > 0;
   if (!acted && parts.length > 0) {

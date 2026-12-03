@@ -284,6 +284,43 @@ test("a path resolves by its suffix, and an alias resolves last", () => {
   assert.equal(byAlias.resolved, true);
 });
 
+test("a link with a folder in it reaches that folder's note, not a shallower namesake", () => {
+  // The case above names the shallower of its two same-named notes, so it
+  // passed while basename ran first. Here the folder is what picks the deeper
+  // one: tried by basename, `[[Terraform/State]]` reached the root `State.md`,
+  // which moved its edge and backlink onto a note nobody linked and listed the
+  // note it meant as an orphan.
+  const idx = synthetic([
+    { rel: "State.md", raw: "# State" },
+    { rel: "3 Resources/Terraform/State.md", raw: "# Terraform state" },
+    { rel: "Source.md", raw: "See [[Terraform/State]] and [[Terraform/Nothing Yet]]." },
+  ]);
+  const deeper = "note:3 Resources/Terraform/State.md";
+  const shallower = "note:State.md";
+
+  const out = idx.outgoing.get("note:Source.md") ?? [];
+  assert.equal(
+    out.find((e) => e.target === "Terraform/State")?.to,
+    deeper,
+    "a link with a folder reached a root note of the same name",
+  );
+
+  assert.equal(idx.edges.filter((e) => e.to === deeper).length, 1);
+  assert.equal(idx.edges.filter((e) => e.to === shallower).length, 0);
+  assert.equal((idx.backlinks.get(deeper) ?? []).length, 1);
+  assert.equal((idx.backlinks.get(shallower) ?? []).length, 0);
+  assert.equal(idx.nodes.get(deeper)?.inDegree, 1);
+  assert.equal(idx.nodes.get(shallower)?.inDegree, 0);
+
+  const health = knowledgeHealth(idx);
+  assert.deepEqual(health.orphans.map((o) => o.path), ["State.md"]);
+  assert.equal(health.orphanCount, 1);
+  // The order moves a resolved link from one note to another and never turns
+  // a broken one into an edge: a folder no note sits in is still listed.
+  assert.equal(health.brokenLinkCount, 1);
+  assert.deepEqual(health.brokenLinks.map((b) => b.target), ["Terraform/Nothing Yet"]);
+});
+
 test("a filename beats an alias that names something else", () => {
   // The order this pins: were aliases tried first, giving one note an alias
   // equal to another note's filename would silently repoint every link written

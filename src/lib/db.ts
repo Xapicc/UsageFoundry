@@ -1551,6 +1551,19 @@ function migrate(db: Database.Database) {
   addColumn(db, "chat_proposals", "workflow_run", "TEXT");
   addColumn(db, "chat_proposals", "instance_id", "TEXT");
 
+  // A template-edit proposal's template id and its name, prompt and model as
+  // they read when the card was written and as the chat would have them, as
+  // one JSON blob `{templateId, before, after}`. Null on every other kind, for
+  // `graph`'s reason. Both halves are frozen because the card is a diff: the
+  // "after" is exactly what approval writes, and the "before" is what it
+  // requires the template still to say, so a template edited while the card
+  // waited is refused rather than overwritten with text nobody compared it to.
+  // The id is in the blob rather than in `template_id`, which every reader
+  // takes for the template a *run* inherits its guards from.
+  //
+  // Deliberately not in PROPOSAL_BASE_COLUMNS, for `guards_json`' reason above.
+  addColumn(db, "chat_proposals", "template_edit", "TEXT");
+
   // The order a chat's messages were written in, because `ts` does not decide
   // it: `finishTurn` appends the reply, an error and a denial note inside one
   // synchronous block, so they routinely share a millisecond, and the primary

@@ -280,6 +280,93 @@ test("a body that is not an object is a wrong guess, counted as one", async () =
   assert.equal(attempts.loginFailureSummary().failures, failures + 1);
 });
 
+/**
+ * A JSON body `{…prefix, "pad": "aaa…"}` streamed in 16 KiB chunks, carrying
+ * `padBytes` of padding, and a count of the chunks the reader pulled. A stream
+ * rather than a string because that is how an oversized body arrives, and the
+ * count is the only way to see whether the route read it whole.
+ */
+function paddedBody(prefix: Record<string, unknown>, padBytes: number) {
+  const encoder = new TextEncoder();
+  const chunk = new Uint8Array(16 * 1024).fill(0x61);
+  const parts = [encoder.encode(`${JSON.stringify(prefix).slice(0, -1)},"pad":"`)];
+  for (let sent = 0; sent < padBytes; sent += chunk.byteLength) parts.push(chunk);
+  parts.push(encoder.encode(`"}`));
+  let pulled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const next = parts[pulled++];
+      if (next) controller.enqueue(next);
+      else controller.close();
+    },
+  });
+  return { body, pulled: () => pulled, chunks: parts.length };
+}
+
+/** A POST with a streamed body; Node refuses one without `duplex`. */
+const streamedPost = (url: string, headers: Record<string, string>, body: ReadableStream<Uint8Array>) =>
+  new Request(url, { method: "POST", headers, body, duplex: "half" } as RequestInit);
+
+// `req.json()` buffered whatever an unauthenticated caller sent, in the process
+// that runs every agent. Past the cap is the one answer every other caller
+// without the token gets — even carrying the token, because the route stops
+// reading before it could find it.
+test("a sign-in body past the cap is refused at the read, as a wrong guess", async () => {
+  const { MAX_CREDENTIAL_BODY_BYTES } = await import("../../../lib/http");
+  const big = paddedBody({ token: TOKEN }, 4 * MAX_CREDENTIAL_BODY_BYTES);
+
+  const res = await route.POST(
+    streamedPost(
+      "http://localhost/api/login",
+      { "content-type": "application/json", "x-forwarded-for": newSource() },
+      big.body,
+    ),
+  );
+  assert.equal(res.status, 401);
+  assert.deepEqual(await res.json(), { error: "Invalid token" });
+  assert.equal(res.headers.get("set-cookie"), null);
+  // Stopped at the cap, give or take the stream's one chunk of read-ahead.
+  assert.ok(
+    big.pulled() <= MAX_CREDENTIAL_BODY_BYTES / (16 * 1024) + 3,
+    `read ${big.pulled()} of ${big.chunks} chunks of a body it had already refused`,
+  );
+
+  // And a body under the cap still signs in, padding and all.
+  const small = paddedBody({ token: TOKEN }, MAX_CREDENTIAL_BODY_BYTES / 2);
+  const ok = await route.POST(
+    streamedPost(
+      "http://localhost/api/login",
+      { "content-type": "application/json", "x-forwarded-for": newSource() },
+      small.body,
+    ),
+  );
+  assert.equal(ok.status, 200);
+});
+
+test("a sign-out body past the cap is refused at the read, and ends nothing", async () => {
+  const { MAX_CREDENTIAL_BODY_BYTES } = await import("../../../lib/http");
+  const value = cookieValue(setCookie(await post(TOKEN)));
+  const claim = await sessionToken.readSessionCookie(value, TOKEN, Date.now());
+  assert.ok(claim);
+
+  const big = paddedBody({ all: true }, 4 * MAX_CREDENTIAL_BODY_BYTES);
+  const res = await logout.POST(
+    streamedPost(
+      "http://localhost/api/logout",
+      { "content-type": "application/json", cookie: `uf_session=${value}` },
+      big.body,
+    ),
+  );
+  // Not read as "no options": that would be a 200 telling a caller who asked
+  // for `all` that every session had ended.
+  assert.equal(res.status, 413);
+  assert.equal(sessions.getSession(claim.id)?.revokedAt ?? null, null, "a refused sign-out ended a session");
+  assert.ok(
+    big.pulled() <= MAX_CREDENTIAL_BODY_BYTES / (16 * 1024) + 3,
+    `read ${big.pulled()} of ${big.chunks} chunks of a body it had already refused`,
+  );
+});
+
 test("consecutive failures from one source lock it out", async () => {
   const { DEFAULT_LIMITER } = await import("../../../lib/loginLimiter");
   const source = newSource();

@@ -80,16 +80,28 @@ interface ScriptRun {
  * as positional parameters rather than interpolated into the command, since
  * they are `mkdtemp` paths. `ulimit -f` raises `EFBIG` where a full volume
  * raises `ENOSPC`, which is the same unhandled throw out of the same call.
+ * `umask` goes through the same shell, so a case about file modes starts from
+ * the usual 022 rather than whatever this process inherited.
  */
 function runScript(
   script: string,
   args: string[],
-  opts: { fileLimitBlocks?: number } = {},
+  opts: { fileLimitBlocks?: number; umask?: string } = {},
 ): Promise<ScriptRun> {
   let file = process.execPath;
   let argv = [path.join(repoRoot(), "scripts", script), ...args];
+  const steps: string[] = [];
+  const params: string[] = [];
+  if (opts.umask !== undefined) {
+    steps.push('umask "$1"; shift');
+    params.push(opts.umask);
+  }
   if (opts.fileLimitBlocks !== undefined) {
-    argv = ["-c", 'ulimit -f "$1"; shift; exec "$@"', "sh", String(opts.fileLimitBlocks), file, ...argv];
+    steps.push('ulimit -f "$1"; shift');
+    params.push(String(opts.fileLimitBlocks));
+  }
+  if (steps.length > 0) {
+    argv = ["-c", `${steps.join("; ")}; exec "$@"`, "sh", ...params, file, ...argv];
     file = "/bin/sh";
   }
   return new Promise((resolve) => {
@@ -302,6 +314,82 @@ describe("a backup taken while the database is being written", () => {
   });
 });
 
+/**
+ * A database big enough that the backup's `.partial` exists for tens of
+ * milliseconds rather than one: measured 2026-12-03 at about 50 ms for this
+ * 18 MB file, against a directory poll that comes round every few
+ * microseconds.
+ */
+function ballastDatabase(file: string): void {
+  const db = new Database(file);
+  db.exec(
+    "CREATE TABLE runs (id TEXT PRIMARY KEY); CREATE TABLE settings (key TEXT PRIMARY KEY);" +
+      " CREATE TABLE ballast (b BLOB);" +
+      " WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4000)" +
+      " INSERT INTO ballast SELECT randomblob(4096) FROM n",
+  );
+  db.close();
+}
+
+describe("what a backup leaves on disk", () => {
+  it("makes the snapshot 0600 from the first byte of its .partial on", async () => {
+    // A snapshot is the whole database — the local provider's plaintext token
+    // with it — written outside the 0700 `/data`. SQLite creating it gave it
+    // 0644 under the usual umask, and a chmod once it was done would leave the
+    // `.partial` that wide for the whole write, so the partial is watched
+    // while it exists rather than inferred from the file left at the end.
+    const source = path.join(root, "ballast.db");
+    ballastDatabase(source);
+    const dir = path.join(root, "private");
+    fs.mkdirSync(dir, { recursive: true });
+
+    let finished = false;
+    const run = runScript("backup-db.mjs", [dir, "--db", source], { umask: "022" }).then((r) => {
+      finished = true;
+      return r;
+    });
+    const partialModes = new Set<string>();
+    while (!finished) {
+      for (const name of fs.readdirSync(dir)) {
+        // `.partial-journal` too: SQLite writes one beside the partial.
+        if (!name.includes(".partial")) continue;
+        try {
+          partialModes.add((fs.statSync(path.join(dir, name)).mode & 0o777).toString(8));
+        } catch {
+          // Renamed between the listing and the stat.
+        }
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const result = await run;
+    assert.equal(result.code, 0, result.stderr);
+
+    assert.ok(partialModes.size > 0, "the .partial was never seen, so its mode was never checked");
+    assert.deepEqual([...partialModes], ["600"], "the .partial existed with a wider mode");
+    assert.equal((fs.statSync(newestBackup(dir)).mode & 0o777).toString(8), "600");
+  });
+
+  it("deletes its .partial when the write fails part-way", async () => {
+    // A full disk is the usual night this happens on, and the leftover's name
+    // is not one `--keep` matches, so nothing ever removed it: each failure
+    // added another copy of the whole database to the directory.
+    const source = path.join(root, "ballast-for-failure.db");
+    ballastDatabase(source);
+    const dir = path.join(root, "failed");
+    fs.mkdirSync(dir, { recursive: true });
+
+    // 1024 blocks is 512 KB under `dash` and 1 MB under `bash` — part-way
+    // through an 18 MB snapshot under either spelling of a block (see the
+    // interrupted-restore case for why both matter).
+    const backup = await runScript("backup-db.mjs", [dir, "--db", source], { fileLimitBlocks: 1024 });
+
+    assert.equal(backup.code, 1);
+    assert.match(backup.stderr, /could not be written/);
+    assert.match(backup.stderr, /has been deleted/);
+    assert.deepEqual(fs.readdirSync(dir), [], "the failed backup left a file behind");
+  });
+});
+
 describe("restoring", () => {
   it("refuses while a server still holds the data directory", async () => {
     const target = path.join(root, "live", "usagefoundry.db");
@@ -393,6 +481,142 @@ describe("restoring", () => {
       Number(declared[1].replace(/_/g, "")) * Number(declared[2]),
       lockMod.STALE_MS,
       "the restore script and serverLock.ts disagree about when a lock is stale",
+    );
+  });
+
+  it("holds its copies of HEARTBEAT_MS and OBSERVE_MS to serverLock.ts's", () => {
+    // The restore beats `server.lock` at the server's rate and keeps it for an
+    // observation after the swap, so both numbers are copies for `STALE_MS`'s
+    // reason, and a beat slower than a starting server's observation reads to
+    // that server as nobody holding the directory.
+    const source = fs.readFileSync(path.join(repoRoot(), "scripts", "restore-db.mjs"), "utf8");
+    for (const [name, expected] of [
+      ["HEARTBEAT_MS", lockMod.HEARTBEAT_MS],
+      ["OBSERVE_MS", lockMod.OBSERVE_MS],
+    ] as const) {
+      const declared = new RegExp(`^const ${name} = ([\\d_]+);$`, "m").exec(source);
+      assert.ok(declared, `restore-db.mjs no longer declares ${name} where this test can read it`);
+      assert.equal(Number(declared[1].replace(/_/g, "")), expected, `${name} has drifted from serverLock.ts`);
+    }
+  });
+
+  it("holds server.lock as a server would while it swaps the database", async () => {
+    const dir = path.join(root, "claimed");
+    const target = path.join(dir, "usagefoundry.db");
+    seedLiveDatabase(target);
+    const lockFile = path.join(dir, "server.lock");
+    const liveInode = fs.statSync(target).ino;
+
+    // The race this closes: the restore decided "nobody holds it" from one read
+    // and then spent seconds copying and swapping, so a server started in that
+    // time found no lock, claimed the directory, opened the database — and had
+    // it renamed out from under it. Watched from outside, as a starting server
+    // sees it: the lock file and the database's inode, sampled until the
+    // restore exits.
+    let finished = false;
+    const run = runScript("restore-db.mjs", [fixtureBackup, "--db", target]).then((r) => {
+      finished = true;
+      return r;
+    });
+    const samples: { at: number; lock: ReturnType<typeof lockMod.parseLock> }[] = [];
+    let swappedAt: number | null = null;
+    while (!finished) {
+      const at = Date.now();
+      let raw: string | null = null;
+      try {
+        raw = fs.readFileSync(lockFile, "utf8");
+      } catch {
+        // Not there.
+      }
+      samples.push({ at, lock: raw === null ? null : lockMod.parseLock(raw) });
+      try {
+        if (swappedAt === null && fs.statSync(target).ino !== liveInode) swappedAt = at;
+      } catch {
+        // Between the two renames.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const result = await run;
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(stillTheLiveDatabase(target), false, "it did not restore");
+    assert.ok(swappedAt !== null, "the swap was never seen");
+
+    const held = samples.filter((s) => s.lock !== null);
+    assert.ok(held.length > 0, "the restore never wrote server.lock");
+    assert.ok(
+      held.some((s) => s.at < swappedAt!),
+      "the claim was not taken before the database was moved",
+    );
+    for (const { at, lock } of held) {
+      // A starting server's first question, whether or not it can see the
+      // restore's pid: never `claim` while the restore holds the lock.
+      for (const ownerAlive of [true, false]) {
+        assert.notEqual(
+          lockMod.lockVerdict(lock, { pid: process.pid, now: at }, ownerAlive),
+          "claim",
+          `a server starting ${at - samples[0].at}ms in would have taken the directory`,
+        );
+      }
+    }
+    // Its second, for a server that could not see the pid and watched for
+    // OBSERVE_MS from the moment of the swap: the lock must still be there and
+    // have moved, or that server takes the directory with whatever database it
+    // opened before asking.
+    const atSwap = held.filter((s) => s.at <= swappedAt!).at(-1);
+    const afterWatch = held.find((s) => s.at >= swappedAt! + lockMod.OBSERVE_MS);
+    assert.ok(atSwap && afterWatch, "the claim was released within OBSERVE_MS of the swap");
+    assert.ok(lockMod.stillBeating(atSwap.lock!, afterWatch.lock), "the claim stopped beating");
+    assert.equal(fs.existsSync(lockFile), false, "the claim was left behind");
+  });
+
+  it("moves nothing when a server takes the directory during its claim", async () => {
+    const dir = path.join(root, "contested");
+    const target = path.join(dir, "usagefoundry.db");
+    seedLiveDatabase(target);
+    const lockFile = path.join(dir, "server.lock");
+
+    // `server.lock` is written by rename, not created exclusively, so a server
+    // that read the directory as free in the same instant can write its claim
+    // over the restore's. Stood in for by overwriting the restore's lock the
+    // moment it appears and beating it from then on, as that server would.
+    const serverLock = () => {
+      const tmp = `${lockFile}.test.tmp`;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({ pid: process.pid, ownerId: "a-server", startedAt: Date.now(), heartbeatAt: Date.now() }),
+      );
+      fs.renameSync(tmp, lockFile);
+    };
+    let finished = false;
+    const run = runScript("restore-db.mjs", [fixtureBackup, "--db", target]).then((r) => {
+      finished = true;
+      return r;
+    });
+    let beat: NodeJS.Timeout | undefined;
+    while (!finished && beat === undefined) {
+      if (fs.existsSync(lockFile)) {
+        serverLock();
+        beat = setInterval(serverLock, 500);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const result = await run;
+    clearInterval(beat);
+
+    assert.ok(beat !== undefined, "the restore never wrote server.lock");
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stderr, /lost before anything was moved/);
+    assert.match(result.stderr, new RegExp(`a server \\(pid ${process.pid}\\) took it`));
+    assert.ok(stillTheLiveDatabase(target), "the live database was replaced");
+    assert.deepEqual(
+      fs.readdirSync(dir).filter((name) => /\.partial|\.superseded-|\.tmp$/.test(name)),
+      [],
+      "a copy, a moved-aside database or a lock temp file was left behind",
+    );
+    assert.equal(
+      lockMod.parseLock(fs.readFileSync(lockFile, "utf8"))?.ownerId,
+      "a-server",
+      "the restore deleted or overwrote the server's lock",
     );
   });
 

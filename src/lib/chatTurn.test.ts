@@ -529,6 +529,219 @@ describe("a stopped turn's child exiting into the turn that replaced it", () => 
   });
 });
 
+/**
+ * The same corpse as above, reaching the live turn through its events rather
+ * than through its exit. `finishTurn` and the partial writes were latched on
+ * `turn_seq`; what an event can still *do* was not. A stopped child is still
+ * printing for up to eight seconds, and every spend-moving event it prints asks
+ * the install limit again — so a limit tripped inside that window ended the
+ * turn the operator's retry had just claimed, revoked its capability and
+ * signalled its child, with the limit's sentence appended to a turn that never
+ * reached it. And the pacing those events share with the live turn was keyed
+ * on the chat, so the corpse's own writes, refused by the latch, still spent
+ * the live turn's half-second.
+ */
+describe("a stopped turn's child still printing into the turn that replaced it", () => {
+  const realSpawn = childProcess.spawn;
+  const realNow = Date.now;
+  const started: FakeChild[] = [];
+  const tokens: string[] = [];
+  const signalled = new Map<FakeChild, NodeJS.Signals[]>();
+
+  before(() => {
+    childProcess.spawn = (_bin: string, args: string[]) => {
+      const configPath = args[args.indexOf("--mcp-config") + 1];
+      const config = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+        mcpServers: { uf: { headers: { Authorization: string } } };
+      };
+      tokens.push(config.mcpServers.uf.headers.Authorization.replace(/^Bearer /, ""));
+      const signals: NodeJS.Signals[] = [];
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: (sig: NodeJS.Signals) => {
+          signals.push(sig);
+          return true;
+        },
+      }) as FakeChild;
+      signalled.set(child, signals);
+      started.push(child);
+      return child;
+    };
+  });
+
+  after(() => {
+    // Both put back first, for the reason the first suite in this file gives:
+    // a limit or a clock left wrong by a failed assertion is a failure in
+    // every case after this one.
+    Date.now = realNow;
+    settings.saveSettings({ installDailyCostLimitUSD: null });
+    childProcess.spawn = realSpawn;
+    for (const child of started) {
+      if (child.exitCode === null) {
+        child.exitCode = 0;
+        child.emit("close", 0);
+      }
+    }
+  });
+
+  const tick = () => new Promise((r) => setImmediate(r));
+
+  const event = (o: { id: string; text: string }) =>
+    JSON.stringify({
+      type: "assistant",
+      message: {
+        id: o.id,
+        model: "claude-opus-5",
+        content: [{ type: "text", text: o.text }],
+        usage: { input_tokens: 1_000, output_tokens: 100 },
+      },
+    }) + "\n";
+
+  /** Turn one stopped and turn two claimed, with child one still alive. */
+  async function supersededPair() {
+    const row = chat.createChat();
+    const first = await chat.sendChatMessage(row.id, "message one");
+    if (!first.ok) assert.fail(`turn one did not start: ${first.reason}`);
+    const childOne = started[started.length - 1];
+    // Child one's first event, which is what starts its turn's pacing.
+    childOne.stdout.write(event({ id: "one-a", text: "Looking. " }));
+    await tick();
+
+    assert.equal(chat.cancelChatTurn(row.id).ok, true);
+    const second = await chat.sendChatMessage(row.id, "message two");
+    if (!second.ok) assert.fail(`turn two did not start: ${second.reason}`);
+    const childTwo = started[started.length - 1];
+    assert.notEqual(childTwo, childOne, "turn two started no child of its own");
+    return { row, childOne, childTwo, tokenTwo: tokens[tokens.length - 1] };
+  }
+
+  it("cannot end the live turn when the install limit trips", async () => {
+    const { row, childOne, childTwo, tokenTwo } = await supersededPair();
+    const seqTwo = chat.getChat(row.id)?.turn_seq;
+
+    // The limit, reached after turn two was admitted under it — and put back
+    // before any assertion can fail, because the next case starts a turn.
+    settings.saveSettings({ installDailyCostLimitUSD: 1 });
+    dbMod
+      .db()
+      .prepare("INSERT INTO chat_turn_spend (chat_id, ts, cost_usd) VALUES (?, ?, ?)")
+      .run(row.id, realNow(), 5);
+    try {
+      assert.ok(
+        installBudget.installBudgetRefusal(),
+        "the limit must be tripped for this case to mean anything",
+      );
+      // Past the ten seconds a turn waits between asking, so child one's next
+      // spend-moving event is one that asks.
+      Date.now = () => realNow() + 60_000;
+      childOne.stdout.write(event({ id: "one-b", text: "Still going." }));
+      await tick();
+    } finally {
+      Date.now = realNow;
+      settings.saveSettings({ installDailyCostLimitUSD: null });
+      dbMod.db().prepare("DELETE FROM chat_turn_spend WHERE chat_id=?").run(row.id);
+    }
+
+    const live = chat.getChat(row.id);
+    assert.equal(live?.status, "thinking", "the stopped turn's child ended the live turn");
+    assert.equal(live?.turn_seq, seqTwo);
+    assert.deepEqual(
+      chat.subjectForCapability(tokenTwo),
+      { kind: "chat", chatId: row.id },
+      "the live turn's capability was revoked by the stopped turn's child",
+    );
+    assert.deepEqual(signalled.get(childTwo), [], "the live turn's child was signalled");
+    assert.ok(
+      !chat.listMessages(row.id).some((m) => m.text.includes("stopped part-way")),
+      "the limit's sentence was appended to a turn that never reached it",
+    );
+  });
+
+  it("does not spend the live turn's write pacing", async () => {
+    const { row, childOne, childTwo } = await supersededPair();
+
+    // One instant for both events, so the only thing that decides whether the
+    // second is written is whose pacing the first one spent.
+    const frozen = realNow() + 120_000;
+    Date.now = () => frozen;
+    childOne.stdout.write(event({ id: "one-c", text: "from the stopped turn" }));
+    await tick();
+    childTwo.stdout.write(event({ id: "two-a", text: "from the live turn" }));
+    await tick();
+    Date.now = realNow;
+
+    assert.equal(
+      chat.getChat(row.id)?.partial_text,
+      "from the live turn",
+      "the live turn's first event was not written",
+    );
+  });
+});
+
+/**
+ * What a turn that died without a `result` says about why, which is the last
+ * three lines of its stderr. Each chunk used to be kept up to 4 KB from its
+ * *start*, with no bound on the whole: a reason printed at the end of a long
+ * chunk was cut off, and a child warning for an hour left a row error and a
+ * thread note as long as everything it had said.
+ */
+describe("a turn that dies saying why on stderr", () => {
+  const realSpawn = childProcess.spawn;
+  const started: FakeChild[] = [];
+
+  before(() => {
+    childProcess.spawn = () => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: () => true,
+      }) as FakeChild;
+      started.push(child);
+      return child;
+    };
+  });
+
+  after(() => {
+    childProcess.spawn = realSpawn;
+    for (const child of started) {
+      if (child.exitCode === null) {
+        child.exitCode = 0;
+        child.emit("close", 0);
+      }
+    }
+  });
+
+  it("keeps the end of what it said, and only the end", async () => {
+    const row = chat.createChat();
+    const sent = await chat.sendChatMessage(row.id, "propose some work");
+    if (!sent.ok) assert.fail(`the turn did not start: ${sent.reason}`);
+    const child = started[started.length - 1];
+
+    for (let i = 0; i < 30; i++) child.stderr.write("w".repeat(4_096));
+    child.stderr.write(`${"z".repeat(6_000)}\nthe reason it died\n`);
+    await new Promise((r) => setImmediate(r));
+    child.exitCode = 1;
+    child.emit("close", 1);
+    for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+
+    const error = chat.getChat(row.id)?.error ?? "";
+    // Not `assert.match`, whose failure would print the whole error back.
+    assert.ok(
+      error.endsWith("the reason it died"),
+      `the end of the child's stderr was dropped; the error ends "${error.slice(-40)}"`,
+    );
+    assert.ok(
+      error.length <= 4_096,
+      `the row's error is ${error.length} characters of stderr, not its tail`,
+    );
+  });
+});
+
 describe("a turn a restart left mid-flight", () => {
   const realSpawn = childProcess.spawn;
   const open: FakeChild[] = [];

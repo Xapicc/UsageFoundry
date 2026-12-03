@@ -8,7 +8,6 @@ import {
   normalizeAgentInput,
 } from "../../../lib/agents";
 import { auditMutation } from "../../../lib/requestLog";
-import { jsonMaybeGzipped } from "../../../lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,7 +35,7 @@ export const dynamic = "force-dynamic";
  */
 
 export async function GET(req: Request) {
-  return jsonMaybeGzipped(req, {
+  return NextResponse.json({
     agents: listAgents(),
     ambient: listAmbientAgents(),
   });

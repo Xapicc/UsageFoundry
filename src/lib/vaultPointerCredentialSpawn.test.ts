@@ -287,3 +287,102 @@ describe("the credentials resolveVaultPointer hands its children", () => {
     }
   });
 });
+
+/**
+ * A `vault_search.py` that starts a grandchild holding its stdout, writes the
+ * grandchild's pid to `pidFile`, and then either answers and exits or hangs.
+ *
+ * The grandchild ignores `SIGTERM` and gives itself `GRANDCHILD_LIFE_S` as a
+ * backstop, so a failing run does not leak it. `hangs` makes the search itself
+ * outlive the search's 20-second timeout.
+ */
+const GRANDCHILD_LIFE_S = 60;
+function writeLingeringSearch(name: string, pidFile: string, hangs: boolean): string {
+  const script = path.join(root, `${name}.py`);
+  fs.writeFileSync(
+    script,
+    `import json, os, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c",
+    "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(${GRANDCHILD_LIFE_S})"])
+with open(${JSON.stringify(pidFile)}, "w") as f:
+    f.write(str(child.pid))
+if ${hangs ? "True" : "False"}:
+    time.sleep(${GRANDCHILD_LIFE_S})
+print(json.dumps({"hits": [{"path": "notes/credentials.md", "title": "Credentials"}]}), flush=True)
+os._exit(0)
+`,
+  );
+  return script;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * That a search which leaves something holding its pipes cannot hold a run's
+ * start, or a gate slot, past its own deadline.
+ *
+ * `runChild` settled only on `close`, which waits for every process holding
+ * the child's stdout, and its timeout signalled the direct child alone. So a
+ * search whose script left a grandchild behind kept `resolveVaultPointer`
+ * pending for as long as that grandchild lived. The run's first cycle waited
+ * on it, and so did one of the install's two gate slots, which every other
+ * run's start queues on. These are real children for `cycleDeadline.test.ts`'s
+ * reason: what the fault is made of is a pipe and a process group.
+ */
+describe("a vault search that leaves a process holding its output", () => {
+  it("is answered when the search exits, and the process is ended", { timeout: 15_000 }, async () => {
+    const pidFile = path.join(root, "lingering-exits.pid");
+    let grandchild = 0;
+    try {
+      const started = Date.now();
+      const pointer = await vaultPointer.resolveVaultPointer({
+        runId: "run-lingering-search",
+        task: "find the note on credentials",
+        taskTitles: [],
+        vaultRoot: vault(),
+        searchScript: writeLingeringSearch("lingering-exits", pidFile, false),
+      });
+      grandchild = Number(fs.readFileSync(pidFile, "utf8"));
+      assert.equal(pointer.failure, null, `the pointer failed: ${pointer.failure}`);
+      assert.deepEqual(pointer.candidates, ["notes/credentials.md"], "the search's answer was lost");
+      assert.ok(
+        Date.now() - started < 10_000,
+        `the pointer took ${Date.now() - started}ms, waiting on the grandchild rather than the search`,
+      );
+      assert.equal(alive(grandchild), false, "the search's grandchild outlived the search");
+    } finally {
+      if (grandchild && alive(grandchild)) process.kill(grandchild, "SIGKILL");
+    }
+  });
+
+  it("is answered at its timeout when the search hangs, and both are ended", { timeout: 45_000 }, async () => {
+    const pidFile = path.join(root, "lingering-hangs.pid");
+    let grandchild = 0;
+    try {
+      const started = Date.now();
+      const pointer = await vaultPointer.resolveVaultPointer({
+        runId: "run-hung-search",
+        task: "find the note on credentials",
+        taskTitles: [],
+        vaultRoot: vault(),
+        searchScript: writeLingeringSearch("lingering-hangs", pidFile, true),
+      });
+      grandchild = Number(fs.readFileSync(pidFile, "utf8"));
+      assert.match(String(pointer.failure), /gave no answer in 20s/);
+      assert.ok(
+        Date.now() - started < 35_000,
+        `the pointer took ${Date.now() - started}ms against a 20s search timeout`,
+      );
+      assert.equal(alive(grandchild), false, "the hung search's grandchild outlived its timeout");
+    } finally {
+      if (grandchild && alive(grandchild)) process.kill(grandchild, "SIGKILL");
+    }
+  });
+});

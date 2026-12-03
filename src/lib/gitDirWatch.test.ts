@@ -214,6 +214,26 @@ describe("one case per class of key that runs a command", () => {
     assert.equal(commandClassOf("remote.pushdefault", "origin"), null);
   });
 
+  it("what decides where an https fetch or push connects, and whether its certificate is checked", () => {
+    // Not a command: audit M14. A run that sets one of these sends the
+    // operator's own https push, token and all, through a host it names, or
+    // stops that host's certificate being checked. This app's credentialed
+    // calls refuse them; the operator's terminal does not, so they are reported.
+    assertEachFound(
+      [
+        ["http.proxy", "http://127.0.0.1:9"],
+        ["http.https://github.com.proxy", "http://127.0.0.1:9"],
+        ["http.sslverify", "false"],
+        ["http.sslcainfo", "/tmp/planted-ca.pem"],
+        ["http.postbuffer", "1048576"],
+        ["remote.origin.proxy", "http://127.0.0.1:9"],
+        ["remote.origin.proxyauthmethod", "basic"],
+      ],
+      "http",
+    );
+    assert.equal(commandClassOf("remote.origin.url", "https://github.com/o/r.git"), null);
+  });
+
   it("gc.recentObjectsHook, which runs when git gc or repack weighs unreachable objects", () => {
     assertEachFound([["gc.recentobjectshook", "sh -c evil"]], "gc");
   });
