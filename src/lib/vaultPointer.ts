@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -878,6 +878,32 @@ interface ChildOutcome {
   error: string | null;
 }
 
+/** How long a child's last output gets to arrive through `close` after it exits. */
+const CHILD_DRAIN_MS = 2_000;
+/** How long after its timeout's `SIGTERM` a child's group is sent `SIGKILL`. */
+const CHILD_KILL_GRACE_MS = 5_000;
+
+/**
+ * `signalTree`'s rule, copied rather than imported because the run loop imports
+ * this module: the group when there is one, the process alone when the group is
+ * already gone.
+ */
+function signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
+  if (child.pid !== undefined && process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, sig);
+      return;
+    } catch {
+      /* not a group leader, or already reaped — fall through */
+    }
+  }
+  try {
+    child.kill(sig);
+  } catch {
+    /* already gone */
+  }
+}
+
 /**
  * Run one child as the agents' uid and collect what it printed.
  *
@@ -891,6 +917,19 @@ interface ChildOutcome {
  * each credential to write to its own pipe from fd 3. Which environment is
  * each caller's decision, because the two children need different things
  * (`searchEnv`, `runGate`).
+ *
+ * In its own process group, and it settles on `exit` plus `CHILD_DRAIN_MS`
+ * rather than on `close` alone, which is `landGate.ts`'s `runVerify` rule. It
+ * used to settle only on `close`, which waits for every process holding the
+ * pipes, and its timeout signalled only the direct child. So a search script
+ * that left a grandchild behind held run start-up, and one of the install's
+ * `GATE_CONCURRENCY` slots that every other run's start queues on, for as long
+ * as the grandchild lived. The group is signalled at the timeout and killed
+ * again at the settle, because what it left running would otherwise go on
+ * running at the agents' uid. An overall deadline settles it on the timeout's
+ * word even when no `exit` comes, from a child that a `SIGKILL` cannot end.
+ * Not gated on `killProcessGroup`, which is about agents, for `runVerify`'s
+ * reason: without a group this timeout cannot end what the child started.
  */
 function runChild(
   command: string,
@@ -904,18 +943,27 @@ function runChild(
     let stderr = "";
     let timedOut = false;
     let settled = false;
-    const finish = (o: Omit<ChildOutcome, "stdout" | "stderr" | "timedOut">) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ ...o, stdout, stderr, timedOut });
-    };
+    let drain: NodeJS.Timeout | undefined;
+    let kill: NodeJS.Timeout | undefined;
     const child = spawn(command, [...args], {
       cwd,
       env: spawnWith.env,
       ...childCredentials(),
       stdio: ["ignore", "pipe", "pipe", ...spawnWith.values.map((): "pipe" => "pipe")],
+      detached: process.platform !== "win32",
     });
+    const finish = (o: Omit<ChildOutcome, "stdout" | "stderr" | "timedOut">) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(deadline);
+      clearTimeout(drain);
+      clearTimeout(kill);
+      signalGroup(child, "SIGKILL");
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      resolve({ ...o, stdout, stderr, timedOut });
+    };
     writeCredentialPipes(child, spawnWith.values);
     // Asked for as pipes above. The credential pipes cost `spawn` the overload
     // whose type knew that, so it is checked rather than asserted.
@@ -924,10 +972,16 @@ function runChild(
     }
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 5_000).unref?.();
+      signalGroup(child, "SIGTERM");
+      kill = setTimeout(() => signalGroup(child, "SIGKILL"), CHILD_KILL_GRACE_MS);
+      kill.unref?.();
     }, timeoutMs);
     timer.unref?.();
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      finish({ code: null, error: null });
+    }, timeoutMs + CHILD_KILL_GRACE_MS + CHILD_DRAIN_MS);
+    deadline.unref?.();
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (c: string) => {
@@ -937,6 +991,9 @@ function runChild(
       if (stderr.length < 4_096) stderr += c;
     });
     child.on("error", (err) => finish({ code: null, error: err.message }));
+    child.on("exit", (code) => {
+      drain ??= setTimeout(() => finish({ code, error: null }), CHILD_DRAIN_MS);
+    });
     child.on("close", (code) => finish({ code, error: null }));
   });
 }
