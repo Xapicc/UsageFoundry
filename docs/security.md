@@ -452,7 +452,10 @@ on may do nothing whatever. `docs/verification.md` carries what would settle it.
   stopped. A correct token clears both counters.
 - The `uf_session` cookie is a **signed session handle, not the token**: 32
   random bytes naming a row in `auth_sessions`, plus an absolute 24-hour expiry,
-  signed with `UF_AUTH_TOKEN`. It cannot be replayed as a bearer credential, and
+  signed with a key derived from `UF_AUTH_TOKEN` through 600,000 rounds of
+  PBKDF2, so a captured cookie is a slow test of a guessed token rather than a
+  one-HMAC one. A long token is out of reach either way; this is what is left
+  between a cookie and a short one. It cannot be replayed as a bearer credential, and
   **Settings → Sign-in** ends one session or all of them without a restart.
   `Secure` is set whenever the request reached the app over HTTPS
   (`x-forwarded-proto` first, then the URL); `UF_COOKIE_SECURE=1`/`0` overrides
