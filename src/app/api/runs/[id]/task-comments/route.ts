@@ -6,7 +6,7 @@ import {
   newestCommentsForTasks,
   taskCommentDTO,
 } from "@/lib/taskComments";
-import { jsonMaybeGzipped } from "@/lib/http";
+import { jsonNoStore } from "@/lib/http";
 import { MAX_RUN_TASK_NOTES, type RunTaskNotesDTO } from "@/lib/apiTypes";
 
 export const runtime = "nodejs";
@@ -57,8 +57,5 @@ export async function GET(req: Request, ctx: Ctx) {
     total: counts.get(taskId) ?? 0,
   }));
 
-  // Gzipped for the thread route's reason: a note is prose and nothing here
-  // clips one. `Cache-Control` at the call site, since the helper knows nothing
-  // about caching.
-  return jsonMaybeGzipped(req, { tasks }, { headers: { "Cache-Control": "no-store" } });
+  return jsonNoStore({ tasks });
 }

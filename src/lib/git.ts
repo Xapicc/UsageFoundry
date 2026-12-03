@@ -556,6 +556,12 @@ function readFilterProbe(
  *
  * `remote` is not here because `remote rename` and `remote remove` rewrite
  * refs; `needsProbe` lets its two read forms through.
+ *
+ * `interpret-trailers` was here, and is not, because it runs every
+ * `trailer.<x>.command` the repository's config names (audit H1). Nothing in
+ * this app calls it, or hands `commit` a `--trailer`, any more
+ * (`runTrailers.ts`); the probe does not blank those keys, so a call that came
+ * back would pay for a probe and still run the plant.
  */
 const UNPROBED_SUBCOMMANDS = new Set([
   "rev-parse",
@@ -572,7 +578,6 @@ const UNPROBED_SUBCOMMANDS = new Set([
   "config",
   "commit-tree",
   "check-ignore",
-  "interpret-trailers",
   "--version",
 ]);
 
@@ -1476,6 +1481,94 @@ function spawnGitSync(
  * is null and not the probe's status so that no caller reads a probe's exit 1
  * as its own call's answer (`diff --quiet` uses 1 for "differs").
  */
+/**
+ * What a URL read is handed for `GH_TOKEN`: `githubEnv`'s rewrites decide
+ * where a push or fetch goes, and they do not depend on the token, so the real
+ * one stays off a call that never connects (`projects.ts`' `urlReadEnv`,
+ * `landDelivery.ts`' `originPushUrls`). `git()` reads a call carrying any
+ * other token as carrying a credential.
+ */
+export const URL_READ_TOKEN = "placeholder-not-a-credential";
+
+/**
+ * The repository's own keys a call carrying a GitHub credential is refused
+ * under (audit M14).
+ *
+ * `http.proxy`, per URL as `http.<url>.proxy` and per remote as
+ * `remote.<name>.proxy`, sends the https push, fetch or `ls-remote` through a
+ * host the repository names, and `http.sslVerify=false` or an
+ * `http.sslCAInfo` it supplies lets that host read the request, token
+ * included. A work cycle can write every one of them into `.git/config`; on
+ * 2.39.5 a planted `remote.origin.proxy` and `http.https://github.com.proxy`
+ * each sent `CONNECT github.com:443` to a listener the repository named
+ * (measured). The whole `http` section rather than the keys named, because
+ * each has per-URL forms and the section is git's to grow. What that costs is
+ * a harmless key, `http.postBuffer` say, kept in a repository's own config:
+ * the press is refused until it moves to the operator's.
+ *
+ * Only the `local` and `worktree` scopes are the repository's, and a key an
+ * `include.path` there pulls in is reported as `local` (measured, 2.39.5).
+ * `global` and `system` are the operator's, and a proxy configured there is
+ * how a host may have to reach GitHub; `command` is this app's own `-c` and
+ * any `GIT_CONFIG_*` the server inherited. `config` lists all of them
+ * without running anything (`FILTER_PROBE`'s reason), and `--includes` so an
+ * included file is read as git will read it for the call.
+ */
+const REPOSITORY_HTTP_READ = [
+  "config",
+  "-z",
+  "--show-scope",
+  "--show-origin",
+  "--includes",
+  "--get-regexp",
+  "^(http\\..*|remote\\..*\\.(proxy|proxyauthmethod))$",
+];
+
+/** Whether a call's environment hands git a GitHub credential, as `githubEnv` does. */
+function carriesCredential(env: Record<string, string> | undefined): boolean {
+  const token = env?.GH_TOKEN || env?.GITHUB_TOKEN;
+  return Boolean(token) && token !== URL_READ_TOKEN;
+}
+
+/**
+ * Why a call carrying a credential may not run in `cwd`, or null when the
+ * repository's own config sets none of `REPOSITORY_HTTP_READ`'s keys. A read
+ * that fails refuses too, since what it would have said is unknown. One line
+ * with no full stop, because every caller quotes it inside a sentence.
+ */
+async function repositoryHttpRefusal(
+  cwd: string,
+  args: string[],
+  timeoutMs: number | undefined,
+): Promise<string | null> {
+  const { at, gitDir } = leadingOptions(args);
+  const read = await spawnGit(cwd, [...(gitDir ? [gitDir] : []), ...REPOSITORY_HTTP_READ], [], {
+    timeoutMs,
+    trim: false,
+    maxBytes: STEP_MAX_BYTES,
+  });
+  if (read.code === 1 && read.stdout === "") return null;
+  const unread = `git ${args[at]} was not run in ${cwd}, because it carries your GitHub token`;
+  if (read.code !== 0 || read.overflowed) {
+    const said = read.stderr.trim().split("\n")[0] || `exit ${read.code ?? read.signal}`;
+    return `${unread} and the repository's http settings could not be read (${said})`;
+  }
+  const keys = [
+    ...new Set(
+      configRecords(read.stdout)
+        .filter((record) => record.scope === "local" || record.scope === "worktree")
+        .map((record) => record.key),
+    ),
+  ];
+  if (keys.length === 0) return null;
+  return (
+    `${unread} and the repository's own git config sets ${keys.join(", ")}, which can route that ` +
+    "connection through a host the repository names or stop it being checked. Remove " +
+    `${keys.length === 1 ? "it" : "them"} from the repository (git config --show-origin ` +
+    "--get-regexp '^(http|remote)\\.' lists them); the same settings in your global or system git config are honoured"
+  );
+}
+
 export async function git(
   cwd: string,
   args: string[],
@@ -1501,6 +1594,11 @@ export async function git(
      * Nothing here overrides the `-c` flags in
      * `gitArgs`: those go on the command line, which outranks `GIT_CONFIG_*`,
      * so hooks and `core.fsmonitor` stay off however this is filled in.
+     *
+     * A `GH_TOKEN` here other than `URL_READ_TOKEN` makes the call
+     * credentialed, and a credentialed call is refused while the repository's
+     * own config sets an `http.*` key or a remote's `proxy`
+     * (`REPOSITORY_HTTP_READ`), which could hand the token to a host it names.
      */
     env?: Record<string, string>;
     /**
@@ -1572,6 +1670,16 @@ export async function git(
       };
     }
     call = step.value;
+  }
+
+  // Last, so that the only await between the read and the call is the read.
+  // A write in that window is not caught, and no read could catch it.
+  if (carriesCredential(opts.env)) {
+    const refusal = await repositoryHttpRefusal(call.cwd, call.args, opts.timeoutMs);
+    if (refusal !== null) {
+      return { ok: false, stdout: "", stderr: refusal, code: null, overflowed: false, timedOutAfterMs: null };
+    }
+    if (opts.stands && !opts.stands()) return refused();
   }
 
   // `signal` is the probe's to read; the public result has never carried it.

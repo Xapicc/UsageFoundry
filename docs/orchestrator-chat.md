@@ -28,14 +28,19 @@ approved is a gate that gets clicked through.
 **The prompt is the exception, deliberately.** Prompt text is the half of a run
 a model may write. So a proposal can rewrite the template's prompt for that one
 run when the template nearly fits — the card marks it — and `save_template` can
-write a prompt back for reuse. Neither can touch a guard: a new template takes
-your default guard set, and an existing one keeps the guards it already has.
+save a new template for reuse. Rewriting a template you already have is a card
+of its own, showing the template's name, prompt and model as they are and as
+they would be: every workflow that names the template would otherwise start its
+next run with text you never read, scheduled ones included. Approving writes
+exactly what the card shows, and is refused if the template was edited since.
+Neither can touch a guard: a new template takes your default guard set, and an
+existing one keeps the guards it already has.
 
 **It can also pick the model, and that is not a guard.** A proposal can name one
 — `sonnet` for a mechanical sweep, `opus` for something hard — and
-`save_template` can write one onto a template. The card says which, whenever the
-chat named one, because what it displaces is your own default under Settings →
-Run defaults. It moves what the run *costs* and nothing about what it may do:
+`save_template` can name one on a template it saves or proposes rewriting. The
+card says which, whenever the chat named one, because what it displaces is your
+own default under Settings → Run defaults. It moves what the run *costs* and nothing about what it may do:
 the budget, the work-cycle limit, the permission mode and the checkout are still
 yours, and a run's spend lands in the same meters whatever model produced it.
 Where the chat names none, the run takes the template's model, then your

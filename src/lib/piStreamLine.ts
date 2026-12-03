@@ -12,7 +12,7 @@
 
 import type { IterationResult } from "./cycleInvocation";
 import { clipToolInput, toolArgs } from "./logLine";
-import { emit, log, noteUnknownStreamEvent } from "./runEvents";
+import { emit, log, noteUnknownStreamEvent, parseStreamEvent } from "./runEvents";
 import { toolResultText } from "./streamLine";
 
 /**
@@ -50,15 +50,10 @@ function handlePiStreamLine(
   acc: IterationResult,
   onSession: (sessionId: string) => void,
 ) {
-  let ev: Record<string, unknown>;
-  try {
-    ev = JSON.parse(line);
-  } catch {
-    // Pi's stdout is reserved for JSONL (its json.md), so this is the format
-    // moving; the bytes are the only evidence there is.
-    log(runId, line, { stream: "stdout" });
-    return;
-  }
+  // Pi's stdout is reserved for JSONL (its json.md), so a line that is not an
+  // event object is the format moving; the bytes are the only evidence there is.
+  const ev = parseStreamEvent(runId, line);
+  if (ev === null) return;
   const type = String(ev.type ?? "");
   switch (type) {
     case "session": {

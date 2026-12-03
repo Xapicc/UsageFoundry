@@ -7,6 +7,7 @@ import {
   appendMessage,
   approvalGuardWindows,
   approveRunBatch,
+  approveTemplateEditProposal,
   decisionNote,
   localModelRefusal,
   getChat,
@@ -74,6 +75,13 @@ type Ctx = { params: Promise<{ id: string }> };
  * readings it is judged against are fetched before that turn begins. A
  * refusal from `startWorkflow` leaves the card waiting rather than failing
  * it, and `approveWorkflowRunProposal` has why.
+ *
+ * A template-edit proposal is the fifth: approving one rewrites a saved
+ * template's name, prompt and model to the text the card froze, and only
+ * while the template still reads as the card says it does. It claims no folder
+ * and starts nothing, so it is settled with the two kinds that only save —
+ * but what it saves is read live by every workflow block that names that
+ * template, which is why it is a card at all.
  */
 async function postHandler(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
@@ -164,6 +172,7 @@ async function postHandler(req: Request, ctx: Ctx) {
           saved: 0,
           scheduled: 0,
           startedWorkflows: 0,
+          rewritten: [],
           waiting: [],
           decided,
           foreign,
@@ -184,6 +193,7 @@ async function postHandler(req: Request, ctx: Ctx) {
       saved: 0,
       scheduled: 0,
       startedWorkflows: 0,
+      rewritten: [],
       waiting: [],
       decided,
       foreign,
@@ -196,6 +206,7 @@ async function postHandler(req: Request, ctx: Ctx) {
       saved: [],
       scheduled: [],
       startedWorkflows: [],
+      rewritten: [],
       waiting: [],
       chat: chatDTO(getChat(id)!),
     });
@@ -267,6 +278,15 @@ async function postHandler(req: Request, ctx: Ctx) {
     else failed.push({ title: proposal.title, reason: res.reason, kind: "schedule" });
   }
 
+  const rewritten: Array<{ templateId: string; name: string }> = [];
+  for (const pid of targets) {
+    const proposal = getProposal(pid);
+    if (proposal?.kind !== "template-edit") continue;
+    const res = approveTemplateEditProposal(pid);
+    if (res.ok) rewritten.push({ templateId: res.templateId, name: res.name });
+    else failed.push({ title: proposal.title, reason: res.reason, kind: "template-edit" });
+  }
+
   // Runs are admitted or queued by `createRun`; this is what starts whatever
   // the last approval made startable, exactly as `POST /api/runs` relies on.
   if (batch.started.length > 0) promoteQueued();
@@ -282,6 +302,7 @@ async function postHandler(req: Request, ctx: Ctx) {
     saved: saved.length,
     scheduled: scheduled.length,
     startedWorkflows: startedWorkflows.length,
+    rewritten: rewritten.map((r) => r.name),
     waiting,
     decided,
     foreign,
@@ -298,7 +319,8 @@ async function postHandler(req: Request, ctx: Ctx) {
     failed.length +
     saved.length +
     scheduled.length +
-    startedWorkflows.length;
+    startedWorkflows.length +
+    rewritten.length;
   if (actedOn === 0 && waiting.length > 0) {
     return NextResponse.json({ error: note }, { status: 400 });
   }
@@ -312,6 +334,7 @@ async function postHandler(req: Request, ctx: Ctx) {
     saved,
     scheduled,
     startedWorkflows,
+    rewritten,
     waiting,
     chat: chatDTO(getChat(id)!),
   });

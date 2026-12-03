@@ -21,7 +21,6 @@ import { budgetNumberRefusal, normalizePolicy, policyNumberRefusal } from "../..
 import {
   isJsonObject,
   jsonKind,
-  jsonMaybeGzipped,
   notStringRefusal,
   optionalObjectField,
   optionalStringField,
@@ -134,7 +133,7 @@ function nonDefaultKeys(settings: Settings): string[] {
 
 export async function GET(req: Request) {
   const settings = getSettings();
-  return jsonMaybeGzipped(req, {
+  return NextResponse.json({
     settings,
     // A third top-level field rather than a member of `env`: that object is
     // about the environment the container was given, and this is about the

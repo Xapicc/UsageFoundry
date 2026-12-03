@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 // rewrites the path alias at runtime, so a module a test loads has to import
 // the way src/lib and the chat route already do.
 import { AUTH_TOKEN, COOKIE_SECURE, authEnabled } from "../../../lib/config";
-import { isJsonObject } from "../../../lib/http";
+import { MAX_CREDENTIAL_BODY_BYTES, isJsonObject, readCappedBody } from "../../../lib/http";
 import { clearLoginFailures, reserveLoginAttempt } from "../../../lib/loginAttempts";
 import { opsLog } from "../../../lib/ops";
 import { auditMutation, sourceAddress } from "../../../lib/requestLog";
@@ -117,7 +117,10 @@ export async function POST(req: Request): Promise<Response> {
   // answers every caller without the token the same way, and a second refusal
   // would be a second answer to learn from. `null` used to throw here, which
   // was a 500 and a stack trace in the log for anyone who can reach the port.
-  const parsed: unknown = await req.json().catch(() => ({}));
+  // A body past the cap is the same wrong guess, refused at the read: this was
+  // `req.json()`, which buffered whatever an unauthenticated caller sent.
+  const body = await readCappedBody(req, MAX_CREDENTIAL_BODY_BYTES);
+  const parsed: unknown = body.ok ? parseOrNothing(body.text) : undefined;
   const offered = isJsonObject(parsed) ? parsed.token : undefined;
   if (!tokenMatches(offered)) {
     // Uniform delay keeps a wrong token from being distinguishable by timing.
@@ -129,6 +132,15 @@ export async function POST(req: Request): Promise<Response> {
 
   clearLoginFailures(source);
   return auditMutation(signIn)(req);
+}
+
+/** A body's JSON value, or undefined for text that does not parse. */
+function parseOrNothing(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 /** The refusal's trace, on the one channel nothing caps. Never the body. */
