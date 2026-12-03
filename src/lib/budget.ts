@@ -34,11 +34,13 @@ import { isJsonObject } from "./http";
  *   the *fallback* source. The window fractions prefer the provider's own
  *   percentage (`planUsage.ts`), which is cached: five minutes in the ordinary
  *   case, and up to an hour while requests are being refused. What keeps that
- *   from being the guard's real resolution is that `guardFraction` also takes
- *   the derived reading, recomputed from the transcripts on every check, and
- *   uses whichever is worse — so locally observed spend inside a refresh
- *   interval still moves the number a run is stopped on, wherever a ceiling is
- *   configured for it to be measured against. A verdict reached on a reading
+ *   from being the guard's real resolution is that `guardFraction` carries the
+ *   percentage forward by the spend the transcripts show since it was fetched,
+ *   recomputed on every check (`planFractionCarriedForward` in `windows.ts`) —
+ *   so locally observed spend inside a refresh interval still moves the number
+ *   a run is stopped on, with no configured ceiling involved. It needs spend
+ *   from before the fetch to convert at, so a window with none holds the
+ *   provider's figure until the next refresh. A verdict reached on a reading
  *   older than `STALE_PLAN_READING_MS` says so in as many words.
  * - `live-resume` is `live`, except that the one rule which comes back on its
  *   own — the 5-hour window — parks the run instead of ending it.

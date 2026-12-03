@@ -10,7 +10,9 @@ import { describe, it } from "node:test";
  * indexes outside them, `docs/verification.md`'s index of per-area files, held
  * against the directory it indexes, the testing index's "Also in" cells, held
  * against the topic files they cite, and the `docs/agent/<area>.md` indexes,
- * held against the leads of the topic files they list.
+ * held against the leads of the topic files they list. And one definition: the
+ * line `makeWindow` assigns `guardFraction` on, which the budgets and metering
+ * documents quote and which is held against the code character for character.
  *
  * Not pure functions, and they earn a place here on the grounds the rest of
  * this suite exists for: the failure is silent. A claim decays the moment
@@ -799,4 +801,69 @@ describe("docs/agent's indexes", () => {
       `docs/agent/<area>.md is an index that lists every rule in the area by its lead claim (CLAUDE.md):\n  ${problems.join("\n  ")}\n  Add the line to the section, opening it with the lead as the topic file words it, in the file's order.\n  This case reads the leads out of the topic files, so editing the assertion instead fixes nothing.`,
     );
   });
+});
+
+describe("the guard's one-line definition in docs/agent/budgets-and-guards and metering", () => {
+  // Both documents quote the line rather than paraphrase it because the
+  // paraphrase is what drifted: from c54825f2 (2026-08-15) the doc an editor of
+  // `budget.ts` is routed to went on saying `guardFraction` took the worse of
+  // the provider's percentage and the derived reading, after that form had been
+  // removed for reading 2.4x to 24x high, and nothing failed. A quoted line can
+  // be held against the code; a paraphrase cannot.
+  const pattern = /`guardFraction = ([^`]+)`/;
+
+  /** Whitespace and trailing commas are formatting, not a change of meaning. */
+  function compact(expression: string): string {
+    return expression.replace(/\s+/g, "").replace(/,\)/g, ")");
+  }
+
+  /** From `from` to the comma or closing bracket that ends a property's value. */
+  function valueAt(text: string, from: number): string {
+    let depth = 0;
+    for (let i = from; i < text.length; i++) {
+      const c = text[i];
+      if ("([{".includes(c)) depth += 1;
+      else if (")]}".includes(c)) {
+        if (depth === 0) return text.slice(from, i);
+        depth -= 1;
+      } else if (c === "," && depth === 0) return text.slice(from, i);
+    }
+    return text.slice(from);
+  }
+
+  /**
+   * What `makeWindow` assigns to `guardFraction` in its last return — the
+   * branch for a window the provider answered for. Comments are dropped first
+   * because the one above the property names `derived.guardFraction` in prose.
+   */
+  function providerBranchGuard(): string {
+    const source = read("src/lib/windows.ts");
+    const start = source.indexOf("\nfunction makeWindow(");
+    assert.ok(start !== -1, "src/lib/windows.ts no longer defines makeWindow; repoint this case.");
+    const end = source.indexOf("\n}\n", start);
+    const body = source.slice(start, end).replace(/\/\/.*$/gm, "");
+    const properties = [...body.matchAll(/\bguardFraction:\s*/g)];
+    assert.ok(properties.length > 0, "makeWindow no longer assigns guardFraction; repoint this case.");
+    const last = properties[properties.length - 1];
+    return valueAt(body, last.index + last[0].length).trim();
+  }
+
+  for (const area of ["docs/agent/budgets-and-guards.md", "docs/agent/metering.md"]) {
+    it(`${area} quotes the line makeWindow guards a provider reading on`, () => {
+      const { doc, match: claim } = claimInDocument(readDocument(area), pattern);
+      const code = providerBranchGuard();
+      assert.equal(
+        compact(claim[1]),
+        compact(code),
+        [
+          `${doc} states the guard's definition, and makeWindow no longer assigns it.`,
+          `  the document says: guardFraction = ${claim[1]}`,
+          `  the code says:     guardFraction: ${code.replace(/\s+/g, " ")}`,
+          "  Correct what the paragraph around it says the guard reads and why, then",
+          "  the quoted line. This case reads both out of the files, so changing it",
+          "  instead fixes nothing.",
+        ].join("\n"),
+      );
+    });
+  }
 });

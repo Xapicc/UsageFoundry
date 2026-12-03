@@ -294,9 +294,12 @@ export interface WindowState {
    * all-model figure at all — there is nothing for the meter to report it
    * instead of, and `planFraction` stays null to say so.) And the provider's
    * percentage is *cached* — five minutes in the ordinary case, up to an hour
-   * while requests are being refused — so the derived reading, which is
-   * recomputed on every guard, is taken as well and the worst of the three
-   * wins. The provider's figure can only be raised by that, never lowered.
+   * while requests are being refused — so the spend seen since it was fetched
+   * carries it forward, at the rate the reading itself implies
+   * (`planFractionCarriedForward`). The derived reading against a typed
+   * ceiling is deliberately not taken: it is a fraction of a different
+   * denominator, and it re-counts spend the percentage already includes. The
+   * provider's figure can only be raised by the carry-forward, never lowered.
    */
   guardFraction: number | null;
   /**
