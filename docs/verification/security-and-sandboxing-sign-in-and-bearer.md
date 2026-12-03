@@ -156,6 +156,20 @@
   and its stderr warning were not run; the build was not under `docker compose`
   and ran with auth off.
 
+- **What `/_next/image` answers outside the gate, 2026-12-03.** Standalone
+  builds on Next 15.5.24 and 15.5.29, with `UF_AUTH_TOKEN` set. The
+  middleware's matcher excludes `/_next/image`. With no cookie and no bearer,
+  `GET /_next/image?url=%2Ficon.svg&w=64&q=75` answered `400` and the 43-byte
+  body `The requested resource isn't a valid image.` on both versions, with
+  `Accept: */*` and with `image/avif,image/webp,*/*`. On 15.5.29 it gave the
+  same 400 with the bearer, with a signed-in `uf_session` cookie, and for
+  `url=%2Ficon-192.png`. `/icon.svg` itself answered 307 to `/login` without a
+  credential and 200 `image/svg+xml` with the cookie. The server logged
+  `received null` for each. **Caveat:** that the optimiser's own fetch of the
+  public file meets the gate's redirect is inferred from those two readings and
+  was not traced. No remote `url=` was tried, and nothing here exercises
+  GHSA-2464-fhr4-w9xw itself.
+
 ## Not yet verified by hand
 
 - **The operator MCP against the compose container from a host session.** Only a standalone build in a bare `node:22-bookworm` container was used. Settle with `docker compose up --build`, then on the host `claude mcp add --scope user --transport http usagefoundry http://127.0.0.1:3000/api/operator/mcp --header 'Authorization: Bearer ${UF_AUTH_TOKEN}'`. Run `claude mcp list` with the token exported and expect Connected. Then start one cycle with `taskboardForRuns` on and expect its log's MCP line not to name `usagefoundry`.
