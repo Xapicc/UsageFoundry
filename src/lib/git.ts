@@ -556,6 +556,12 @@ function readFilterProbe(
  *
  * `remote` is not here because `remote rename` and `remote remove` rewrite
  * refs; `needsProbe` lets its two read forms through.
+ *
+ * `interpret-trailers` was here, and is not, because it runs every
+ * `trailer.<x>.command` the repository's config names (audit H1). Nothing in
+ * this app calls it, or hands `commit` a `--trailer`, any more
+ * (`runTrailers.ts`); the probe does not blank those keys, so a call that came
+ * back would pay for a probe and still run the plant.
  */
 const UNPROBED_SUBCOMMANDS = new Set([
   "rev-parse",
@@ -572,7 +578,6 @@ const UNPROBED_SUBCOMMANDS = new Set([
   "config",
   "commit-tree",
   "check-ignore",
-  "interpret-trailers",
   "--version",
 ]);
 

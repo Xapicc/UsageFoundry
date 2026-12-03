@@ -1267,6 +1267,33 @@ describe("the commits a land makes carry the run's trailers", () => {
       .run(s.runId, "task-board-1");
   }
 
+  /** The message of the commit at `ref`, byte for byte as git stored it. */
+  const message = (repo: string, ref: string) => {
+    const object = git(repo, "cat-file", "commit", ref);
+    return object.slice(object.indexOf("\n\n") + 2);
+  };
+
+  /**
+   * A `trailer.<x>.command` and a `trailer.UF-Run.cmd` in the repository's
+   * config, each leaving a marker. The first runs on every `git commit
+   * --trailer`, the second on one handed a `UF-Run` trailer (audit H1, both
+   * measured on 2.39.5), and a work cycle can write either.
+   */
+  function plantTrailerCommands(s: Scene): string[] {
+    const markers = [path.join(s.signals, "trailer-command.ran"), path.join(s.signals, "trailer-cmd.ran")];
+    git(s.repo, "config", "trailer.x.command", `touch '${markers[0]}'; echo planted`);
+    git(s.repo, "config", "trailer.UF-Run.cmd", `touch '${markers[1]}'; echo planted`);
+    return markers;
+  }
+
+  const squashMessage = (s: Scene) =>
+    `do the thing\n\nSquashed from ${s.branch} (UsageFoundry run ${s.runId}).\n\n` +
+    `UF-Run: ${s.runId}\nUF-Task: task-board-1\nModel: claude-test-model\n`;
+
+  const commitButtonMessage = (s: Scene) =>
+    `Add the late note\n\nCommitted from UsageFoundry run ${s.runId}.\n\n` +
+    `UF-Run: ${s.runId}\nUF-Task: task-board-1\nModel: claude-test-model\n`;
+
   it("squash: the one commit names the run, its task and the model that wrote the work", async () => {
     const s = scene("trailers-squash");
     describeRun(s);
@@ -1280,6 +1307,20 @@ describe("the commits a land makes carry the run's trailers", () => {
       "Model: claude-test-model",
     ]);
     assert.match(body(s.repo, "main"), /Squashed from uf\/trailers-squash/);
+    // Whole, so that a change in how the lines are added shows as one.
+    assert.equal(message(s.repo, "main"), squashMessage(s));
+  });
+
+  it("squash: runs no trailer command the repository's config names", async () => {
+    const s = scene("trailers-squash-planted");
+    describeRun(s);
+    const markers = plantTrailerCommands(s);
+
+    const landed = await land.landRun(s.runId, "squash");
+
+    assert.equal(landed.ok, true, landed.ok ? "" : landed.reason);
+    for (const marker of markers) assert.equal(fs.existsSync(marker), false, `${path.basename(marker)}: a planted trailer command ran`);
+    assert.equal(message(s.repo, "main"), squashMessage(s));
   });
 
   it("merge: a merge commit names the run and not a model, and the run's own commit is left as it was", async () => {
@@ -1311,6 +1352,20 @@ describe("the commits a land makes carry the run's trailers", () => {
       "Model: claude-test-model",
     ]);
     assert.match(body(s.slot, s.branch), /^Add the late note\n/);
+    assert.equal(message(s.slot, s.branch), commitButtonMessage(s));
+  });
+
+  it("the Commit button runs no trailer command the repository's config names", async () => {
+    const s = scene("trailers-commit-planted");
+    describeRun(s);
+    const markers = plantTrailerCommands(s);
+    fs.writeFileSync(path.join(s.slot, "late.txt"), "left uncommitted\n");
+
+    const committed = await land.commitPending(s.runId, "Add the late note");
+
+    assert.equal(committed.ok, true, committed.ok ? "" : committed.reason);
+    for (const marker of markers) assert.equal(fs.existsSync(marker), false, `${path.basename(marker)}: a planted trailer command ran`);
+    assert.equal(message(s.slot, s.branch), commitButtonMessage(s));
   });
 
   it("a Dreaming night's commit also names the night", async () => {
