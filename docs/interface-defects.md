@@ -342,3 +342,15 @@ nothing about it.
   window's unattributed writes (`windowCardNotes`), with a sentence true of
   every cause for a mix and for the two cards that cannot tell. Checked by
   assertion on built snapshots and on `aria-valuetext` only.
+- **2026-12-03, audit L65, class A, arguably E.** The dashboard's *Nothing
+  to measure yet* card told an operator who had already used Claude Code that
+  `CLAUDE_HOME` pointed somewhere else, and `configCheck`'s two warnings said
+  the same; compose pins `CLAUDE_HOME` to `/home/node/.claude`, so a container
+  operator was sent to a line they cannot change, while what is mounted there
+  is `UF_CLAUDE_DIR` or the home of whoever ran compose. A because the copy and
+  `docker-compose.yml`'s pinned value are both source text; arguably E because
+  only a reader who knows which file an operator edits sees the two disagree.
+  Found by the audit, reading the card against compose; fixed by naming
+  `UF_CLAUDE_DIR`, `docker compose up -d` and, outside a container,
+  `CLAUDE_HOME`. The card moved to `src/components/FirstRun.tsx` so a rendering
+  test could hold it.

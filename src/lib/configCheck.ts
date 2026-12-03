@@ -150,6 +150,22 @@ export function explicitlyBlank(
   return names.filter((n) => env[n] === "");
 }
 
+/**
+ * What an operator changes to point the app at another `~/.claude`.
+ *
+ * Not `CLAUDE_HOME` alone, which is what these warnings used to say: compose
+ * pins it to `/home/node/.claude`, so a container operator was sent to a line
+ * they cannot change. What is mounted there is `${UF_CLAUDE_DIR:-$HOME}/.claude`,
+ * and the directory compose wants is the one *holding* `.claude`, so naming
+ * `.claude` itself mounts an empty `.claude/.claude`.
+ */
+const CLAUDE_DIR_KNOBS =
+  `Under docker compose this path is fixed; what is mounted at it is ` +
+  `UF_CLAUDE_DIR/.claude when .env sets UF_CLAUDE_DIR (the directory holding ` +
+  `.claude, not .claude itself), else the .claude in the home of whoever ran ` +
+  `compose. Change that and run docker compose up -d. Outside a container, ` +
+  `set CLAUDE_HOME.`;
+
 function describe(at: PathProbe): string {
   switch (at.kind) {
     case "dir":
@@ -235,7 +251,7 @@ export function checkConfig(view: ConfigView): ConfigProblem[] {
         `CLAUDE_HOME (${home.path}): expected the Claude Code state directory ` +
         `— the one holding projects/ and .credentials.json — found ` +
         `${describe(home.at)}. Every usage figure on the dashboard reads zero ` +
-        `until it names one.`,
+        `until it names one. ${CLAUDE_DIR_KNOBS}`,
     });
   } else if (home.projects.kind !== "dir") {
     problems.push({
@@ -244,8 +260,8 @@ export function checkConfig(view: ConfigView): ConfigProblem[] {
       message:
         `CLAUDE_HOME (${home.path}) has no projects/ directory, so there are ` +
         `no transcripts to read and every usage figure reads zero. That is ` +
-        `correct on a machine that has never run Claude Code, and a mount ` +
-        `pointed one level too high otherwise.`,
+        `correct on a machine that has never run Claude Code, and the wrong ` +
+        `directory mounted otherwise. ${CLAUDE_DIR_KNOBS}`,
     });
   }
 

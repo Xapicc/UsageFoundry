@@ -72,6 +72,7 @@ Units that are about no test file in the tree:
 | `authGuard.test.ts` |  |
 | `config.test.ts` |  |
 | `configCheck.test.ts` |  |
+| `FirstRun.test.tsx` |  |
 | `credential-audit.test.ts` |  |
 | `requestLog.test.ts` |  |
 | `sessionToken.test.ts` |  |
