@@ -163,6 +163,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 | `transcriptForkDedupe.test.ts` |  |
 | `transcriptDedupe.test.ts` |  |
 | `transcriptPromptTier.test.ts` | [pricing] |
+| `transcriptRecordCounts.test.ts` |  |
 | `transcripts.test.ts` | [functions] |
 | `transcriptScan.test.ts` |  |
 | `transcriptScanMemo.test.ts` |  |

@@ -509,6 +509,30 @@ export interface UsageResponse {
     readFailures: { path: string; message: string }[];
     readFailureCount: number;
     /**
+     * What the transcript reader made of every line it read, per written line
+     * rather than per deduplicated turn — `TranscriptRecordCounts` in
+     * `transcripts.ts`. `drift` names each share past its threshold, and is
+     * empty while the records look like the format this app reads. A notice
+     * only: no figure on this response, and nothing a guard reads, moves with it.
+     */
+    records: {
+      /** Assistant records, plus lines that did not parse as a JSON object. */
+      seen: number;
+      /** Of those, the ones that became a usage entry. */
+      accepted: number;
+      /** Accepted records the CLI wrote itself (`<synthetic>`), not a request. */
+      synthetic: number;
+      /** Accepted, not synthetic, zero in every token field. */
+      zeroTokens: number;
+      /** Accepted, not synthetic, missing a message id or request id. */
+      unkeyed: number;
+      drift: {
+        kind: "rejected" | "zeroTokens" | "unkeyed";
+        count: number;
+        of: number;
+      }[];
+    };
+    /**
      * This process's own footprint, so the heap is readable without attaching a
      * debugger to a container that has usually already died by then.
      */

@@ -1,6 +1,6 @@
 import v8 from "node:v8";
 import { NextResponse } from "next/server";
-import { scanUsage, transcriptCacheStats } from "@/lib/transcripts";
+import { recordDrift, scanUsage, transcriptCacheStats } from "@/lib/transcripts";
 import {
   agentOriginIndex,
   buildPeriods,
@@ -143,6 +143,11 @@ export async function GET(req: Request) {
         // this response is a floor while this is non-empty.
         readFailures: scan.readFailures.slice(0, 5),
         readFailureCount: scan.readFailures.length,
+        // Beside the cache's own figures below and for the same reason: the one
+        // way to see that the reader has stopped understanding what it reads.
+        // A notice, never a guard input — `drift` is not on any path a guard
+        // takes, and no figure on this response is adjusted by it.
+        records: { ...scan.records, drift: recordDrift(scan.records) },
         // What this process is holding, and what V8 will let it hold. The
         // transcript cache is the largest thing on this heap by a wide margin
         // and used to grow with every turn ever written, so the two are read

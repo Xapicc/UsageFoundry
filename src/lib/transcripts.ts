@@ -131,6 +131,13 @@ interface FileCacheEntry {
    */
   pendingToolCalls: Map<string, number>;
   /**
+   * What the reader made of every line folded into `entries`, kept with them
+   * for their reason: a later scan parses only the appended bytes, so a count
+   * taken three passes ago has to survive to be summed. Reset with the entry
+   * when the file is re-read from byte 0, so it never counts a line twice.
+   */
+  records: TranscriptRecordCounts;
+  /**
    * Newest timestamp in `entries`, or 0 when it holds none.
    *
    * Only eviction reads it, and it is kept here rather than derived because the
@@ -141,22 +148,103 @@ interface FileCacheEntry {
   lastTs: number;
 }
 
+/**
+ * What the reader made of the records it was handed.
+ *
+ * The canary for a change in what Claude Code writes. Every field `parseLine`
+ * reads defaults to nothing so that a half-flushed record cannot throw inside a
+ * scan, and the price of that is a renamed field reading as a real figure: a
+ * record whose `usage` moved is dropped, one whose token fields were renamed is
+ * a turn of zero tokens at $0, and one without a `requestId` gets a key of its
+ * own and is counted once per copy. Each looks like a quiet week, so these are
+ * counted rather than inferred, per line written rather than per turn kept —
+ * the dedupe would fold a renamed field's copies together and hide the share.
+ */
+export interface TranscriptRecordCounts {
+  /**
+   * Lines that were, or could have been, a turn: every `type: "assistant"`
+   * record, and every complete line that did not parse as a JSON object.
+   */
+  seen: number;
+  /** Of those, the ones that became a usage entry; the rest count as nothing. */
+  accepted: number;
+  /**
+   * Accepted records the CLI wrote itself rather than received from the API
+   * (model `<synthetic>`): zero tokens and no request id by construction. Kept
+   * out of the two counts below and out of their denominators, because since
+   * CLI 2.1.332 they are most of what it writes and would light the notice on
+   * every install.
+   */
+  synthetic: number;
+  /** Accepted, not synthetic, and zero in every token field. */
+  zeroTokens: number;
+  /** Accepted, not synthetic, and missing either half of the dedupe key. */
+  unkeyed: number;
+}
+
+/** Past this share, records that yielded nothing — unread, or zero tokens — are reported. */
+const RECORD_DRIFT_SHARE_UNREAD = 0.001;
+/** Past this share, records with no dedupe key are reported. */
+const RECORD_DRIFT_SHARE_UNKEYED = 0.01;
+
+/** One share that crossed its threshold: `count` records of `of`. */
+export interface RecordDrift {
+  kind: "rejected" | "zeroTokens" | "unkeyed";
+  count: number;
+  of: number;
+}
+
+/**
+ * Which shares of a scan's records look like a format the reader no longer
+ * understands. Empty is the normal case.
+ *
+ * A notice and never a guard input: nothing a guard reads changes with it, and
+ * it must not — a share is a symptom, and the records it counts are already
+ * what the figures are made of.
+ *
+ * The thresholds come from every transcript in this app's development
+ * container on 2026-12-03 (CLI 2.1.310–2.1.335, 4,013 files):
+ * 0 of 184,509 records rejected, 0 of 123,186 non-synthetic records with zero
+ * tokens, and 82 (0.067%) with no request id, all one local-model session's.
+ * The two that understate a window — the direction a guard fails open in —
+ * are 0 today, so they trip at 0.1%; the one that overstates trips at 1%,
+ * fifteen times today's share. The shares are over every record on disk, so
+ * a format change trips them after that fraction of the history has been
+ * written in it — about 45 minutes and 7 hours of steady use against a 30-day
+ * history — and not on its first record.
+ */
+export function recordDrift(c: TranscriptRecordCounts): RecordDrift[] {
+  const requests = c.accepted - c.synthetic;
+  const shares: (RecordDrift & { over: number })[] = [
+    { kind: "rejected", count: c.seen - c.accepted, of: c.seen, over: RECORD_DRIFT_SHARE_UNREAD },
+    { kind: "zeroTokens", count: c.zeroTokens, of: requests, over: RECORD_DRIFT_SHARE_UNREAD },
+    { kind: "unkeyed", count: c.unkeyed, of: requests, over: RECORD_DRIFT_SHARE_UNKEYED },
+  ];
+  return shares
+    .filter((s) => s.of > 0 && s.count / s.of > s.over)
+    .map(({ kind, count, of }) => ({ kind, count, of }));
+}
+
+function emptyRecordCounts(): TranscriptRecordCounts {
+  return { seen: 0, accepted: 0, synthetic: 0, zeroTokens: 0, unkeyed: 0 };
+}
+
 // Persist across hot reloads in dev; a fresh Map per module evaluation would
 // silently re-parse every transcript on each request.
 //
-// A **new key** rather than the former `__ufTranscriptCache`, because the shape
-// at that key changed: `??=` only initialises when the key is absent, so a
-// pre-upgrade entry would survive a dev hot reload and every pass over it would
-// throw on a `toolCalls` array that is not there. That is `__ufInterrupts`'
-// rule, and the cost of obeying it is one full re-read of the tree after an
-// upgrade — the same cost every container restart already pays.
+// A **new key** each time the shape at it changes — `__ufTranscriptCache`, then
+// `V2` for `toolCalls`, now `V3` for `records` — because `??=` only initialises
+// when the key is absent, so a pre-upgrade entry would survive a dev hot reload
+// and every pass over it would throw on a field that is not there. That is
+// `__ufInterrupts`' rule, and the cost of obeying it is one full re-read of the
+// tree after an upgrade — the same cost every container restart already pays.
 const globalCache = globalThis as unknown as {
-  __ufTranscriptCacheV2?: Map<string, FileCacheEntry>;
+  __ufTranscriptCacheV3?: Map<string, FileCacheEntry>;
   __ufTranscriptCacheStats?: { evictions: number };
 };
 const cache: Map<string, FileCacheEntry> =
-  globalCache.__ufTranscriptCacheV2 ??
-  (globalCache.__ufTranscriptCacheV2 = new Map());
+  globalCache.__ufTranscriptCacheV3 ??
+  (globalCache.__ufTranscriptCacheV3 = new Map());
 /** Pinned beside the cache it counts, for that Map's reason. */
 const cacheStats =
   globalCache.__ufTranscriptCacheStats ??
@@ -285,8 +373,10 @@ const inflight: Map<string, Promise<FileCacheEntry>> =
  * against which file came first, so a reordered walk is a different answer even
  * when every size matches.
  */
+// `V2` since `ScanResult` gained `records`, for the cache's reason above: a
+// pre-upgrade memo matches an unchanged tree and would be served without them.
 const globalScanMemo = globalThis as unknown as {
-  __ufScanMemo?: {
+  __ufScanMemoV2?: {
     files: readonly string[];
     sizes: readonly number[];
     result: ScanResult;
@@ -457,6 +547,43 @@ export function readTokens(usage: Record<string, unknown>): TokenCounts {
   };
 }
 
+/** Whether a record carries both halves of the dedupe key `parseLine` builds. */
+function hasDedupeKey(rec: Record<string, unknown>): boolean {
+  const message = rec.message as Record<string, unknown> | undefined;
+  return (
+    typeof message?.id === "string" &&
+    message.id !== "" &&
+    typeof rec.requestId === "string" &&
+    rec.requestId !== ""
+  );
+}
+
+/** The model the CLI names on a turn it wrote itself rather than received. */
+const SYNTHETIC_MODEL = "<synthetic>";
+
+/**
+ * Count one line into `counts`. `record` is the line parsed, or undefined when
+ * it did not start with `{`; `entry` is what `parseLine` made of it.
+ */
+function countRecord(
+  counts: TranscriptRecordCounts,
+  record: Record<string, unknown> | undefined,
+  entry: UsageEntry | null,
+): void {
+  // A JSON object of another type is a record that could not have been a turn;
+  // a line that is not a JSON object could have been anything.
+  if (record !== undefined && record.type !== "assistant") return;
+  counts.seen += 1;
+  if (!entry || !record) return;
+  counts.accepted += 1;
+  if (entry.model === SYNTHETIC_MODEL) {
+    counts.synthetic += 1;
+    return;
+  }
+  if (totalTokens(entry.tokens) === 0) counts.zeroTokens += 1;
+  if (!hasDedupeKey(record)) counts.unkeyed += 1;
+}
+
 function parseLine(
   line: string,
   cwdRef: { value: string },
@@ -484,11 +611,11 @@ function parseLine(
   const messageId = typeof message.id === "string" ? message.id : "";
   const requestId = typeof rec.requestId === "string" ? rec.requestId : "";
   // Without both identifiers we cannot prove this is not a duplicate, so fall
-  // back to the record uuid, which is unique per written line.
-  const key =
-    messageId && requestId
-      ? `${messageId}:${requestId}`
-      : `uuid:${String(rec.uuid ?? Math.random())}`;
+  // back to the record uuid, which is unique per written line. Every copy of
+  // such a turn is then counted, which `TranscriptRecordCounts.unkeyed` reports.
+  const key = hasDedupeKey(rec)
+    ? `${messageId}:${requestId}`
+    : `uuid:${String(rec.uuid ?? Math.random())}`;
 
   const ts = Date.parse(String(rec.timestamp ?? ""));
   if (!Number.isFinite(ts)) return null;
@@ -577,6 +704,7 @@ function consumeLines(
         // on their own, so skipping it here is the same outcome one statement
         // sooner. A line that does *not* open with `{` is left to them instead:
         // that is the test each makes first, and it is theirs to make.
+        countRecord(base.records, undefined, null);
         continue;
       }
     }
@@ -601,6 +729,7 @@ function consumeLines(
     }
 
     const entry = parseLine(line, cwdRef, record);
+    countRecord(base.records, record, entry);
     if (!entry) continue;
     base.entries.push(entry);
     if (entry.ts > base.lastTs) base.lastTs = entry.ts;
@@ -641,6 +770,7 @@ async function readAppended(file: string): Promise<FileCacheEntry> {
           entries: [],
           toolCalls: [],
           pendingToolCalls: new Map(),
+          records: emptyRecordCounts(),
           lastTs: 0,
         };
 
@@ -753,6 +883,12 @@ export interface ScanResult {
    * it is a floor.
    */
   readFailures: ScanReadFailure[];
+  /**
+   * What the reader made of every line of every file it read — the canary for
+   * a format it no longer understands; `recordDrift` judges it. A notice only:
+   * nothing a guard reads is derived from it.
+   */
+  records: TranscriptRecordCounts;
 }
 
 /** Pinned across hot reloads for the reason the cache is. */
@@ -1161,14 +1297,14 @@ async function runScan(): Promise<ScanResult> {
   // Nothing below this line reads the filesystem: the dedupe and the sort are
   // pure functions of the `FileCacheEntry` objects `refreshFile` just returned,
   // and an unchanged byte size means each of those is the same object holding
-  // the same records the last scan folded. See `__ufScanMemo` for why size is
+  // the same records the last scan folded. See `__ufScanMemoV2` for why size is
   // the right question and why this is no staler than the offset cache.
   //
   // Skipped whole when anything failed to read, in either scan: a short answer
   // and a full one are different results, and the cheap comparison below cannot
   // tell which failures produced the one being held.
   const sizes = results.map((r) => (r ? r.size : -1));
-  const memo = globalScanMemo.__ufScanMemo;
+  const memo = globalScanMemo.__ufScanMemoV2;
   if (
     readFailures.length === 0 &&
     memo &&
@@ -1196,6 +1332,16 @@ async function runScan(): Promise<ScanResult> {
 
   scanHealth.readFailures = readFailures;
 
+  const records = emptyRecordCounts();
+  for (const r of results) {
+    if (!r) continue;
+    records.seen += r.records.seen;
+    records.accepted += r.records.accepted;
+    records.synthetic += r.records.synthetic;
+    records.zeroTokens += r.records.zeroTokens;
+    records.unkeyed += r.records.unkeyed;
+  }
+
   const result: ScanResult = {
     entries,
     toolCalls,
@@ -1203,9 +1349,10 @@ async function runScan(): Promise<ScanResult> {
     unpricedModels: [...unpriced],
     scannedAt: Date.now(),
     readFailures,
+    records,
   };
 
-  globalScanMemo.__ufScanMemo =
+  globalScanMemo.__ufScanMemoV2 =
     readFailures.length === 0 && !evicted ? { files, sizes, result } : null;
 
   return result;
@@ -1470,5 +1617,5 @@ export function forgetTranscriptFiles(files: readonly string[]): void {
     cache.delete(file);
     inflight.delete(file);
   }
-  globalScanMemo.__ufScanMemo = null;
+  globalScanMemo.__ufScanMemoV2 = null;
 }

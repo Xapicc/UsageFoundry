@@ -38,6 +38,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - The bytes past that offset are read `TRANSCRIPT_READ_CHUNK_BYTES` (4 MiB) at a time, never as one buffer, and only bytes up to a newline are ever decoded.
 - The directory walk overlaps its levels and its output order is byte-for-byte the serial walk's
 - The parsed cache holds a second array now, and the bound counts both.
+- A scan counts what it made of every line, because a renamed field reads as a quiet week.
 - One aggregation per burst, because the scan was coalesced and the aggregation was not.
 - A compaction record is read out of the same files and is not a reading of anything.
 
