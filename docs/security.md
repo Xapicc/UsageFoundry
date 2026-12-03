@@ -429,7 +429,14 @@ on may do nothing whatever. `docs/verification.md` carries what would settle it.
   interface a router forwards to.
 - Set `UF_AUTH_TOKEN` (`openssl rand -hex 32`). Leaving it blank makes the
   server refuse to start; the only way past that is `UF_ALLOW_NO_AUTH=1`, which
-  runs with no authentication and puts a banner on every page saying so. A
+  runs with no authentication and puts a banner on every page saying so. That
+  is more than "anyone who can reach the port": every agent this app runs
+  reaches it over the container's loopback, so with no token an agent's `curl`
+  can start runs, change settings and land branches. What still holds without
+  a token is the cross-origin check — a change the browser marks as posted from
+  another page, such as an agent's dev server on another `localhost` port, is
+  refused — but a page that rebinds its own hostname to this machine's address
+  is same-origin to the browser and passes, reads included. A
   token shorter than 32 characters starts, with a warning at every boot and
   above the dashboard's meters once signed in: the limits below bound how fast
   it can be guessed, not whether.
