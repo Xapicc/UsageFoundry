@@ -22,6 +22,7 @@ import {
   failedTurnEnding,
   hasLeftThread,
   mergeMessages,
+  taskPreview,
   threadItems,
   turnStartInstant,
 } from "@/lib/chatThread";
@@ -2505,6 +2506,9 @@ function Proposal({
   const press = proposal.kind === "workflow-run";
   const missing = proposal.guardsSource === "missing";
   const folder = proposal.folderLabel ?? "folder from the template";
+  // A schedule's task is its recurrence, one generated line with no fold below
+  // it to send a reader to, so it is drawn whole.
+  const preview = schedule ? { shown: proposal.task, hidden: 0 } : taskPreview(proposal.task);
   // Named from what is actually behind it rather than from a fixed phrase: a
   // summary promising a prompt on a card that has none is a fold nobody opens
   // twice, and `Disclosure`'s own note says a fold that does not say what is
@@ -2559,11 +2563,22 @@ function Proposal({
         </div>
         {/* Not on a card that starts a saved workflow: its "task" is the
             values the chat wrote, and `ProposedWorkflowRun` draws every one of
-            them whole. Clamped to three lines above that list it would be the
-            same text again, cut short. */}
+            them whole. Cut short above that list it would be the same text
+            again.
+
+            Elsewhere the start of the task, and when that is not all of it, how
+            much is not, in the ink rather than the muted grey: the text past a
+            silent three-line clamp is where something the chat read in an issue
+            and passed on would sit, approved unread with the rest of a batch. */}
         {!press && (
-          <p className="mt-1 line-clamp-3 text-xs leading-normal text-ink-muted">
-            {proposal.task}
+          <p className="mt-1 text-xs leading-normal text-ink-muted [overflow-wrap:anywhere]">
+            {preview.shown}
+            {preview.hidden > 0 && (
+              <span className="font-medium text-ink">
+                {" "}
+                … {preview.hidden.toLocaleString("en-US")} more characters in Full task
+              </span>
+            )}
           </p>
         )}
 
@@ -2753,20 +2768,21 @@ function Proposal({
         )}
 
         {/* What is being approved is the task, and it is the one field on this
-            card that is clipped — 162px of text in a 54px box, with no way to
-            read the rest without leaving the page. This is that way, and it is
-            a fold rather than a `title` for the reason the guard mark above
-            states for itself: a hover title is not a way of reading anything on
-            touch.
+            card that is cut — to `TASK_PREVIEW_CHARS`, with the count of what
+            is left beside it. This is where the rest is read without leaving
+            the page, and it is a fold rather than a `title` for the reason the
+            guard mark above states for itself: a hover title is not a way of
+            reading anything on touch.
 
             Closed, and the geometry is the argument rather than a preference.
             The seeded batch measured 178.5px a card and 1.8 cards of 26 visible
             at 1440×900, where un-clipping the task inline takes a card to ~290px
             and the list to under one — so un-hiding it here would make a long
             batch worse rather than better. What this changes is that the answer
-            exists somewhere the operator can reach without leaving the page; a
-            reader who does not open it approves on exactly what they had before,
-            which is the honest limit of it.
+            exists somewhere the operator can reach without leaving the page,
+            and the count above says when there is something here to reach; a
+            reader who opens neither still approves unread, which is the honest
+            limit of it, and why `propose_run` caps the task at all.
 
             Inside the `<label>` and safe there: `details` is interactive
             content, so a label's activation behaviour skips a press on the

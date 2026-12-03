@@ -125,6 +125,16 @@
   measured (smoke-pages loads the page in both), and a window shorter than
   800px, or the notice's disclosure open, was not tried.
 
+- **A run card's cut task says how much is cut, in Chromium under `next dev`,
+  2026-12-03.** Scratch `DATA_DIR` and auth token, one thread with two pending
+  run cards, one with a 1,128-character task. At 1280×900 and 390×844 the long
+  card drew 197 characters and "… 931 more characters in Full task". Pressing
+  the fold's summary opened it and left
+  the card's checkbox unticked, and neither width scrolled sideways. One console
+  error at both widths, a 503 on a resource load, not traced. Caveat: default
+  skin only, not the standalone build, and the batch geometry the fold's comment
+  measures was not re-measured, nor was the short card looked at.
+
 ## Not yet verified by hand
 
 - **The pinned `/projects` column on a window shorter than 800px, or with the
