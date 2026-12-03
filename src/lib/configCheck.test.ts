@@ -127,6 +127,10 @@ describe("checkConfig", () => {
     assert.equal(problems[0].severity, "refuse");
     assert.match(problems[0].message, /EACCES/);
     assert.match(problems[0].message, /uid 1001/);
+    // Audit L63: it sent the operator to `UF_UID`, which since the uid split
+    // names only the agents. The server writes `/data` as root.
+    assert.doesNotMatch(problems[0].message, /set UF_UID/);
+    assert.match(problems[0].message, /runs as root/);
   });
 
   it("reports a mount that is not a directory, and only warns about it", () => {

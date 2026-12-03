@@ -309,3 +309,23 @@
   docker compose build --progress=plain 2>&1 | grep -E 'builder [0-9]/[0-9]\] (COPY \. \.|RUN npm run build)' -A1
   # expect CACHED beside both; then: git checkout docs/README.md
   ```
+
+- **Whether a Linux `UF_UID` mismatch could be caught at boot** (audit L63).
+  `configCheck.ts` tests only the server's own write to `DATA_DIR`, as root,
+  so a `~/.claude` or workspace the agent uid cannot write is found by the
+  first run's first write. The audit's fix, an entrypoint `setpriv … test -w`
+  per bind mount, was not added: nothing inside a work cycle can boot the
+  container it would run in. Settle first that the failure exists and is quiet
+  today, on a Linux host whose `id -u` is not 1000 (the shell's value
+  outranks `.env`'s, so nothing is edited):
+  ```bash
+  UF_UID=1000 UF_GID=1000 docker compose up --build -d
+  uid=$(docker compose exec -T usagefoundry printenv UF_AGENT_UID)
+  gid=$(docker compose exec -T usagefoundry printenv UF_AGENT_GID)
+  docker compose exec -T usagefoundry setpriv --reuid="$uid" --regid="$gid" --clear-groups \
+    sh -c 'for d in /home/node/.claude /workspace; do test -w "$d" && echo "$d writable" || echo "$d NOT writable"; done'
+  docker compose logs usagefoundry | grep -iE 'writable|EACCES'   # expect nothing at boot
+  docker compose up -d                                            # back to .env's UF_UID
+  ```
+  Both `NOT writable` and a silent log are the case a boot check would be
+  for; the same `setpriv` line is what the entrypoint would run.

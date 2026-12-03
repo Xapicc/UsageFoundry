@@ -215,3 +215,20 @@
   docker inspect -f '{{.State.OOMKilled}}' usagefoundry   # expect true
   dmesg | tail                                            # expect no host process named
   ```
+
+- **Whether the shipped `mem_limit` fits the VM Docker Desktop gives it, and
+  whether a boot check could tell** (audit L63). Compose ships `mem_limit: 9g`
+  for `maxConcurrentRuns: 4`, and a limit above the VM's own RAM never fires, so
+  the kernel's OOM killer chooses across the whole VM instead. The audit's
+  claim that 9 GiB exceeds a typical Docker Desktop VM was not measured, and no
+  boot warning was added: whether the container can read both the cgroup's
+  ceiling and the VM's RAM was not measured either, and a work cycle cannot
+  boot the container it runs in. Settle on Docker Desktop at its default
+  memory setting, then on OrbStack:
+  ```bash
+  docker compose up -d
+  docker compose exec -T usagefoundry sh -c 'cat /sys/fs/cgroup/memory.max; grep MemTotal /proc/meminfo'
+  # 9663676416 is 9g; a MemTotal below it is an install whose limit never fires,
+  # and a MemTotal equal to the cgroup's means /proc/meminfo is virtualised and
+  # a boot check could not see the VM from inside
+  ```

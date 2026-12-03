@@ -196,14 +196,20 @@ export function checkConfig(view: ConfigView): ConfigProblem[] {
         `database and the server lock both live there.`,
     });
   } else if (dataDir.write && !dataDir.write.ok) {
+    // Not `UF_UID`, which this used to send the operator to: since the uid split
+    // that names only the agents, and nothing an operator sets decides who owns
+    // the database volume.
     problems.push({
       severity: "refuse",
       variable: "DATA_DIR",
       message:
         `DATA_DIR (${dataDir.path}) is not writable by ${who}: a test write ` +
         `failed with ${dataDir.write.code}. Expected a directory this process ` +
-        `can create files in. On Linux set UF_UID/UF_GID to the owner of the ` +
-        `volume, or hand the volume over — docs/install.md has the command.`,
+        `can create files in. UF_UID does not decide this. In the image the ` +
+        `server runs as root and the entrypoint takes /data back at every ` +
+        `boot, so a failure there is the volume itself: read-only, full, or ` +
+        `on storage that maps root to another user. Outside the image, give ` +
+        `DATA_DIR a directory this user owns.`,
     });
   }
 
