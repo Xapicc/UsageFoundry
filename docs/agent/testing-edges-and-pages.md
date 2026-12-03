@@ -120,8 +120,13 @@ Units that are about no test file in the tree:
 
 | Test file | Also in |
 |---|---|
-| `backupRestore.test.ts` |  |
 | `deployment.test.ts` | [stacks], [token-economizer] |
+
+## [Backups and restore](testing/backup-and-restore.md)
+
+| Test file | Also in |
+|---|---|
+| `backupRestore.test.ts` |  |
 
 ## [The knowledge vault reader, vault skill and graph view](testing/knowledge-vault-and-graph.md)
 
