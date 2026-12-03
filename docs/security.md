@@ -219,7 +219,10 @@ read — reaches something that is not this run's business.
     each change to a setting that runs a command: `core.fsmonitor`,
     `core.hooksPath`, filter, diff and merge drivers, `diff.external`,
     credential helpers and the other commands fetch and push run, signing
-    programs, pager and editor, aliases and includes. It also lists any hook
+    programs, pager and editor, aliases and includes. It lists one kind of
+    setting that runs nothing, too: any `http.*` key and a remote's `proxy`,
+    which decide where your own https fetch and push connect and whether the
+    certificate is checked. It also lists any hook
     added, changed or made executable, in `.git/hooks` and in the directory a
     `core.hooksPath` your repository already set names, and any change to
     `.git/info/attributes`. That directory is husky's `.husky/_` in the common
