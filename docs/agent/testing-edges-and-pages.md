@@ -102,6 +102,7 @@ Units that are about no test file in the tree:
 |---|---|
 | `claudeAuth.test.ts` |  |
 | `codexAuth.test.ts` |  |
+| `src/app/api/runs/claudeSignedOut.test.ts` |  |
 
 ## [The health and status routes](testing/health-and-status-routes.md)
 

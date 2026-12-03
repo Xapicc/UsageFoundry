@@ -41,6 +41,7 @@ import {
 } from "../../../lib/settings";
 import { modelRefusal } from "../../../lib/modelCatalogue";
 import { codexGuardSnapshot } from "../../../lib/codexAccount";
+import { signedOutRunRefusal } from "../../../lib/claudeAuth";
 import { checkLocalModelServed, getLocalSignIn, parseLocalSignIn } from "../../../lib/localProvider";
 import { resolveAgentForRun, runAgentDTO } from "../../../lib/agents";
 import {
@@ -454,6 +455,15 @@ async function postHandler(req: Request) {
   // allowance, which needs no percentage and no configured ceiling. Requiring
   // one now would reject exactly the setup that needs this mode most — the
   // default one, where no ceiling is known and the wall arrives unannounced.
+
+  // A Claude run on a signed-out container, refused at the one door with a
+  // person behind it, as a local run is above. Awaited here, ahead of
+  // `createRun`'s no-`await` stretch, and usually without a spawn: see
+  // `signedOutRunRefusal`. A Codex or local run signs in elsewhere.
+  if (provider !== "codex" && provider !== "local") {
+    const signedOut = await signedOutRunRefusal();
+    if (signedOut) return NextResponse.json({ error: signedOut }, { status: 400 });
+  }
 
   // A fraction guard with nothing to read is refused **here**, and nowhere
   // after: `RUN_ENFORCEABLE_CODES` keeps the pre-cycle guard from ending a run
