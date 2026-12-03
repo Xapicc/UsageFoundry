@@ -103,8 +103,8 @@ const MAX_MINUTES = 90;
  * The key is a new one rather than the old name reused, because the *shape* of
  * the stored value changed: an install carrying the old day string would read
  * back as a `NaN` cursor and every comparison against it would be false, which
- * is the trap `orchestrator.ts:373` records for `globalThis` and holds just as
- * well for a settings row.
+ * is the trap the comment on `orchestrator.ts`'s `interrupts` declaration
+ * records for `globalThis` and holds just as well for a settings row.
  */
 const CURSOR_KEY = "dreaming.firedAt";
 

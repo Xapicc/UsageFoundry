@@ -603,9 +603,9 @@ function sameReading(last: StoredSample, reading: ContextReading): boolean {
  * just restarted has read nothing, however recently the run it inherited was
  * read by the server before it, and a stored row would let it claim otherwise
  * across exactly the restart an operator is most likely to be watching. A fresh
- * key rather than a reused one, per the note on `orchestrator.ts:373`: `??=`
- * only initialises when absent, so a key whose shape changed survives a dev hot
- * reload with the old value in it.
+ * key rather than a reused one, per the note on `orchestrator.ts`'s
+ * `interrupts` declaration: `??=` only initialises when absent, so a key whose
+ * shape changed survives a dev hot reload with the old value in it.
  *
  * Bounded by `forgetContextCheck` on the run's own teardown, beside the rest of
  * its per-run state.

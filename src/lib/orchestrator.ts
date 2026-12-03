@@ -7396,7 +7396,8 @@ function readLastMessageFile(args: readonly string[]): string {
  * when dev re-evaluates the module; this holds nothing that accumulates, so a
  * fresh evaluation produces a value indistinguishable from the one it replaced.
  * That stops being true the moment anything here is cached rather than
- * constructed — see the trap at `orchestrator.ts:373`, and take a new key.
+ * constructed — see the trap the comment on `interrupts` records, and take a
+ * new key.
  */
 const CLAUDE_ADAPTER: CycleAdapter = Object.freeze({
   bin: CLAUDE_BIN,
@@ -11709,7 +11710,7 @@ export function guardScanDue(
  *
  * Its own `globalThis` key rather than a field on `timers`: adding one to that
  * shape would leave a dev hot reload holding the pre-upgrade object, which `??=`
- * does not re-initialise — the trap `orchestrator.ts:373` records.
+ * does not re-initialise — the trap the comment on `interrupts` records.
  */
 const guardScan = ((globalThis as unknown as {
   __ufGuardScan?: { plan: { tickMs: number; guardMs: number }; at: number };

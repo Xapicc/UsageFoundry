@@ -294,8 +294,9 @@ interface FileMemo {
  * On `globalThis` because module state does not survive a dev request
  * otherwise, and under its own key rather than beside the transcript cache:
  * the two hold different shapes with different lifetimes, and reusing a key
- * whose shape changed is the trap `orchestrator.ts:373` records. `V2` because
- * the observations stopped carrying a day and started carrying an instant.
+ * whose shape changed is the trap the comment on `orchestrator.ts`'s
+ * `interrupts` declaration records. `V2` because the observations stopped
+ * carrying a day and started carrying an instant.
  * `V3` for content rather than shape: the probe drop made the pre-drop parse
  * of an unchanged file stale, and `??=` would keep counting its probes for the
  * life of a process that started before the change — one cold walk is the

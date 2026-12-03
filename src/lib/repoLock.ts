@@ -47,8 +47,8 @@
  * `globalThis` for the reason `landing` and every other long-lived map here
  * uses it: module state resets on a dev hot reload, and two of these would be
  * two queues that do not see each other. Its own key, because the value's shape
- * is new — reusing one whose shape changed is the trap `orchestrator.ts:373`
- * records.
+ * is new — reusing one whose shape changed is the trap the comment on
+ * `orchestrator.ts`'s `interrupts` declaration records.
  */
 const tails = ((globalThis as unknown as { __ufRepoAdminQueue?: Map<string, Promise<void>> })
   .__ufRepoAdminQueue ??= new Map<string, Promise<void>>());
