@@ -189,6 +189,35 @@ function createPrivate(file) {
   }
 }
 
+/**
+ * Delete a snapshot that is not going to be renamed into place, then fail.
+ *
+ * Every way out after `createPrivate` comes through here, because a `.partial`
+ * left behind is never cleaned up by anything: its name is not one `--keep`
+ * matches, so each failed night — a full disk is the usual one — added another
+ * copy of the whole database to the directory. The sidecars go with it: a
+ * `VACUUM INTO` that fails part-way leaves its `-journal` beside the partial
+ * (measured 2026-12-03), and a read of a WAL-mode file can leave `-wal` and
+ * `-shm`.
+ */
+function failDiscarding(file, message) {
+  const stuck = [];
+  for (const name of [file, `${file}-journal`, `${file}-wal`, `${file}-shm`]) {
+    try {
+      fs.rmSync(name, { force: true });
+    } catch (err) {
+      stuck.push(`${name} (${err.message})`);
+    }
+  }
+  if (stuck.length) {
+    fail(
+      `${message}. These could not be deleted either; delete them by hand — ` +
+        `they hold a copy of the database: ${stuck.join(", ")}`,
+    );
+  }
+  fail(`${message}. ${file} has been deleted.`);
+}
+
 function prune(dir, keep) {
   const generated = fs
     .readdirSync(dir)
@@ -237,23 +266,30 @@ function main() {
     fail(`could not create ${partial}: ${err.message}`);
   }
 
-  const db = new Database(source, { readonly: true });
   try {
-    // Bound rather than interpolated: the destination is a path, and a quote in
-    // it would otherwise end the SQL string literal.
-    db.prepare("VACUUM INTO ?").run(partial);
-  } finally {
-    db.close();
+    const db = new Database(source, { readonly: true });
+    try {
+      // Bound rather than interpolated: the destination is a path, and a quote
+      // in it would otherwise end the SQL string literal.
+      db.prepare("VACUUM INTO ?").run(partial);
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    failDiscarding(partial, `the snapshot could not be written: ${err.message}`);
   }
 
   try {
     verify(partial);
   } catch (err) {
-    fs.unlinkSync(partial);
-    fail(`the snapshot did not verify and has been deleted: ${err.message}`);
+    failDiscarding(partial, `the snapshot did not verify: ${err.message}`);
   }
 
-  fs.renameSync(partial, target);
+  try {
+    fs.renameSync(partial, target);
+  } catch (err) {
+    failDiscarding(partial, `could not move the snapshot to ${target}: ${err.message}`);
+  }
 
   const { tables, parts } = summarize(target);
   console.log(`source  ${source} (${bytes(sizeOf(source))} + ${bytes(sizeOf(`${source}-wal`))} WAL)`);

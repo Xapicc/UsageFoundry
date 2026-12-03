@@ -132,7 +132,11 @@ process holding a writable handle is exactly what that design is about.
 
 The snapshot is written under a temporary name and renamed into place only after
 it passes `integrity_check`, so an interrupted backup leaves nothing that looks
-complete.
+complete. A backup that fails — a full disk is the usual way — deletes that file
+and the `-journal` SQLite left beside it, because nothing else would: `--keep`
+matches only a finished snapshot's name. One killed outright, by `SIGKILL` or a
+container stopped mid-write, cannot clean up after itself, and leaves a
+`usagefoundry-<timestamp>.db.partial` for you to delete.
 
 ## What a backup contains
 

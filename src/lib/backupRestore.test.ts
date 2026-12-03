@@ -368,6 +368,26 @@ describe("what a backup leaves on disk", () => {
     assert.deepEqual([...partialModes], ["600"], "the .partial existed with a wider mode");
     assert.equal((fs.statSync(newestBackup(dir)).mode & 0o777).toString(8), "600");
   });
+
+  it("deletes its .partial when the write fails part-way", async () => {
+    // A full disk is the usual night this happens on, and the leftover's name
+    // is not one `--keep` matches, so nothing ever removed it: each failure
+    // added another copy of the whole database to the directory.
+    const source = path.join(root, "ballast-for-failure.db");
+    ballastDatabase(source);
+    const dir = path.join(root, "failed");
+    fs.mkdirSync(dir, { recursive: true });
+
+    // 1024 blocks is 512 KB under `dash` and 1 MB under `bash` — part-way
+    // through an 18 MB snapshot under either spelling of a block (see the
+    // interrupted-restore case for why both matter).
+    const backup = await runScript("backup-db.mjs", [dir, "--db", source], { fileLimitBlocks: 1024 });
+
+    assert.equal(backup.code, 1);
+    assert.match(backup.stderr, /could not be written/);
+    assert.match(backup.stderr, /has been deleted/);
+    assert.deepEqual(fs.readdirSync(dir), [], "the failed backup left a file behind");
+  });
 });
 
 describe("restoring", () => {
