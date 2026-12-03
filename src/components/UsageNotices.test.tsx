@@ -73,6 +73,14 @@ test("the dashboard carries the ceiling notice and not the cache bound", () => {
   assert.doesNotMatch(html, CACHE_BOUND);
 });
 
+test("an unanswered utilisation read sends the operator to the container's own sign-in", () => {
+  // Audit L65: it said "Sign in with `claude`", which in a container is a
+  // terminal on the host signing in a credential this app never reads.
+  const html = render("dashboard", { noCeilings: true });
+  assert.match(html, /Sign in under <a href="\/settings">Settings → Claude account<\/a>/);
+  assert.doesNotMatch(html, /Sign in with/);
+});
+
 test("/usage carries the cache bound and not the ceiling notice", () => {
   const html = render("usage", EVERYTHING);
   for (const notice of [UNPRICED, CACHE_WRITE, READ_FAILURE, CACHE_BOUND]) {

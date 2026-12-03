@@ -354,3 +354,9 @@ nothing about it.
   `UF_CLAUDE_DIR`, `docker compose up -d` and, outside a container,
   `CLAUDE_HOME`. The card moved to `src/components/FirstRun.tsx` so a rendering
   test could hold it.
+- **2026-12-03, audit L65, class A, arguably E.** The dashboard's *No
+  percentages available* notice, for a utilisation read that did not answer,
+  said "Sign in with `claude`". The credential that read uses is this app's
+  own Claude Code's, which in a container is not what a terminal on the host
+  signs in, and Settings → Claude account is where it is signed in. Found by
+  the audit; fixed by naming that row and linking `/settings`.

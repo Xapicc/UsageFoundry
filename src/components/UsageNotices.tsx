@@ -75,11 +75,15 @@ export function UsageNotices({
       {page === "dashboard" && noCeilings && (
         <Notice tone="warn">
           <strong>No percentages available.</strong>{" "}
+          {/* Settings rather than "run `claude`": the credential read is this
+              app's own Claude Code's, which in a container is not the one a
+              terminal on the host signs in, and Settings is where it is. */}
           {meta.planUsageFromApi ? (
             <>
               The account&rsquo;s utilisation read did not answer: Claude
               Code&rsquo;s credential here is missing or expired, or the request
-              failed. Sign in with <span className="mono">claude</span> and it
+              failed. Sign in under{" "}
+              <Link href="/settings">Settings → Claude account</Link> and it
               resumes by itself.
             </>
           ) : (
