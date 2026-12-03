@@ -10,15 +10,20 @@
 /**
  * The one tool an orchestrator block gets that writes anything.
  *
- * Five fields per run and no sixth. There is no template id, no budget, no
- * permission mode, no isolation choice and no model on this schema, and their
- * absence is the whole reason auto-start is defensible: the block's guards were
- * chosen by a person when the graph was saved, and a field here that could name
- * different ones would be a route to `--permission-mode` reached by a model with
- * nobody reading the result. The description says so outright, because a model
- * that believes it can set guards writes a task explaining what guards it wants.
+ * A spec decides what the work is (task, files, done) and which of the runs the
+ * person allowed it is, and never what a run may do or what the server executes.
+ * There is no template id, no budget, no permission mode, no isolation choice
+ * and no model on this schema, and their absence is the whole reason auto-start
+ * is defensible: the block's guards were chosen by a person when the graph was
+ * saved, and a field here that could name different ones would be a route to
+ * `--permission-mode` reached by a model with nobody reading the result. The
+ * description says so outright, because a model that believes it can set guards
+ * writes a task explaining what guards it wants. `files` and `done` are text and
+ * a record handed to the worker, never a guard; `setAside` and `workComplete`
+ * are arguments of the call beside `runs`, not fields of a run, and write
+ * nothing to the board.
  *
- * The fifth is `agent`, and it is on the other side of that line rather than an
+ * `agent` is a field of that kind, and it is on the other side of that line rather than an
  * exception to it: a saved agent is a description and a prompt, the registry
  * refuses a tool list at the door and has no column for a permission mode, so
  * naming one decides *who the run is* exactly as the task text beside it decides
@@ -36,7 +41,10 @@ export const BLOCK_TOOLS = [
       "budget, work-cycle limit, permission mode, isolation — come from the " +
       "block's own template and cannot be set here. Call it once, with the " +
       "whole list; an empty list is a valid answer meaning there is nothing " +
-      "worth doing.",
+      "worth doing. A run is a slice: independently landable, touching the " +
+      "files it names and no others. setAside records tasks you decline to " +
+      "give to the local model; it starts nothing and writes nothing to the " +
+      "board.",
     inputSchema: {
       type: "object",
       properties: {
@@ -98,6 +106,22 @@ export const BLOCK_TOOLS = [
                   "list_folders gives it. A folder outside it is refused. " +
                   "\"\" is the workspace root.",
               },
+              files: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "The repository-relative files this run expects to touch. " +
+                  "Required on a block whose runs go to the local model, " +
+                  "where no two runs may share a file. A record handed to " +
+                  "the worker, not a limit on what it may write.",
+              },
+              done: {
+                type: "string",
+                description:
+                  "One observable condition that is true when this run is " +
+                  "finished. Required on a block whose runs go to the local " +
+                  "model.",
+              },
               agent: {
                 type: "string",
                 description:
@@ -133,6 +157,40 @@ export const BLOCK_TOOLS = [
             required: ["id", "title", "task", "folder"],
             additionalProperties: false,
           },
+        },
+        setAside: {
+          type: "array",
+          description:
+            "Tasks you decline to give to the local model, and why. A record " +
+            "only: nothing is started and nothing on the board changes.",
+          items: {
+            type: "object",
+            properties: {
+              taskId: {
+                type: "string",
+                description: "The full 36-character id from list_tasks.",
+              },
+              decision: {
+                type: "string",
+                enum: ["needs-frontier", "needs-operator"],
+                description:
+                  "needs-frontier: judgement or design work the local model " +
+                  "will not finish. needs-operator: it needs something the " +
+                  "sandbox lacks or a decision only the operator can take.",
+              },
+              reason: { type: "string", description: "Why, in a sentence." },
+            },
+            required: ["taskId", "decision", "reason"],
+            additionalProperties: false,
+          },
+        },
+        workComplete: {
+          type: "string",
+          description:
+            "With an empty runs list: what you checked that shows the " +
+            "repository already satisfies the whole brief. Ends the loop this " +
+            "block is in as finished. Not for blocked or unfit work: set " +
+            "those tasks aside.",
         },
       },
       required: ["runs"],

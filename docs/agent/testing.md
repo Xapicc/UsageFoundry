@@ -182,6 +182,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 | `src/app/api/workflows/dto.test.ts` |  |
 | `haltedMembers.test.ts` |  |
 | `instanceReading.test.ts` |  |
+| `instanceSentences.test.ts` |  |
 | `runWorkflowOrigin.test.ts` |  |
 
 ## [Workflow schedules, Duplicate and the workflow routes](testing/workflow-schedules-and-routes.md)

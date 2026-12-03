@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import type { WorkflowEdge } from "../../../lib/workflowGraph";
 import { passMemberId } from "../../../lib/passIds";
-import { instanceWaiter } from "./dto";
+import { instanceWaiter, reviewItemDTO } from "./dto";
 
 /**
  * What the instance page is told each member waits for.
@@ -89,5 +89,59 @@ describe("instanceWaiter", () => {
   it("is empty for a block that starts first", () => {
     const waitsFor = instanceWaiter({ nodes: [{ id: "root", kind: "run" }], edges: [] });
     assert.deepEqual(waitsFor("root", null), []);
+  });
+});
+
+describe("reviewItemDTO", () => {
+  const row = (over: Partial<Parameters<typeof reviewItemDTO>[0]> = {}): Parameters<typeof reviewItemDTO>[0] => ({
+    origin_run_id: "o",
+    run_id: "r",
+    position: 0,
+    round: 1,
+    status: "approved",
+    review_id: "rev",
+    note: null,
+    cost_usd: 0,
+    committed_nothing: 0,
+    check_json: null,
+    check_fixes: 0,
+    outside_files: null,
+    ...over,
+  });
+
+  it("carries a stored check and its fix rounds to the page, without the output tail", () => {
+    const stored = {
+      headSha: "abc",
+      command: "npm test",
+      ran: true,
+      passed: false,
+      ending: "exit 1",
+      tail: "boom",
+      reason: "exit 1",
+      at: 5,
+    };
+    const dto = reviewItemDTO(row({ check_json: JSON.stringify(stored), check_fixes: 1, outside_files: 2 }));
+    assert.equal(dto.checkFixes, 1);
+    assert.deepEqual(dto.check, {
+      headSha: "abc",
+      command: "npm test",
+      ran: true,
+      passed: false,
+      ending: "exit 1",
+      reason: "exit 1",
+      at: 5,
+    });
+    assert.equal(dto.outsideFiles, 2);
+  });
+
+  it("carries the outside-files count of an item that stored no check", () => {
+    const dto = reviewItemDTO(row({ outside_files: 1 }));
+    assert.equal(dto.check, null);
+    assert.equal(dto.outsideFiles, 1);
+  });
+
+  it("reads no stored check, or one it cannot parse, as null", () => {
+    assert.equal(reviewItemDTO(row()).check, null);
+    assert.equal(reviewItemDTO(row({ check_json: "{not json" })).check, null);
   });
 });

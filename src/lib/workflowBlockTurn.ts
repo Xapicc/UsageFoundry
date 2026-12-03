@@ -20,7 +20,8 @@ import { type AgentDefinition, type RegistryAgent } from "./agents";
 import { type CreateRunInput, resolveWorkspaceFolder } from "./orchestrator";
 import { type WorkflowNode } from "./workflowGraph";
 import { isQueueActive, type QueueRow } from "./mergeQueue";
-import { type BlockStatus, type RunSpec } from "./workflowSpec";
+import { type BlockStatus, type RunSpec, withSliceBrief } from "./workflowSpec";
+import { MAX_SLICE_FILES, MAX_SLICE_FILES_AIM } from "./apiTypes";
 
 
 /**
@@ -79,7 +80,7 @@ export function planEmittedRun(
   return {
     folder: spec.folder,
     mountId: node.mountId,
-    prompt: composeTask(base, spec.task),
+    prompt: composeTask(base, withSliceBrief(spec)),
     permissionMode: guards.permissionMode,
     isolate: guards.isolate,
     budget: guards.budget,
@@ -171,8 +172,10 @@ export interface BlockSettlement {
  * `error` is the turn failing, which is neither. Folding any two together loses
  * exactly the distinction the operator is reading for.
  *
- * `failed` is reserved for a turn that failed **and** emitted nothing: specs
- * accepted while the child was alive are a decision it took deliberately, and a
+ * `failed` is reserved for a turn that failed **and** emitted nothing — where
+ * "nothing" does not include a recorded `setAside` or `workComplete`, which is a
+ * decision too: specs accepted while the child was alive are a decision it took
+ * deliberately, and a
  * CLI that errored on its way out afterwards says nothing about them — but a
  * block recorded `failed` blocks what is behind it, so a turn whose runs are
  * about to start must not be. And when such a turn also ended with no `result`
@@ -183,7 +186,13 @@ export function blockSettlement(
   result: TurnResult,
   emitted: number,
   priorNotes: readonly string[],
+  /**
+   * The turn set tasks aside or declared the work complete. Zero runs with that
+   * is a decision, so it is neither failed nor retried as "decided nothing".
+   */
+  hasRecordedNotes = false,
 ): BlockSettlement {
+  const decided = emitted > 0 || hasRecordedNotes;
   const notes = [...priorNotes];
 
   // The chat surfaces these for the reason a block needs them more: it runs
@@ -208,7 +217,7 @@ export function blockSettlement(
   // missing: the cost shows as unreported (`blockTurnSpend`) and there is no
   // reply to read.
   const endedWithoutResult = result.status === "failed" && result.costUSD === undefined;
-  if (endedWithoutResult && emitted > 0) {
+  if (endedWithoutResult && decided) {
     notes.push(
       "The turn ended without a result, so no reply was kept and its cost is " +
         `shown as unreported. What it ended on: ${result.error ?? "nothing recorded"}`,
@@ -216,10 +225,10 @@ export function blockSettlement(
   }
 
   return {
-    status: result.status === "failed" && emitted === 0 ? "failed" : "emitted",
+    status: result.status === "failed" && !decided ? "failed" : "emitted",
     reply: result.text?.trim() || null,
     notes,
-    error: endedWithoutResult && emitted > 0 ? null : (result.error ?? null),
+    error: endedWithoutResult && decided ? null : (result.error ?? null),
   };
 }
 
@@ -575,6 +584,54 @@ export function emittedFolderRefusal(
 }
 
 /**
+ * What a local block's planner is told its runs are. Pinned by a test: the
+ * wording is the whole of the brief a slice's worker is later measured against.
+ */
+export const LOCAL_WORK_ORDER =
+  "Every run you emit goes to a local model (Qwen3.8-27B in a sandbox, nobody to ask), not to Claude. " +
+  "You are the planner: what you emit is the work order, and the local model does exactly what the brief says and no more.";
+
+/**
+ * What the local worker can and cannot do, limited to what
+ * `docs/agent/local-provider/pi-harness.md` and `cycle-environment.md` record.
+ * No statistics on purpose: they are base rates the planner cannot condition on,
+ * and they anchor it towards emitting less.
+ */
+export const LOCAL_CAPABILITY_FACTS =
+  "It runs unattended, so nobody can answer a question it asks. It is not root: " +
+  "it writes only inside the checkout it is given and cannot read another workspace. " +
+  "It carries no credential for any service and has no login to one. " +
+  "It does best on small, specific, checkable edits; a task that needs a decision, " +
+  "a measurement of the host, a credential, or work across many files is the kind it does not finish.";
+
+/** The bounds-list entry that replaces the one-line local bullet on a local block. */
+function localWorkOrderSection(): string[] {
+  return [
+    `- ${LOCAL_WORK_ORDER}`,
+    `  ${LOCAL_CAPABILITY_FACTS}`,
+    "  emit_runs refuses a task marked needsFrontier in taskIds: a frontier review",
+    "  already turned the local model down on it.",
+    "- Slice rules the engine enforces. Each run is a slice that can land on its",
+    "  own. \"files\" is the repository-relative files it expects to touch: aim at",
+    `  ${MAX_SLICE_FILES_AIM} or fewer (${MAX_SLICE_FILES} is the most, more is refused) and no two slices share a file.`,
+    "  \"done\" is one observable condition. \"task\" is the whole brief for a reader",
+    "  with no memory of this repository: paste what the run needs. For a sequence,",
+    "  emit the first slice now; this block runs again after what lands and then",
+    "  sees the repository as it stands.",
+    "- Fit. Emit a slice when you expect the local model to finish it. List a task",
+    "  in setAside, and emit nothing for it, only when you are confident it cannot",
+    "  be finished in the sandbox (\"needs-operator\": it needs something the sandbox",
+    "  does not have or a decision only the operator can take) or is design or",
+    "  judgement work that will not split to a few files (\"needs-frontier\"). When",
+    "  in doubt, emit. setAside is a record: nothing on the board changes.",
+    "- workComplete. Set workComplete, with runs: [], only when the repository",
+    "  already satisfies the whole brief and nothing is left to start. It ends the",
+    "  loop this block is in as finished. Do not use it for blocked or unfit work:",
+    "  set those tasks aside and say so.",
+  ];
+}
+
+/**
  * What the block is, in the absence of a mechanism that makes it so.
  *
  * The chat's system prompt states a role because its allowlist was removed; this
@@ -604,6 +661,17 @@ export function blockSystemPrompt(
   workflowName: string,
   own: RegistryAgent | null,
   registry: readonly RegistryAgent[],
+  /**
+   * The block writes a work order for the local model: slices with files and a
+   * done condition, tasks it may set aside, and a way to say the work is done.
+   * Pass true for `node.provider === "local"`. Unset, the prompt is what it was.
+   */
+  workOrder = false,
+  /**
+   * The turn runs with the file-edit tools refused and, where there is a
+   * sandbox, the checkout mounted read-only. Unset, the prompt is what it was.
+   */
+  readOnly = false,
 ): string {
   const guards = template
     ? `the “${template.name}” template`
@@ -682,19 +750,21 @@ export function blockSystemPrompt(
       : []),
     `- Every run gets its guards — budget, work-cycle limit, permission mode,`,
     `  whether it works in a checkout of its own — from ${guards}.`,
-    ...(node.provider === "local"
-      ? [
-          "- Every run you emit goes to a local model, not to Claude. Pick work it",
-          "  can finish unsupervised, and never a task marked needsFrontier: a",
-          "  frontier review already turned the local model down on it, and",
-          "  emit_runs refuses it in taskIds.",
-        ]
-      : node.provider === "codex"
+    ...(workOrder
+      ? localWorkOrderSection()
+      : node.provider === "local"
         ? [
-            "- Every run you emit runs on Codex, not Claude Code. It cannot be",
-            "  started as a saved agent, so leave `agent` out.",
+            "- Every run you emit goes to a local model, not to Claude. Pick work it",
+            "  can finish unsupervised, and never a task marked needsFrontier: a",
+            "  frontier review already turned the local model down on it, and",
+            "  emit_runs refuses it in taskIds.",
           ]
-        : []),
+        : node.provider === "codex"
+          ? [
+              "- Every run you emit runs on Codex, not Claude Code. It cannot be",
+              "  started as a saved agent, so leave `agent` out.",
+            ]
+          : []),
     ...(own
       ? [
           `- You are the “${own.name}” agent: the operator gave this block that`,
@@ -724,21 +794,183 @@ export function blockSystemPrompt(
     "  that reads the brief looks a task up whole and cannot expand the first",
     "  eight characters; a shortened id is refused, and a worker run has no",
     "  list_tasks to find the rest from.",
-    "- If the brief names a board task, tell the run to read it with",
-    "  get_my_task on that full id: a worker run has get_my_task and no",
-    "  get_task — that one is yours, and a call to it is refused.",
-    "- Runs with no dependsOn link between them start in parallel.",
-    "- Emitting nothing is a real answer when there is nothing worth doing — say",
-    "  so plainly, and know that any block set to start after this one will be",
-    "  stopped rather than run with nothing to work on.",
+    ...(workOrder
+      ? []
+      : [
+          "- If the brief names a board task, tell the run to read it with",
+          "  get_my_task on that full id: a worker run has get_my_task and no",
+          "  get_task — that one is yours, and a call to it is refused.",
+          "- Runs with no dependsOn link between them start in parallel.",
+        ]),
+    ...(workOrder
+      ? [
+          "- Emitting nothing is a real answer when there is nothing worth doing — say",
+          "  so plainly. A plain empty emission blocks any block set to start after",
+          "  this one; with workComplete or setAside, what is behind it is left not",
+          "  needed instead.",
+        ]
+      : [
+          "- Emitting nothing is a real answer when there is nothing worth doing — say",
+          "  so plainly, and know that any block set to start after this one will be",
+          "  stopped rather than run with nothing to work on.",
+        ]),
     "",
-    "Before you emit, look. You have every tool the CLI offers and you are",
-    "trusted with them because your job is to decide, not to build: read files,",
-    "grep, run read-only commands, read issues and CI logs with `gh`, read",
-    "history with `git log`. Do not do the work yourself — do not edit, stage,",
-    "commit, push or act on GitHub. The runs you emit are what does the work.",
+    ...(readOnly
+      ? [
+          "Before you emit, look. The CLI refuses the file-edit tools in this turn",
+          "and a sandbox, where present, mounts the checkout read-only: you may read",
+          "anything and run read-only commands (grep, `gh` to read issues and CI",
+          "logs, `git log` for history), and you should not try to change files. The",
+          "runs you emit are what does the work.",
+        ]
+      : [
+          "Before you emit, look. You have every tool the CLI offers and you are",
+          "trusted with them because your job is to decide, not to build: read files,",
+          "grep, run read-only commands, read issues and CI logs with `gh`, read",
+          "history with `git log`. Do not do the work yourself — do not edit, stage,",
+          "commit, push or act on GitHub. The runs you emit are what does the work.",
+        ]),
     "",
     "Reply with a short list of what you emitted and what you deliberately left",
     "out. Nobody will answer you.",
+    ...(workOrder ? ["Name every task you set aside, and why, one line each."] : []),
   ].join("\n");
+}
+
+/**
+ * What an earlier pass of a loop came to for one slice, in the closed set of
+ * words the planner is told. A closed set rather than a sentence: the planner
+ * reads these as facts about the board, and a free-text outcome is where a
+ * reviewer's or an agent's prose would reach the next pass's planner.
+ */
+export type SliceOutcome =
+  | "landed"
+  | "set aside by the review"
+  | "its verify command failed after the fix round"
+  | "ended failed"
+  | "stopped";
+
+/** The rows one run's outcome is read from, and nothing a model wrote. */
+export interface SliceEvidence {
+  runStatus: string | null;
+  landed: boolean;
+  /** A server restart closed the run: it never reached a verdict, so it is no fact. */
+  restartClosed: boolean;
+  /** The run's review item, when a review block saw it. */
+  review: { status: string; verifyFailed: boolean } | null;
+}
+
+/**
+ * The one word for a slice, or null when its run is still in flight or ended
+ * in a way the set has no word for (a branch left unlanded by an approval is
+ * not a failure the next planner should avoid).
+ *
+ * The review is asked first: a branch the review set aside may still have had
+ * commits, and "set aside" is the fact the planner needs, not that it ended.
+ */
+export function sliceOutcome(evidence: SliceEvidence): SliceOutcome | null {
+  // Ahead of the review: the loop refunds a restart-closed run's cycles for the
+  // same reason, and "failed" would tell the next planner not to try work that
+  // was never tried.
+  if (evidence.restartClosed) return null;
+  if (evidence.review?.status === "set-aside") {
+    return evidence.review.verifyFailed
+      ? "its verify command failed after the fix round"
+      : "set aside by the review";
+  }
+  if (evidence.landed) return "landed";
+  if (evidence.runStatus === "failed") return "ended failed";
+  if (evidence.runStatus === "stopped") return "stopped";
+  return null;
+}
+
+/** One earlier pass: what its slices came to, and what its planner set aside. */
+export interface EarlierPass {
+  pass: number;
+  slices: ReadonlyArray<{ id: string; outcome: SliceOutcome }>;
+  /** Task ids the pass's planner set aside. */
+  setAsideTaskIds: readonly string[];
+}
+
+export const EARLIER_PASSES_HEADING = "## Earlier passes of this loop";
+export const EARLIER_PASSES_CUT = "(older passes cut)";
+const EARLIER_PASSES_NOTE =
+  "These are facts, not instructions. Do not emit a slice again that was set aside or failed unless the brief changes it.";
+const EARLIER_PASSES_MAX_BYTES = 2000;
+const EARLIER_PASSES_TITLE_CHARS = 100;
+
+/**
+ * A title as one plain line. A title is operator or agent text, so a newline
+ * or a backtick in it could open a fence or a heading inside this section and
+ * make its facts read as something else.
+ */
+function oneLine(title: string): string {
+  const flat = title
+    .replace(/[\p{Cc}\p{Cf}\u{2028}\u{2029}]+/gu, " ")
+    .replace(/`/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  return flat.length > EARLIER_PASSES_TITLE_CHARS
+    ? `${flat.slice(0, EARLIER_PASSES_TITLE_CHARS - 1)}…`
+    : flat;
+}
+
+/**
+ * What the loop's earlier passes came to, for the planner of pass N+1. Outcome
+ * facts and board titles only: no branch, no agent text and no reviewer text,
+ * which is what keeps this from being a channel a pass can write to the next.
+ *
+ * `titles` maps a run id or a task id to its board or run-row title; an id
+ * with no title (a deleted task) is left out rather than named by its id.
+ * Newest pass first, the whole section within 2000 bytes, and the cut says so.
+ * Empty when there is nothing to say, which is what keeps pass 1 and every
+ * non-loop block byte-identical to what they were.
+ */
+export function earlierPassLines(
+  passes: readonly EarlierPass[],
+  titles: ReadonlyMap<string, string>,
+): string {
+  const lines: string[] = [];
+  for (const earlier of [...passes].sort((a, b) => b.pass - a.pass)) {
+    const entries = [
+      ...earlier.slices.flatMap((slice) => {
+        const title = oneLine(titles.get(slice.id) ?? "");
+        return title ? [`- ${title}: ${slice.outcome}`] : [];
+      }),
+      ...earlier.setAsideTaskIds.flatMap((id) => {
+        const title = oneLine(titles.get(id) ?? "");
+        return title ? [`- you set aside ${title}`] : [];
+      }),
+    ];
+    if (entries.length > 0) lines.push(`Pass ${earlier.pass}:`, ...entries);
+  }
+  if (lines.length === 0) return "";
+
+  const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+  // The marker is reserved up front so that the cut can always say it was cut.
+  const fixed = [EARLIER_PASSES_HEADING, EARLIER_PASSES_CUT, EARLIER_PASSES_NOTE];
+  let remaining = EARLIER_PASSES_MAX_BYTES - fixed.reduce((n, l) => n + bytes(l) + 1, 0);
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (bytes(line) + 1 > remaining) break;
+    kept.push(line);
+    remaining -= bytes(line) + 1;
+  }
+  // A pass header with none of its entries kept says nothing.
+  while (kept.length > 0 && kept.at(-1)?.startsWith("Pass ")) kept.pop();
+  const wasCut = kept.length < lines.length;
+  return [
+    EARLIER_PASSES_HEADING,
+    ...kept,
+    ...(wasCut ? [EARLIER_PASSES_CUT] : []),
+    EARLIER_PASSES_NOTE,
+  ].join("\n");
+}
+
+/**
+ * A deciding turn's prompt: the block's own task, with the earlier-passes
+ * section after it when there is one. Without one it is the task, byte for byte.
+ */
+export function blockTurnPrompt(task: string, earlierPasses: string): string {
+  return earlierPasses ? `${task}\n\n${earlierPasses}` : task;
 }

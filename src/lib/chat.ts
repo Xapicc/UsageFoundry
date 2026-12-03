@@ -1127,6 +1127,9 @@ export interface TurnResult {
   denials?: string[];
 }
 
+/** The CLI's file-editing tools, which a `readOnly` turn is not offered. */
+const READ_ONLY_DENIED_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"] as const;
+
 /** Everything one headless orchestrator turn differs from another by. */
 export interface OrchestratorChildOptions {
   /** What its capability token speaks for, and so which tools it is offered. */
@@ -1167,6 +1170,20 @@ export interface OrchestratorChildOptions {
    * reason rather than an omission.
    */
   agent?: AgentDefinition | null;
+  /**
+   * Take the turn's ability to write away, by mechanism rather than by a
+   * sentence in its prompt. The chat never sets it; a workflow's deciding turn
+   * does, because it plans work for runs cut from the tree it would otherwise
+   * be free to edit.
+   *
+   * Two layers, and the second is only there where a sandbox is. The file tools
+   * (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) are denied on every
+   * install. Under `UF_SANDBOX` the overlay's write set holds no mount, so
+   * `Bash` cannot write one either. On a stock install `Bash` is not removed
+   * and not confined, and nothing checks the tree after the turn. `--add-dir`
+   * still lists every mount: the turn has to read them.
+   */
+  readOnly?: boolean;
   /** `--max-budget-usd`, the only thing bounding the spend inside the CLI. */
   maxBudgetUSD: number | null;
   /**
@@ -1317,6 +1334,12 @@ function launchOrchestratorChild(
   // permission system.
   args.push("--allowedTools", ...SEARCH_TOOLS);
 
+  // Layer 1 of a read-only turn, on every install. One flag carrying all four
+  // names, because a second `--disallowedTools` replaces the first
+  // (`cycleInvocation.ts`); this child carries no other. Deny beats the
+  // allowlist above. `Bash` stays: layer 2 is what confines it.
+  if (o.readOnly) args.push("--disallowedTools", ...READ_ONLY_DENIED_TOOLS);
+
   // And the same list again as this child's write set, if anything confines
   // it at all. The same encoder the work cycle and the reviewer use, and
   // deliberately the widest of the three sets it produces: this child is
@@ -1340,12 +1363,18 @@ function launchOrchestratorChild(
   // the child is spawned with: `chatHomeEnv` removes a variable naming a path
   // in the agents' `HOME`, and a pin read off any other environment would put
   // it back.
-  const env = chatEnv();
+  //
+  // A read-only turn's write set holds neither mount: `writeSet` still adds
+  // `CLAUDE_CONFIG_DIR` and `os.tmpdir()`, so the child starts and its
+  // `Bash` can read everything it was handed and write nothing of it.
+  // `GIT_OPTIONAL_LOCKS=0` keeps a `git status` from trying to refresh the
+  // index, a write the sandbox would refuse and a stock install would make.
+  const env = o.readOnly ? { ...chatEnv(), GIT_OPTIONAL_LOCKS: "0" } : chatEnv();
   args.push(
     ...chatSettingsArgs(
       sandboxOverlayFor({
         kind: "chat",
-        dirs: mountDirs,
+        dirs: o.readOnly ? [] : mountDirs,
         denyRead: chatCapabilityDenyRead(),
       }),
       env,

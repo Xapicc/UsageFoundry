@@ -30,6 +30,11 @@ const SESSION = "stub-session-reading";
 
 const STUB = `#!/usr/bin/env node
 const session = ${JSON.stringify(SESSION)};
+// What the child was spawned with, for the cases that read the argv and env.
+require("node:fs").writeFileSync(
+  ${JSON.stringify(path.join(tmp, "spawn.json"))},
+  JSON.stringify({ argv: process.argv.slice(2), env: process.env }),
+);
 const usage = { input_tokens: 10, output_tokens: 5 };
 for (const event of [
   { type: "system", subtype: "init", session_id: session },
@@ -50,6 +55,10 @@ process.env.WORKSPACE_ROOT = path.join(tmp, "workspace");
 delete process.env.WORKSPACE_ROOTS;
 process.env.CLAUDE_BIN = stub;
 
+fs.mkdirSync(process.env.WORKSPACE_ROOT, { recursive: true });
+// The sandbox fill writes placeholders into it and warns when it cannot.
+fs.mkdirSync(process.env.CLAUDE_CONFIG_DIR, { recursive: true });
+
 const config = require("./config") as typeof import("./config");
 assert.equal(
   config.DATA_DIR,
@@ -66,9 +75,13 @@ after(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-function turn(onProgress?: (acc: ChatTurnAccumulator) => void): Promise<TurnResult> {
+function turn(
+  onProgress?: (acc: ChatTurnAccumulator) => void,
+  extra: { readOnly?: boolean; folder?: string } = {},
+): Promise<TurnResult> {
   return new Promise<TurnResult>((resolve) =>
     runOrchestratorChild({
+      ...extra,
       subject: { kind: "block", instanceId: "instance", nodeId: "node" },
       prompt: "Decide what to run.",
       appendSystemPrompt: "You are an orchestrator block.",
@@ -80,6 +93,111 @@ function turn(onProgress?: (acc: ChatTurnAccumulator) => void): Promise<TurnResu
     }),
   );
 }
+
+interface Spawned {
+  argv: string[];
+  env: Record<string, string | undefined>;
+}
+
+/** Run one turn and return what the stub saw of its own argv and environment. */
+async function spawnedWith(extra: { readOnly?: boolean }): Promise<Spawned> {
+  const result = await turn(undefined, extra);
+  assert.equal(result.status, "idle", `settled ${JSON.stringify(result)}`);
+  return JSON.parse(fs.readFileSync(path.join(tmp, "spawn.json"), "utf8")) as Spawned;
+}
+
+/** The `sandbox.filesystem.allowWrite` of the child's one `--settings`, or null when it carries none. */
+function allowWriteOf(spawned: Spawned): string[] | null {
+  const settings = JSON.parse(spawned.argv[spawned.argv.indexOf("--settings") + 1]) as {
+    sandbox?: { filesystem: { allowWrite: string[] } };
+  };
+  return settings.sandbox?.filesystem.allowWrite ?? null;
+}
+
+const MANAGED_SANDBOX_POLICY = JSON.stringify({
+  sandbox: { enabled: true, filesystem: { denyRead: ["/secret"] } },
+});
+
+/**
+ * Makes the install read as one with the given managed settings file (or none,
+ * for `null`), for the length of `body`. `MANAGED_SETTINGS_PATH` is a constant
+ * in `/etc`, so the read is answered here instead of asking the host, which may
+ * have a real policy installed; every other read goes through untouched.
+ */
+async function withManagedSettings<T>(policy: string | null, body: () => Promise<T>): Promise<T> {
+  const real = fs.readFileSync;
+  fs.readFileSync = ((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (target !== "/etc/claude-code/managed-settings.json") {
+      return (real as (...a: unknown[]) => unknown)(target, ...rest);
+    }
+    if (policy === null) {
+      throw Object.assign(new Error(`ENOENT: no such file or directory, open '${target}'`), { code: "ENOENT" });
+    }
+    return policy;
+  }) as typeof fs.readFileSync;
+  try {
+    return await body();
+  } finally {
+    fs.readFileSync = real;
+  }
+}
+
+describe("a read-only deciding turn", () => {
+  const DENIED = ["--disallowedTools", "Edit", "Write", "MultiEdit", "NotebookEdit"];
+
+  it("is denied the file tools on the argv, and the chat's argv is otherwise the same", async () => {
+    const chat = await spawnedWith({});
+    const readOnly = await spawnedWith({ readOnly: true });
+    assert.ok(!chat.argv.includes("--disallowedTools"), "the chat gained a deny list");
+    const at = readOnly.argv.indexOf("--disallowedTools");
+    assert.notEqual(at, -1, "no --disallowedTools on a read-only turn");
+    assert.deepEqual(readOnly.argv.slice(at, at + DENIED.length), DENIED);
+    assert.ok(readOnly.argv.includes("--allowedTools"), "the search allowlist went missing");
+    // Everything else, mounts included: the turn still has to read them. The
+    // capability config path is minted per turn, so it is masked in both.
+    const mask = (argv: string[]) => argv.map((a) => a.replace(/uf-[^/\s"]+/g, "X"));
+    assert.deepEqual(mask(readOnly.argv.filter((_, i) => i < at || i >= at + DENIED.length)), mask(chat.argv));
+  });
+
+  it("sets GIT_OPTIONAL_LOCKS=0, and the chat does not gain it", async () => {
+    // The child inherits this process's environment, so a host that exports the
+    // variable would make the chat-side assertion fail for the wrong reason.
+    const inherited = process.env.GIT_OPTIONAL_LOCKS;
+    delete process.env.GIT_OPTIONAL_LOCKS;
+    try {
+      const chat = await spawnedWith({});
+      const readOnly = await spawnedWith({ readOnly: true });
+      assert.equal(readOnly.env.GIT_OPTIONAL_LOCKS, "0");
+      assert.equal(chat.env.GIT_OPTIONAL_LOCKS, undefined);
+    } finally {
+      if (inherited !== undefined) process.env.GIT_OPTIONAL_LOCKS = inherited;
+    }
+  });
+
+  it("has no overlay on a stock install, where only the tool deny holds", async () => {
+    // The arrangement is `none` (no managed file), which `sandboxOverlay`
+    // answers with nothing at all. Layer 2 is absent there by design, and this
+    // says so rather than skipping.
+    const readOnly = await withManagedSettings(null, () => spawnedWith({ readOnly: true }));
+    assert.equal(allowWriteOf(readOnly), null);
+  });
+
+  it("under a sandbox has no mount in its write set, and the chat has them", async () => {
+    const mount = config.WORKSPACE_ROOT;
+    assert.ok(fs.existsSync(mount), "the test mount must exist for --add-dir to list it");
+    const [chat, readOnly] = await withManagedSettings(MANAGED_SANDBOX_POLICY, async () => [
+      await spawnedWith({}),
+      await spawnedWith({ readOnly: true }),
+    ]);
+    assert.ok(allowWriteOf(chat)?.includes(mount), `chat write set ${JSON.stringify(allowWriteOf(chat))}`);
+    const writable = allowWriteOf(readOnly);
+    assert.ok(writable, "a read-only turn under a sandbox lost its overlay, and so its confinement");
+    assert.ok(!writable.includes(mount), `read-only write set ${JSON.stringify(writable)}`);
+    assert.ok(writable.includes(config.CLAUDE_CONFIG_DIR));
+    assert.ok(writable.includes(os.tmpdir()));
+    assert.ok(readOnly.argv.includes(mount), "the mount must stay on --add-dir");
+  });
+});
 
 describe("a child turn's verdict, read off its stream", () => {
   it("is the result's reply, session and cost when nobody watches the turn", async () => {

@@ -2052,6 +2052,26 @@ test("the worst case counts a review member's fix runs for every branch a pass c
   );
 });
 
+test("a review member adds nothing to the worst case beyond its fix rounds", () => {
+  // Only the arithmetic: that a check fix really spends one of those rounds is
+  // pinned by the `nextCheckStep` cases in `reviewBlock.test.ts` and the "no run
+  // past fixRounds" cases in `reviewBlockRun.test.ts`. A review block's
+  // verify-command failure is sent back as one of its ordinary fix rounds, so it
+  // starts no run this bound does not already count: three passes of a run and an orchestrator that fans
+  // out to two, with two fix rounds, are at most passes x (1 + (1 + fanOut) +
+  // fixRounds x (1 + fanOut)) runs, and the review member adds nothing of its own.
+  const members = [
+    { kind: "run" as const, fanOut: null, fixRounds: null },
+    { kind: "orchestrator" as const, fanOut: 2, fixRounds: null },
+  ];
+  const withReview = [...members, { kind: "review" as const, fanOut: null, fixRounds: 2 }];
+  assert.equal(worstCaseRuns(3, withReview), 3 * (1 + 3 + 2 * 3));
+  assert.equal(
+    worstCaseRuns(3, [...members, { kind: "review" as const, fanOut: null, fixRounds: 0 }]),
+    worstCaseRuns(3, members),
+  );
+});
+
 test("the worst case counts a fan-out again on every pass", () => {
   // The number an operator cannot do in their head, and the one a press of Run
   // is approved against: four passes of one block reads as four runs and is

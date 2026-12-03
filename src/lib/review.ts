@@ -419,6 +419,12 @@ export async function startReview(
      * recorded by `recordCheckRejection` instead.
      */
     preCheck?: PreReviewCheck | null;
+    /**
+     * Facts the caller knows about this run that the diff cannot show, put among
+     * the run's own facts in the prompt. The caller fences anything it did not
+     * write; this module neither reads nor judges them.
+     */
+    briefLines?: readonly string[];
   } = {},
 ): Promise<ReviewOutcome> {
   // A review is a billed child and a `run_reviews` row, so it is a write like
@@ -508,7 +514,7 @@ export async function startReview(
     // fails *open* when it does not. Its `Bash` needs `assistSettingsArgs` too:
     // `plan` hands a command it does not read as read-only to auto mode's check.
     permissionMode: "plan",
-    prompt: buildPrompt(run, diff, text, certifying ? missing : [], certifying, opts.preCheck ?? null, report),
+    prompt: buildPrompt(run, diff, text, certifying ? missing : [], certifying, opts.preCheck ?? null, report, opts.briefLines ?? []),
     // Past argv's 128 KiB once the diff is whole, and stdin has no such cap.
     promptOnStdin: true,
     onLine: coverage?.onLine,
@@ -1054,6 +1060,7 @@ function buildPrompt(
   certifying: boolean,
   preCheck: PreReviewCheck | null,
   report: ReviewReport | null,
+  briefLines: readonly string[],
 ): string {
   const ending = run.stop_reason
     ? `\nHow the run ended: ${run.stop_reason}\n`
@@ -1077,6 +1084,7 @@ function buildPrompt(
     ending,
     ...reportLines(report),
     ...boardLines(run),
+    ...briefLines,
     `Branch: ${diff.branch ?? "(unknown)"} — ${diff.filesChanged} file(s) changed, +${diff.added} −${diff.deleted}.`,
     leftovers,
     "The diff:",

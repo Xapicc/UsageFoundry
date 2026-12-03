@@ -2658,3 +2658,162 @@ test("a loopback page on a port the app does not serve is refused", async () => 
   ).n;
   assert.equal(after, before, "the refusal wrote a request_log row");
 });
+
+
+/**
+ * A started instance with one orchestrator block that is mid-turn, and the
+ * capability token that turn would carry. Inserted rather than started: what
+ * is under test is what `emit_runs` says and writes, not a child process.
+ */
+function thinkingBlock(provider: string | null): { instanceId: string; token: string } {
+  const instanceId = randomUUID();
+  const now = Date.now();
+  const graph = JSON.stringify({
+    nodes: [
+      {
+        id: "decide",
+        name: "Decide",
+        kind: "orchestrator",
+        templateId: null,
+        mountId: MOUNT,
+        folder: "RepoOne",
+        task: "decide",
+        promptOverride: null,
+        agentId: null,
+        fanOut: 2,
+        provider,
+      },
+    ],
+    edges: [],
+  });
+  db()
+    .prepare("INSERT INTO workflows (id, name, graph, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+    .run(`wf-${instanceId}`, `Decide ${instanceId}`, graph, now, now);
+  db()
+    .prepare(
+      "INSERT INTO workflow_instances (id, workflow_id, workflow_name, graph, created_at, status) VALUES (?, ?, ?, ?, ?, 'started')",
+    )
+    .run(instanceId, `wf-${instanceId}`, "Decide", graph, now);
+  db()
+    .prepare(
+      "INSERT INTO workflow_instance_blocks (instance_id, node_id, node_name, position, kind, status, started_at) VALUES (?, 'decide', 'Decide', 0, 'orchestrator', 'thinking', ?)",
+    )
+    .run(instanceId, now);
+  return { instanceId, token: chat.mintCapability({ kind: "block", instanceId, nodeId: "decide" }) };
+}
+
+test("emit_runs offers files, done, setAside and workComplete, and neither attempts nor checks", async () => {
+  const { token } = thinkingBlock(null);
+  const listed = (await rpc(token, "tools/list")) as {
+    tools: {
+      name: string;
+      description: string;
+      inputSchema: {
+        additionalProperties: boolean;
+        properties: {
+          runs: { items: { additionalProperties: boolean; properties: Record<string, unknown> } };
+          setAside: { items: { additionalProperties: boolean; properties: Record<string, unknown> } };
+        } & Record<string, unknown>;
+      };
+    }[];
+  };
+  const tool = listed.tools.find((t) => t.name === "emit_runs");
+  assert.ok(tool, "a block is offered emit_runs");
+  const { properties, additionalProperties } = tool.inputSchema;
+
+  assert.deepEqual(Object.keys(properties).sort(), ["runs", "setAside", "workComplete"]);
+  assert.equal(additionalProperties, false);
+  assert.equal(properties.runs.items.additionalProperties, false);
+  const fields = Object.keys(properties.runs.items.properties);
+  assert.ok(fields.includes("files") && fields.includes("done"), `run fields ${fields.join(", ")}`);
+  assert.ok(!fields.includes("attempts") && !fields.includes("checks"), `run fields ${fields.join(", ")}`);
+  assert.deepEqual(Object.keys(properties.setAside.items.properties).sort(), ["decision", "reason", "taskId"]);
+  assert.match(tool.description, /A run is a slice: independently landable, touching the files it names and no others\./);
+  assert.match(
+    tool.description,
+    /setAside records tasks you decline to give to the local model; it starts nothing and writes nothing to the board\./,
+  );
+});
+
+test("emit_runs refuses a local run that carries attempts, and records nothing", async () => {
+  const { instanceId, token } = thinkingBlock("local");
+  const refused = await callTool(token, "emit_runs", {
+    // A valid slice, so the refusal can only be the one for `attempts`.
+    runs: [{ id: "a", title: "A", task: "do a", folder: "RepoOne", files: ["a.ts"], done: "a.ts exists", attempts: 3 }],
+  });
+  assert.equal(refused.isError, true, refused.text);
+  assert.match(refused.text, /"attempts"/);
+  const row = db()
+    .prepare("SELECT emitted_specs AS specs FROM workflow_instance_blocks WHERE instance_id = ?")
+    .get(instanceId) as { specs: string | null };
+  assert.equal(row.specs, null, "a refused emission stored something");
+});
+
+test("emit_runs accepts a Claude block's run that carries attempts, as before", async () => {
+  const { token } = thinkingBlock(null);
+  const accepted = await callTool(token, "emit_runs", {
+    runs: [{ id: "a", title: "A", task: "do a", folder: "RepoOne", attempts: 3 }],
+  });
+  assert.equal(accepted.isError, false, accepted.text);
+});
+
+test("emit_runs refuses setAside and workComplete on a block that is not local, and records nothing", async () => {
+  const task = file(HERE, { title: "Design work" });
+  for (const provider of [null, "codex"] as const) {
+    for (const extra of [
+      { setAside: [{ taskId: task.id, decision: "needs-operator", reason: "Needs a login." }] },
+      { workComplete: "Read every file." },
+    ]) {
+      const { instanceId, token } = thinkingBlock(provider);
+      const refused = await callTool(token, "emit_runs", { runs: [], ...extra });
+      assert.equal(refused.isError, true, refused.text);
+      assert.match(refused.text, /only available to a block that uses the local model/);
+      const row = db()
+        .prepare("SELECT emitted_specs AS specs, plan_notes AS notes FROM workflow_instance_blocks WHERE instance_id = ?")
+        .get(instanceId) as { specs: string | null; notes: string | null };
+      assert.deepEqual(row, { specs: null, notes: null }, "a refused emission stored something");
+    }
+  }
+  // An empty list says nothing and is no reason to refuse a Claude block.
+  const { token } = thinkingBlock(null);
+  const plain = await callTool(token, "emit_runs", { runs: [], setAside: [] });
+  assert.equal(plain.isError, false, plain.text);
+});
+
+test("emit_runs says what it recorded, in three wordings and the old one", async () => {
+  const task = file(HERE, { title: "Design work" });
+
+  const withRuns = thinkingBlock("local");
+  const accepted = await callTool(withRuns.token, "emit_runs", {
+    runs: [{ id: "a", title: "A", task: "do a", folder: "RepoOne", files: ["a.ts"], done: "a.ts exists" }],
+    setAside: [{ taskId: task.id, decision: "needs-frontier", reason: "Design work." }],
+  });
+  assert.equal(accepted.isError, false, accepted.text);
+  assert.match(accepted.text, /^Accepted 1 run\(s\)\./);
+  assert.match(accepted.text, /1 task\(s\) were set aside and recorded\./);
+  assert.match(accepted.text, /You cannot emit again/);
+
+  const onlyAside = thinkingBlock("local");
+  const aside = await callTool(onlyAside.token, "emit_runs", {
+    runs: [],
+    setAside: [{ taskId: task.id, decision: "needs-operator", reason: "Needs a login." }],
+  });
+  assert.equal(aside.isError, false, aside.text);
+  assert.equal(
+    aside.text,
+    "Recorded 1 task(s) set aside and nothing to start. The loop around this block will end as " +
+      "finished, and blocks set to start after it will not run.",
+  );
+
+  const complete = thinkingBlock("local");
+  const done = await callTool(complete.token, "emit_runs", { runs: [], workComplete: "Read every file." });
+  assert.equal(done.isError, false, done.text);
+  assert.equal(
+    done.text,
+    "Recorded that the work is complete. No runs will be created, and the loop around this block will end as finished.",
+  );
+
+  const empty = thinkingBlock(null);
+  const nothing = await callTool(empty.token, "emit_runs", { runs: [] });
+  assert.match(nothing.text, /^Recorded that there is nothing to start\./);
+});

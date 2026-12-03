@@ -21,6 +21,7 @@ The paragraphs themselves live in `docs/agent/chat/`, one topic file per heading
 - Who does the work is the third half a model may write, and it is the same act as writing the task.
 - Which CLI runs it is a fourth thing a model may write, and the card is what makes that allowed.
 - The chat's own turn is not started as one, and the asymmetry with an orchestrator block is the whole reason.
+- What a block's `emit_runs` may write is a slice and two records, and none of them is a guard.
 - Order is the other half of the work a model may write, and it is a label until a person approves it.
 
 ## [Replacing and deciding proposals](chat/replacing-and-deciding-proposals.md)

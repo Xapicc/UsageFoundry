@@ -979,6 +979,7 @@ async function callTool(
         subject.instanceId,
         subject.nodeId,
         args.runs,
+        { setAside: args.setAside, workComplete: args.workComplete },
       );
       if (!outcome.ok) return text(outcome.reason, true);
       // After the emission is stored and before the tool answers, so the turn
@@ -996,6 +997,21 @@ async function callTool(
       const picked = decided.filter(({ decision }) => decision.model).length;
       const onModels =
         picked > 0 ? ` The model decider picked the model for ${picked} of them.` : "";
+      if (outcome.accepted === 0 && outcome.workComplete) {
+        return text(
+          "Recorded that the work is complete. No runs will be created, and " +
+            "the loop around this block will end as finished.",
+        );
+      }
+      if (outcome.accepted === 0 && outcome.setAside > 0) {
+        return text(
+          `Recorded ${outcome.setAside} task(s) set aside and nothing to start. ` +
+            "The loop around this block will end as finished, and blocks set to " +
+            "start after it will not run.",
+        );
+      }
+      const aside =
+        outcome.setAside > 0 ? ` ${outcome.setAside} task(s) were set aside and recorded.` : "";
       return text(
         outcome.accepted === 0
           ? "Recorded that there is nothing to start. No runs will be created, " +
@@ -1003,7 +1019,7 @@ async function callTool(
             "than run with nothing to work on."
           : `Accepted ${outcome.accepted} run(s). They are created and queued ` +
             "when this turn ends — there is no approval step. You cannot emit " +
-            `again; say anything else you would have started in your reply.${onModels}`,
+            `again; say anything else you would have started in your reply.${onModels}${aside}`,
       );
     }
 

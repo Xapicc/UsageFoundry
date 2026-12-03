@@ -19,6 +19,7 @@ The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one top
 - A block that emits nothing blocks what is behind it, and that is a decision rather than a fallout.
 - An `on-failure` link is drawn only out of a run block and only outside a loop, and a node on the branch it did not take is `not-needed` in the ledger as it is in `runs`.
 - A run a restart closed out blocks every edge out of it until it is picked up, and what it holds back is revived rather than failed.
+- The instance page reads a block's stored decision, so a block that set tasks aside or called the work complete never reads as one that failed.
 
 ## [Gate blocks](workflows-and-schedules/gate-blocks.md)
 
@@ -38,6 +39,8 @@ The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one top
 - A deciding turn that failed is also started again inside the press of Run, up to a limit a person saved on the block — and by a different mechanism, which is why the two are not one.
 - `taskIds` on an emitted spec is not a sixth field on the list `emit_runs` refuses to grow, and it is not on the node at all.
 - Acyclicity stops being a property of who wrote the graph, so it is checked as a property of the data.
+- A slice is a run with a file list and a done condition, and the harness holds a local block to both.
+- A deciding turn can set tasks aside and say the work is complete, and neither writes to the board.
 
 ## [Merge blocks and deliver blocks](workflows-and-schedules/merge-and-deliver-blocks.md)
 
@@ -119,6 +122,7 @@ The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one top
 - The guards are read again for every pass, and a pass whose guards no longer match the section it was accepted as is blocked, not carried on.
 - "Stop after this pass" is a terminus read when the pass settles, never a halt, and it sits between what the pass did and what a limit says.
 - Whether a failed loop can carry on is read twice, and only the press reads the folder.
+- A planner that says nothing is left to start ends its loop as finished, and a plain empty emission still ends it as failed.
 
 ## [A loop's board condition: when it is read, and what it counts](workflows-and-schedules/loop-board-condition.md)
 
@@ -130,7 +134,7 @@ The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one top
 - A pass is the section instantiated, and there is one scheduler.
 - `MAX_LOOP_RUNS` is the arithmetic nobody does, and an orchestrator member's fan-out is spent per pass.
 - `MAX_FAN_OUT` stays 10 though the taskboard sweep fills it, because a wider batch lands worse and the pass cap is not what runs out.
-- Nothing is manufactured within a pass, and nothing at all is carried between passes.
+- Nothing is manufactured within a pass, and across passes only outcome facts are carried: no branch, no agent text.
 - The instance page draws a pass as the group of members it is, and `passesOf` is the one reader that decides what is in one.
 - `passMemberId` owns the spelling of a member id and `passNumberOf` is the only thing that reads one back.
 - `looping` is the one exception to "a block adds no status", and it is an exception rather than a precedent.
@@ -164,6 +168,7 @@ The paragraphs themselves live in `docs/agent/workflows-and-schedules/`, one top
 - A set-aside branch marks its tasks needs-frontier, and only when a frontier model turned it down.
 - A review block may take its verdict from each run's status instead of a model, and then it bills nothing and marks nothing.
 - A review block may take its verdict from a verify command saved on it, and then exit 0 is the whole of an approval.
+- A review block runs the repository's verify command before it asks a frontier model, and a failure costs no frontier.
 - Its fix runs are the instance's runs and its reviews' cost is the block's.
 - It is one async function per block, the merge block's shape.
 

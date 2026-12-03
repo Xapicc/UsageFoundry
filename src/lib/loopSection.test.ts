@@ -20,7 +20,7 @@ import { passMemberId } from "./passIds";
  *     member may go now", a member that the section's own links release is left
  *     waiting for ever — and a workflow that is simply never finished looks
  *     exactly like one that is still working.
- *   - Nothing may be carried between passes. Pass N+1 that continued pass N's
+ *   - No branch or ref may be carried between passes. Pass N+1 that continued pass N's
  *     branch would be building on a ref the pass before it already landed and
  *     may have deleted; pass N+1 that started *before* that landing would redo
  *     the work, billed, in silence. Both are invisible from the instance page.
@@ -901,6 +901,135 @@ describe("an orchestrator member of a pass", () => {
     const block = loopBlock(instanceId);
     assert.equal(block.status, "failed");
     assert.match(block.error ?? "", /did not finish/);
+  });
+});
+
+describe("a run an orchestrator member emitted with files and a done condition", () => {
+  it("reads back its slice by the member id, and a run without one reads null", async () => {
+    const instanceId = scene({ ...DECIDER, maxPasses: 1 });
+    workflows.advanceInstances();
+    const member = passMemberId("L", 1, "o");
+    decide(
+      instanceId,
+      member,
+      [
+        { ...twoRuns[0], files: ["src/a.ts"], done: "a.ts exports one" },
+        twoRuns[1],
+      ],
+      0,
+    );
+    await drive(instanceId);
+
+    const nodes = workflows.getInstance(instanceId)?.nodes ?? [];
+    const slice = (suffix: string) => nodes.find((n) => n.nodeId.endsWith(suffix))?.slice;
+    assert.deepEqual(slice("#one"), { files: ["src/a.ts"], done: "a.ts exports one" });
+    assert.equal(slice("#two"), null);
+  });
+});
+
+/** The three-block section the work order's loop runs: decide, review, merge. */
+/**
+ * A local planner, because `setAside` and `workComplete` are the local model's
+ * alone: any other provider's block is refused them.
+ */
+const plannerNode = (fanOut: number) =>
+  node("o", { kind: "orchestrator", fanOut, folder: "", provider: "local" });
+
+/** Signed in, which a local block's turn needs before it starts. */
+async function signInLocal(): Promise<void> {
+  const { saveLocalSignIn } = await import("./localProvider");
+  saveLocalSignIn({ baseUrl: "http://127.0.0.1:1/v1", token: "t", model: "m", contextTokens: 32768 });
+}
+
+const PLANNED = {
+  nodes: [plannerNode(2), reviewNode("v"), mergeNode("m")],
+  edges: [
+    { from: "L", to: "o", edge: "repeats" },
+    { from: "o", to: "v", edge: "on-success" },
+    { from: "v", to: "m", edge: "on-success" },
+  ],
+  body: ["o", "v", "m"],
+};
+
+describe("a planner that set every task aside", () => {
+  it("ends the loop as complete, with the blocks behind it not needed", async () => {
+    const tasks = await import("./tasks");
+    const parsed = tasks.normalizeTaskInput(
+      { title: "Design the thing", body: "judgement work", mountId: null, folder: null },
+      { origin: "operator", createdByRunId: null },
+    );
+    assert.ok(parsed.ok, "fixture refused at the door");
+    const created = tasks.createTask(parsed.value);
+    assert.ok(created.ok, "fixture refused by the store");
+
+    await signInLocal();
+    const instanceId = scene({ ...PLANNED, maxPasses: 3 });
+    workflows.advanceInstances();
+    const member = passMemberId("L", 1, "o");
+    assert.equal(blockRow(instanceId, member).status, "thinking");
+    const emitted = workflows.emitBlockRuns(instanceId, member, [], {
+      setAside: [{ taskId: created.task.id, decision: "needs-frontier", reason: "Design work." }],
+    });
+    assert.ok(emitted.ok, emitted.ok ? "" : emitted.reason);
+    workflows.settleBlock(instanceId, member, { status: "idle", costUSD: 0.1 });
+    await drive(instanceId);
+
+    const loop = loopBlock(instanceId);
+    assert.equal(loop.status, "emitted", loop.error ?? "");
+    assert.match(loop.error ?? "", /on pass 1 that nothing is left to start/);
+    assert.equal(
+      workflows.blocksOf(instanceId).some((b) => b.nodeId.startsWith(passMemberId("L", 2, ""))),
+      false,
+      "a second pass opened",
+    );
+    for (const id of ["v", "m"]) {
+      const behind = workflows.blocksOf(instanceId).find((b) => b.nodeId === passMemberId("L", 1, id));
+      assert.equal(behind?.status, "not-needed", `${id}: ${behind?.error ?? ""}`);
+    }
+  });
+
+  it("ends the loop failed when the planner recorded and was then closed by a restart", async () => {
+    const tasks = await import("./tasks");
+    const parsed = tasks.normalizeTaskInput(
+      { title: "Design the thing", body: "judgement work", mountId: null, folder: null },
+      { origin: "operator", createdByRunId: null },
+    );
+    assert.ok(parsed.ok, "fixture refused at the door");
+    const created = tasks.createTask(parsed.value);
+    assert.ok(created.ok, "fixture refused by the store");
+
+    await signInLocal();
+    const instanceId = scene({ ...PLANNED, maxPasses: 3 });
+    workflows.advanceInstances();
+    const member = passMemberId("L", 1, "o");
+    const emitted = workflows.emitBlockRuns(instanceId, member, [], {
+      setAside: [{ taskId: created.task.id, decision: "needs-frontier", reason: "Design work." }],
+    });
+    assert.ok(emitted.ok, emitted.ok ? "" : emitted.reason);
+    // What `reconcileBlocksOnBoot` writes for a `thinking` block: the decision
+    // columns stay, the status does not.
+    dbMod
+      .db()
+      .prepare(
+        "UPDATE workflow_instance_blocks SET status='failed', restart_closed=1, error='restart', finished_at=1 WHERE instance_id=? AND node_id=?",
+      )
+      .run(instanceId, member);
+    await drive(instanceId);
+
+    assert.equal(loopBlock(instanceId).status, "failed", loopBlock(instanceId).error ?? "");
+  });
+
+  it("still ends the loop failed when the planner emitted nothing and said nothing", async () => {
+    await signInLocal();
+    const instanceId = scene({ ...PLANNED, maxPasses: 3 });
+    workflows.advanceInstances();
+    const member = passMemberId("L", 1, "o");
+    const emitted = workflows.emitBlockRuns(instanceId, member, []);
+    assert.ok(emitted.ok);
+    workflows.settleBlock(instanceId, member, { status: "idle", costUSD: 0.1 });
+    await drive(instanceId);
+
+    assert.equal(loopBlock(instanceId).status, "failed");
   });
 });
 
@@ -2692,5 +2821,68 @@ describe("a section whose guards are switched while its loop repeats", () => {
     assert.equal(turn?.status, "failed");
     assert.match(turn?.error ?? "", /the runs “O” starts would now work directly in the folder/);
     assert.equal(turn?.costUSD, 0, "a turn was paid for under guards the section was not accepted with");
+  });
+});
+
+describe("the earlier passes a later planner is told", () => {
+  it("reads each slice's outcome off the rows, and leaves out a run a restart closed", async () => {
+    const parsed = tasks.normalizeTaskInput(
+      { title: "Design the thing", body: "judgement work", mountId: null, folder: null },
+      { origin: "operator", createdByRunId: null },
+    );
+    assert.ok(parsed.ok, "fixture refused at the door");
+    const created = tasks.createTask(parsed.value);
+    assert.ok(created.ok, "fixture refused by the store");
+
+    await signInLocal();
+    const instanceId = scene({
+      ...PLANNED,
+      nodes: [plannerNode(4), reviewNode("v"), mergeNode("m")],
+      maxPasses: 3,
+    });
+    workflows.advanceInstances();
+    const member = passMemberId("L", 1, "o");
+    const specs = ["Landed", "Aside", "Broke", "Cut"].map((title) => ({
+      id: title.toLowerCase(),
+      title,
+      task: `do ${title}`,
+      folder: "repo",
+      files: [`src/${title.toLowerCase()}.ts`],
+      done: "the file exists",
+    }));
+    const emitted = workflows.emitBlockRuns(instanceId, member, specs, {
+      setAside: [{ taskId: created.task.id, decision: "needs-frontier", reason: "Design work." }],
+    });
+    assert.ok(emitted.ok, emitted.ok ? "" : emitted.reason);
+    workflows.settleBlock(instanceId, member, { status: "idle", costUSD: 0.1 });
+
+    const runOf = (title: string) => {
+      const row = membersOf(instanceId).find((m) => m.nodeName === title);
+      assert.ok(row, `no run for ${title}`);
+      return row.runId;
+    };
+    const db = dbMod.db();
+    db.prepare("UPDATE runs SET status='completed', landed_at=? WHERE id=?").run(1, runOf("Landed"));
+    db.prepare("UPDATE runs SET status='completed' WHERE id=?").run(runOf("Aside"));
+    db.prepare("UPDATE runs SET status='failed' WHERE id=?").run(runOf("Broke"));
+    db.prepare("UPDATE runs SET status='failed', restart_closed=1 WHERE id=?").run(runOf("Cut"));
+    db.prepare(
+      `INSERT INTO workflow_review_items
+         (instance_id, block_id, origin_run_id, run_id, position, status, updated_at)
+       VALUES (?, ?, ?, ?, 0, 'set-aside', 1)`,
+    ).run(instanceId, passMemberId("L", 1, "v"), runOf("Aside"), runOf("Aside"));
+
+    const instance = workflows.getInstance(instanceId);
+    assert.ok(instance, "no instance");
+    const section = workflows.earlierPassSection(instance, passMemberId("L", 2, "o"));
+    assert.match(section, /^## Earlier passes of this loop\n/);
+    assert.ok(section.includes("- Landed: landed"), section);
+    assert.ok(section.includes("- Aside: set aside by the review"), section);
+    assert.ok(section.includes("- Broke: ended failed"), section);
+    assert.ok(section.includes("- you set aside Design the thing"), section);
+    assert.ok(!section.includes("Cut"), "a run a restart closed was told as a fact: " + section);
+
+    // Pass 1 is told nothing, which keeps its prompt as it was.
+    assert.equal(workflows.earlierPassSection(instance, member), "");
   });
 });

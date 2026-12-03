@@ -1,5 +1,5 @@
 import { db } from "./db";
-import { repoPathFor, runDiff } from "./diff";
+import { repoPathFor, runDiff, type RunDiff } from "./diff";
 import { git } from "./git";
 import { verifyBranchForReview, verifyCommandOf } from "./land";
 import {
@@ -206,20 +206,51 @@ function stillWantedAuto(runId: string, since: number): boolean {
 
 type BeforeReview = { kind: "rejected" } | { kind: "go"; check: PreReviewCheck | null };
 
-async function checkBeforeReview(runId: string): Promise<BeforeReview> {
+/** What `runPreReviewCheck` found: no command to run, or one that was asked and what it said. */
+export type PreReviewRun =
+  | { kind: "none" }
+  | {
+      kind: "ran";
+      check: PreReviewCheck;
+      diff: RunDiff;
+      /** The tip it ran on, `diff.head` with the null the early return above ruled out removed. */
+      headSha: string;
+      /** The command was stopped by this app (a halt, a shutdown), so it says nothing about the branch. */
+      aborted: boolean;
+    }
+  /** The caller's `alreadyRanOn` is this tip: nothing was run, and the diff read to find out is handed back. */
+  | { kind: "unchanged"; diff: RunDiff };
+
+/**
+ * The repository's verify command on this run's branch tip, waiting out another
+ * check that holds the checkout.
+ *
+ * Shared by the plain path above and the workflow review block, so both ask the
+ * same command of the same checkout: the operator's own (`verifyCommandOf`),
+ * never one a model chose. `stillWanted` ends the wait for a busy checkout, as
+ * a halt or a switched-off setting should; the command itself is bounded by
+ * `VERIFY_TIMEOUT_MS`. `alreadyRanOn` is the tip a caller holds a result for, so
+ * a caller that polls does not run the command again on a branch that has not
+ * moved.
+ */
+export async function runPreReviewCheck(
+  runId: string,
+  opts: { stillWanted: () => boolean; alreadyRanOn?: string | null },
+): Promise<PreReviewRun> {
   const run = getRun(runId);
-  if (!run) return { kind: "go", check: null };
+  if (!run) return { kind: "none" };
   const command = verifyCommandOf(run);
-  if (!command) return { kind: "go", check: null };
+  if (!command) return { kind: "none" };
   // Nothing committed is `startReview`'s refusal to word; checking an empty
   // branch would only spend the command's time.
   const diff = await runDiff(runId);
-  if (diff.kind === "none" || diff.files.length === 0 || !diff.head) return { kind: "go", check: null };
+  if (diff.kind === "none" || diff.files.length === 0 || !diff.head) return { kind: "none" };
+  if (opts.alreadyRanOn === diff.head) return { kind: "unchanged", diff };
 
   log(runId, `Running the verify command on ${diff.branch ?? "this branch"} before its frontier review.`);
   let outcome = await verifyBranchForReview(run, command);
   const until = Date.now() + BUSY_WAIT_MS;
-  while (outcome.busy && Date.now() < until && !isShuttingDown()) {
+  while (outcome.busy && Date.now() < until && !isShuttingDown() && opts.stillWanted()) {
     await sleep(BUSY_POLL_MS);
     outcome = await verifyBranchForReview(getRun(runId) ?? run, command);
   }
@@ -233,13 +264,21 @@ async function checkBeforeReview(runId: string): Promise<BeforeReview> {
       ? "another check held the branch's checkout for longer than one check may run"
       : outcome.reason,
   };
-  if (outcome.ran && !outcome.passed && !outcome.aborted) {
+  return { kind: "ran", check, diff, headSha: diff.head, aborted: outcome.aborted === true };
+}
+
+async function checkBeforeReview(runId: string): Promise<BeforeReview> {
+  const run = getRun(runId);
+  const result = await runPreReviewCheck(runId, { stillWanted: () => true });
+  if (!run || result.kind !== "ran") return { kind: "go", check: null };
+  const { check, diff } = result;
+  if (check.ran && !check.passed && !result.aborted) {
     const rejection = recordCheckRejection(run, check, {
       baseSha: diff.measuredFrom?.commit ?? diff.base,
-      headSha: diff.head,
+      headSha: result.headSha,
       files: diff.files.length,
     });
-    log(runId, `The verify command ${outcome.ending || "failed"}, so the branch was rejected without asking a model.`);
+    log(runId, `The verify command ${check.ending || "failed"}, so the branch was rejected without asking a model.`);
     // A rejection like any other, and sent back like one: what the command
     // printed is what the fix run is briefed with.
     autoSendBack(runId, rejection);

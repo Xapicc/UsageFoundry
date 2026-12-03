@@ -27,6 +27,12 @@ import {
   pollFailureMessage,
   STATUS_LABEL,
 } from "@/lib/format";
+import {
+  checkSentence,
+  emissionSentence,
+  reviewBlockHasCounts,
+  reviewCheckCounts,
+} from "@/lib/instanceSentences";
 import { startPoll } from "@/lib/poll";
 import { Markdown } from "@/components/Markdown";
 import { Meter } from "@/components/Meter";
@@ -198,6 +204,22 @@ function folderLabel(run: NonNullable<NodeDTO["run"]>): string {
  * page can say about that — but a run is a run, so there is one row and one
  * header, and only the heading and the caption differ.
  */
+/**
+ * The two counts that stand in for holding a branch on a check that did not
+ * run: how many were reviewed with no check result, and how many touched files
+ * outside their slice's list.
+ */
+function ReviewCheckCounts({ items }: { items: BlockDTO["reviewItems"] }) {
+  const counts = reviewCheckCounts(items);
+  return (
+    <div className="mt-1.5 text-xs text-ink-muted">
+      {counts.withoutResult} of {counts.total} reviewed without a check result
+      {" · "}
+      {counts.outsideSlice} reviewed with files outside the slice&rsquo;s list
+    </div>
+  );
+}
+
 function RunRows({
   nodes,
   nodeName,
@@ -279,6 +301,22 @@ function RunRows({
                 <div className="mt-0.5 max-w-[56ch] text-ink-muted">
                   {n.run.stopReason}
                 </div>
+              )}
+              {n.slice && (
+                <Disclosure
+                  className="mt-1"
+                  summaryClassName="text-xs text-ink-muted"
+                  summary={`${n.slice.files.length} file${n.slice.files.length === 1 ? "" : "s"}`}
+                >
+                  <ul className="mono max-w-[56ch] break-all text-xs text-ink-muted">
+                    {n.slice.files.map((file) => (
+                      <li key={file}>{file}</li>
+                    ))}
+                  </ul>
+                  <div className="mt-1 max-w-[56ch] text-xs text-ink-muted">
+                    Done when: {n.slice.done}
+                  </div>
+                </Disclosure>
               )}
             </Td>
             <Td
@@ -1077,14 +1115,9 @@ function blockSummary(b: BlockDTO, waits: string[]): string {
     // `emitted` is what the turn decided on and `started` what became runs;
     // read as one number, a spec that was never created is a run to go and
     // look for.
-    if (b.started < b.emitted) {
-      return b.started === 0
-        ? `decided on ${b.emitted} run(s), none could be started`
-        : `decided on ${b.emitted} run(s), started ${b.started}`;
-    }
-    if (b.started > 0) return `started ${b.started} run(s)`;
+    const emission = emissionSentence(b);
+    if (emission !== null && (b.kind === "orchestrator" || b.started > 0)) return emission;
     if (b.kind === "orchestrator") {
-      if (b.decided) return "decided there was nothing to start";
       return b.status === "failed"
         ? "failed without emitting anything"
         : "ended without emitting anything";
@@ -1664,6 +1697,9 @@ export default function WorkflowInstancePage() {
                           {/* A review block's branches, one line each, so a
                               branch set aside is named with its reason and
                               its run rather than only counted. */}
+                          {b.kind === "review" && reviewBlockHasCounts(b.reviewItems) && (
+                            <ReviewCheckCounts items={b.reviewItems} />
+                          )}
                           {b.kind === "review" && b.reviewItems.length > 0 && (
                             <ul className="mt-1.5 space-y-1 text-xs">
                               {b.reviewItems.map((item) => (
@@ -1703,14 +1739,52 @@ export default function WorkflowInstancePage() {
                                       after its ending: kept as it printed,
                                       and scrolled rather than let to push the
                                       table wide. */}
-                                  {item.note?.includes("\n") && (
-                                    <pre className="mono mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-inset p-2 text-2xs leading-relaxed text-ink-muted">
-                                      {item.note.slice(item.note.indexOf("\n") + 1)}
-                                    </pre>
+                                  {item.check && (
+                                    <div className="text-ink-muted">
+                                      {checkSentence(item.check)}
+                                      {(item.checkFixes ?? 0) > 0 && " — check fix round used"}
+                                    </div>
                                   )}
+                                  {item.note?.includes("\n") &&
+                                    (item.check ? (
+                                      <Disclosure
+                                        summary="Output tail"
+                                        summaryClassName="text-xs text-ink-muted"
+                                      >
+                                        <pre className="mono mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-inset p-2 text-2xs leading-relaxed text-ink-muted">
+                                          {item.note.slice(item.note.indexOf("\n") + 1)}
+                                        </pre>
+                                      </Disclosure>
+                                    ) : (
+                                      <pre className="mono mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line bg-inset p-2 text-2xs leading-relaxed text-ink-muted">
+                                        {item.note.slice(item.note.indexOf("\n") + 1)}
+                                      </pre>
+                                    ))}
                                 </li>
                               ))}
                             </ul>
+                          )}
+                          {/* A record of the planner's words, one line per task. */}
+                          {b.kind === "orchestrator" && (b.setAside?.length ?? 0) > 0 && (
+                            <div className="mt-1.5 text-xs">
+                              <div className="font-medium text-ink-muted">Set aside</div>
+                              <div className="text-ink-faint">
+                                the planner&rsquo;s words, not a verdict; nothing was written to the board
+                              </div>
+                              <ul className="mt-1 space-y-1">
+                                {b.setAside?.map((aside) => (
+                                  <li key={aside.taskId} className="max-w-[56ch] leading-normal">
+                                    <Badge tone="warn">{aside.decision}</Badge>{" "}
+                                    {aside.taskTitle === null ? (
+                                      <span className="text-ink-muted">task deleted</span>
+                                    ) : (
+                                      <Link href={`/tasks/${aside.taskId}`}>{aside.taskTitle}</Link>
+                                    )}
+                                    <span className="text-ink-muted"> — {aside.reason}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
                           )}
                           {b.reply && (
                             <div className="mt-2 max-w-[80ch] rounded-sm border-l-[3px] border-line-strong bg-inset px-3 py-2">
@@ -1842,6 +1916,13 @@ export default function WorkflowInstancePage() {
               like every other block — started with no approval, under the
               guards and fan-out cap the saved workflow fixed
             </Hint>
+            {emittedRuns.some((n) => n.slice) && (
+              <Hint>
+                Slices carry their file list and done condition. The check
+                line under a review block&rsquo;s branch is the repository&rsquo;s
+                verify command, run before the reviewer was asked.
+              </Hint>
+            )}
           </Card>
         </>
       )}

@@ -64,3 +64,19 @@
   commit the edit and press it again; then time
   `gitSync(folder, ["status", "--porcelain"])` on the largest repository in the
   mount.
+
+- **The plan, implement, check, review, merge line on a real local run.**
+  Nothing in it has been run by hand: the saved sweep configured as
+  [the recipe](../workflows.md) says, a planner turn that emits slices, local
+  runs on them, the repository's verify command on each tip, a frontier review
+  shown the check and the slice contract, and the merge. Where any of these has a
+  test it is a unit test and nothing more: a read-only deciding turn
+  under a sandbox and under none (the tool deny and the empty mount write set);
+  a loop ending on a planner that reports the work complete, with its review and
+  merge rows not needed; a check fix round that sends a failing branch back once
+  with the output; and the not-run path, reviewed anyway and counted. The 65-run
+  refusal is the validator's, computed on 2026-12-02, and has not been seen in
+  the editor. Settle: in a scratch clone with a per-repository check saved, set
+  the sweep to the recipe's numbers, press Run against a board with a few open
+  tasks, and read the instance page, the review rows and the merge queue
+  afterwards.

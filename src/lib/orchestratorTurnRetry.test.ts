@@ -31,6 +31,8 @@ let stubDir: string;
 let workflows: typeof import("./workflows");
 let settings: typeof import("./settings");
 let dbMod: typeof import("./db");
+let tasks: typeof import("./tasks");
+let localProvider: typeof import("./localProvider");
 let assists: number | null;
 let turnBudget: number | null;
 
@@ -93,6 +95,8 @@ before(async () => {
   workflows = await import("./workflows");
   settings = await import("./settings");
   dbMod = await import("./db");
+  tasks = await import("./tasks");
+  localProvider = await import("./localProvider");
   // A turn holds a slot while it is `thinking`; a block refused one stays
   // `waiting`, which would read as the claim not happening.
   assists = settings.getSettings().maxConcurrentAssists;
@@ -138,7 +142,7 @@ async function until(what: string, ready: () => boolean): Promise<void> {
   assert.equal(ready(), true, `never happened: ${what}`);
 }
 
-function graphWith(turnRetries: number | undefined): string {
+function graphWith(turnRetries: number | undefined, provider: string | null = null): string {
   return JSON.stringify({
     nodes: [
       {
@@ -152,7 +156,7 @@ function graphWith(turnRetries: number | undefined): string {
         promptOverride: null,
         agentId: null,
         fanOut: 2,
-        provider: null,
+        provider,
         ...(turnRetries === undefined ? {} : { turnRetries }),
       },
     ],
@@ -172,10 +176,12 @@ function instance(
     status?: "waiting" | "thinking";
     budget?: Record<string, number>;
     specs?: string | null;
+    provider?: string;
+    planNotes?: string | null;
   } = {},
 ): string {
   const now = Date.now();
-  const graph = graphWith(over.turnRetries);
+  const graph = graphWith(over.turnRetries, over.provider ?? null);
   dbMod
     .db()
     .prepare(
@@ -194,10 +200,16 @@ function instance(
     .db()
     .prepare(
       `INSERT INTO workflow_instance_blocks
-         (instance_id, node_id, node_name, position, kind, status, started_at, emitted_specs)
-       VALUES (?, 'o', 'Decide', 0, 'orchestrator', ?, ?, ?)`,
+         (instance_id, node_id, node_name, position, kind, status, started_at, emitted_specs, plan_notes)
+       VALUES (?, 'o', 'Decide', 0, 'orchestrator', ?, ?, ?, ?)`,
     )
-    .run(id, over.status ?? "waiting", over.status === "thinking" ? now : null, over.specs ?? null);
+    .run(
+      id,
+      over.status ?? "waiting",
+      over.status === "thinking" ? now : null,
+      over.specs ?? null,
+      over.planNotes ?? null,
+    );
   return id;
 }
 
@@ -209,6 +221,7 @@ interface BlockRow {
   cost_unreported: number;
   tokens: number;
   emitted_specs: string | null;
+  plan_notes: string | null;
 }
 
 function block(id: string): BlockRow {
@@ -375,5 +388,233 @@ describe("an orchestrator block whose deciding turn failed", () => {
     // `[]` is a set column and `emitBlockRuns` refuses a block whose column is.
     assert.equal(block(id).emitted_specs, null);
     await until("the retry settled", () => !thinking(id));
+  });
+});
+
+/** A task on the board, for a setAside entry to name. */
+function filedTask(title = "A task the planner declines"): { id: string; title: string } {
+  const parsed = tasks.normalizeTaskInput(
+    { title, body: "the brief", mountId: null, folder: null },
+    { origin: "operator", createdByRunId: null },
+  );
+  if (!parsed.ok) throw new Error(`fixture refused at the door: ${parsed.error}`);
+  const created = tasks.createTask(parsed.value);
+  if (!created.ok) throw new Error(`fixture refused by the store: ${created.error}`);
+  return { id: created.task.id, title: created.task.title };
+}
+
+const runCount = (id: string) =>
+  (
+    dbMod
+      .db()
+      .prepare("SELECT COUNT(*) AS n FROM workflow_instance_runs WHERE instance_id=?")
+      .get(id) as { n: number }
+  ).n;
+
+const aside = (taskId: string) => [
+  { taskId, decision: "needs-frontier", reason: "It is design work." },
+];
+
+describe("a deciding turn that set tasks aside or called the work complete", () => {
+  it("records both halves of the decision in one write, and settles emitted with no runs", () => {
+    const task = filedTask();
+    const id = instance("aside", { status: "thinking", provider: "local" });
+    const outcome = workflows.emitBlockRuns(id, "o", [], { setAside: aside(task.id) });
+    assert.deepEqual(outcome, { ok: true, accepted: 0, setAside: 1, workComplete: false });
+
+    const stored = block(id);
+    assert.equal(stored.emitted_specs, "[]");
+    assert.deepEqual(JSON.parse(stored.plan_notes ?? "null"), {
+      setAside: aside(task.id),
+      workComplete: null,
+    });
+
+    workflows.settleBlock(id, "o", { status: "idle", text: "Set one aside.", costUSD: 0.1 });
+    const settled = block(id);
+    assert.equal(settled.status, "emitted");
+    assert.equal(settled.error, null);
+    assert.equal(runCount(id), 0, "setting a task aside starts nothing");
+
+    const read = workflows.blocksOf(id).find((b) => b.nodeId === "o");
+    assert.equal(read?.complete, true);
+    assert.deepEqual(
+      read?.setAside.map((a) => ({ taskId: a.taskId, taskTitle: a.taskTitle })),
+      [{ taskId: task.id, taskTitle: task.title }],
+    );
+  });
+
+  it("reads a set-aside task that has since been deleted as a null title", () => {
+    const task = filedTask("Soon gone");
+    const id = instance("gone", { status: "thinking", provider: "local" });
+    assert.ok(workflows.emitBlockRuns(id, "o", [], { setAside: aside(task.id) }).ok);
+    dbMod.db().prepare("DELETE FROM tasks WHERE id=?").run(task.id);
+
+    const read = workflows.blocksOf(id).find((b) => b.nodeId === "o");
+    assert.deepEqual(
+      read?.setAside.map((a) => ({ taskId: a.taskId, taskTitle: a.taskTitle })),
+      [{ taskId: task.id, taskTitle: null }],
+    );
+  });
+
+  it("refuses to set aside a task that is not on the board, and records the refusal", () => {
+    const id = instance("unknown", { status: "thinking", provider: "local" });
+    const outcome = workflows.emitBlockRuns(id, "o", [], {
+      setAside: aside("00000000-0000-4000-8000-000000000000"),
+    });
+    assert.equal(outcome.ok, false);
+    assert.match(!outcome.ok ? outcome.reason : "", /No task with id/);
+    assert.equal(block(id).emitted_specs, null);
+    assert.equal(block(id).plan_notes, null);
+  });
+
+  it("refuses setAside and workComplete on a block that is not local, records the refusal, and stores nothing", () => {
+    const task = filedTask();
+    for (const provider of [undefined, "codex"]) {
+      const id = instance(`not-local-${provider ?? "claude"}`, { status: "thinking", provider });
+      for (const extra of [{ setAside: aside(task.id) }, { workComplete: "Read every file." }]) {
+        const outcome = workflows.emitBlockRuns(id, "o", [], extra);
+        assert.equal(outcome.ok, false);
+        assert.match(!outcome.ok ? outcome.reason : "", /only available to a block that uses the local model/);
+      }
+      assert.match(block(id).notes ?? "", /only available to a block that uses the local model/);
+      assert.equal(block(id).emitted_specs, null);
+      assert.equal(block(id).plan_notes, null);
+      // The plain empty emission is untouched: it is still accepted, and still no completion.
+      assert.deepEqual(workflows.emitBlockRuns(id, "o", []), { ok: true, accepted: 0, setAside: 0, workComplete: false });
+    }
+  });
+
+  it("records workComplete the same way, on a local block", () => {
+    const id = instance("complete", { status: "thinking", provider: "local" });
+    const outcome = workflows.emitBlockRuns(id, "o", [], { workComplete: "Read every file the brief names." });
+    assert.deepEqual(outcome, { ok: true, accepted: 0, setAside: 0, workComplete: true });
+    assert.equal(block(id).emitted_specs, "[]");
+    assert.deepEqual(JSON.parse(block(id).plan_notes ?? "null"), {
+      setAside: [],
+      workComplete: "Read every file the brief names.",
+    });
+    // Complete is a reading of a settled block: while the turn is still `thinking`
+    // the planner has not finished, whatever it has recorded.
+    assert.equal(workflows.blocksOf(id)[0].complete, false);
+    workflows.settleBlock(id, "o", { status: "idle", costUSD: 0 });
+    assert.equal(workflows.blocksOf(id)[0].complete, true);
+  });
+
+  it("refuses workComplete beside runs, records the refusal, and stores nothing", () => {
+    const id = instance("both", { status: "thinking", provider: "local" });
+    const outcome = workflows.emitBlockRuns(
+      id,
+      "o",
+      [{ id: "a", title: "A", task: "do a", folder: "" }],
+      { workComplete: "All done." },
+    );
+    assert.equal(outcome.ok, false);
+    assert.match(block(id).notes ?? "", /It tried to emit runs and was refused/);
+    assert.equal(block(id).emitted_specs, null);
+    assert.equal(block(id).plan_notes, null);
+  });
+
+  it("emits once: a second call after a set-aside is refused", () => {
+    const task = filedTask();
+    const id = instance("twice", { status: "thinking", provider: "local" });
+    assert.ok(workflows.emitBlockRuns(id, "o", [], { setAside: aside(task.id) }).ok);
+    const again = workflows.emitBlockRuns(id, "o", []);
+    assert.equal(again.ok, false);
+    assert.match(!again.ok ? again.reason : "", /already emitted/);
+  });
+
+  it("is settled emitted and not started again when the turn dies after recording", async () => {
+    plan("ok");
+    const task = filedTask();
+    const id = instance("died", { status: "thinking", turnRetries: 2, provider: "local" });
+    assert.ok(workflows.emitBlockRuns(id, "o", [], { setAside: aside(task.id) }).ok);
+
+    workflows.settleBlockTurn(id, "o", FAILED, 0);
+
+    assert.equal(block(id).status, "emitted", "a recorded decision is not a failed turn");
+    await sleep(300);
+    assert.equal(calls(), 0, "and not a turn to buy again");
+    assert.notEqual(block(id).plan_notes, null);
+  });
+
+  it("is still failed and retried when it decided nothing, so the case above is the record", async () => {
+    plan("ok");
+    const id = instance("nothing", { status: "thinking", turnRetries: 1 });
+    assert.ok(workflows.emitBlockRuns(id, "o", []).ok);
+    workflows.settleBlockTurn(id, "o", FAILED, 0);
+    // A plain empty emission is not a decision: the retry clears it.
+    assert.equal(block(id).emitted_specs, null);
+    await until("the retry settled", () => !thinking(id));
+    assert.equal(calls(), 1);
+  });
+
+  it("clears the recorded notes when a failed block is picked up again", async () => {
+    plan("ok");
+    const id = instance("pickup", {
+      status: "waiting",
+      specs: "[]",
+      planNotes: JSON.stringify({ setAside: [], workComplete: "Stale." }),
+    });
+    dbMod
+      .db()
+      .prepare(
+        "UPDATE workflow_instance_blocks SET status='failed', error='x', finished_at=1 WHERE instance_id=?",
+      )
+      .run(id);
+
+    const picked = workflows.retryOrchestratorBlock(id, "o");
+    assert.equal(picked.ok, true, JSON.stringify(picked));
+    assert.equal(block(id).plan_notes, null);
+    assert.equal(block(id).emitted_specs, null);
+    await until("the new turn settled", () => !thinking(id) && block(id).status !== "waiting");
+  });
+});
+
+describe("a local block's deciding turn", () => {
+  it("refuses a slice with no files, where a Claude block's same emission is accepted", () => {
+    const spec = [{ id: "a", title: "A", task: "do a", folder: "" }];
+    const local = instance("local-slice", { status: "thinking", provider: "local" });
+    const refused = workflows.emitBlockRuns(local, "o", spec);
+    assert.equal(refused.ok, false);
+    assert.equal(block(local).emitted_specs, null);
+
+    const claude = instance("claude-slice", { status: "thinking" });
+    assert.deepEqual(workflows.emitBlockRuns(claude, "o", spec), {
+      ok: true,
+      accepted: 1,
+      setAside: 0,
+      workComplete: false,
+    });
+  });
+
+  it("is started read-only with the work order, and another provider's turn is not", async () => {
+    plan("ok", "ok");
+    // A local block refuses to start its turn while the provider is signed out.
+    localProvider.saveLocalSignIn({
+      baseUrl: "http://127.0.0.1:1/v1",
+      token: "stub-token",
+      model: "stub-model",
+      contextTokens: 32768,
+    });
+    const local = instance("argv-local", { provider: "local" });
+    try {
+      await run(local);
+    } finally {
+      localProvider.clearLocalSignIn();
+    }
+    assert.equal(block(local).status, "emitted", block(local).error ?? "");
+    const localArgv = JSON.parse(fs.readFileSync(path.join(stubDir, "argv-0"), "utf8")) as string[];
+
+    const claude = instance("argv-claude");
+    await run(claude);
+    const claudeArgv = JSON.parse(fs.readFileSync(path.join(stubDir, "argv-1"), "utf8")) as string[];
+
+    const at = localArgv.indexOf("--disallowedTools");
+    assert.notEqual(at, -1, "the planner of a local block can still edit files");
+    assert.deepEqual(localArgv.slice(at + 1, at + 5), ["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+    assert.match(localArgv[localArgv.indexOf("--append-system-prompt") + 1], /Qwen3\.8-27B/);
+
+    assert.ok(!claudeArgv.includes("--disallowedTools"), "a Claude block's turn lost its file tools");
+    assert.doesNotMatch(claudeArgv[claudeArgv.indexOf("--append-system-prompt") + 1], /Qwen3\.8-27B/);
   });
 });

@@ -18,7 +18,12 @@ import {
   type WorkflowKnowledge,
   type WorkflowNode,
 } from "./workflowGraph";
-import { type BlockStatus, type LoopBoardCounts, type RunSpec } from "./workflowSpec";
+import {
+  type BlockStatus,
+  type LoopBoardCounts,
+  type RunSpec,
+  type SetAside,
+} from "./workflowSpec";
 import { passMemberOf } from "./passIds";
 import { type WorkflowInstanceStatus } from "./workflowHalt";
 
@@ -61,6 +66,20 @@ export interface WorkflowInstanceBlock {
    * never got as far as deciding. Both read `emitted: 0`.
    */
   decided: boolean;
+  /**
+   * Tasks the deciding turn set aside, with the board's title read now: null
+   * for a task that has since been deleted. A record; nothing was written to the board.
+   */
+  setAside: Array<{
+    taskId: string;
+    taskTitle: string | null;
+    decision: SetAside["decision"];
+    reason: string;
+  }>;
+  /** What the turn said it checked when it called the work complete, or null. */
+  workComplete: string | null;
+  /** `blockIsComplete`: no runs, and the turn said why. Ends a loop as finished. */
+  complete: boolean;
   /** What the turn replied, verbatim. Null on a turn that failed or said nothing. */
   reply: string | null;
   /** This app's own record of the turn — a refusal, a denial. Never the model's. */
@@ -261,7 +280,7 @@ export function blocksOf(instanceId: string): WorkflowInstanceBlock[] {
               held_at AS heldAt,
               started_at AS startedAt, finished_at AS finishedAt,
               cost_usd AS costUSD, cost_unreported AS unreported,
-              tokens, emitted_specs AS specs, error,
+              tokens, emitted_specs AS specs, plan_notes AS planNotes, error,
               merge_batch_id AS batchId, reply, notes,
               stop_after_pass AS stopAfterPass,
               (restart_closed = 1 AND status = 'failed') AS restartClosed,
@@ -291,9 +310,17 @@ export function blocksOf(instanceId: string): WorkflowInstanceBlock[] {
     .all(instanceId) as Array<
     Omit<
       WorkflowInstanceBlock,
-      "emitted" | "decided" | "notes" | "costUnknown" | "restartClosed"
+      | "emitted"
+      | "decided"
+      | "notes"
+      | "costUnknown"
+      | "restartClosed"
+      | "setAside"
+      | "workComplete"
+      | "complete"
     > & {
       specs: string | null;
+      planNotes: string | null;
       batchId: string | null;
       notes: string | null;
       unreported: number;
@@ -336,8 +363,18 @@ export function blocksOf(instanceId: string): WorkflowInstanceBlock[] {
     [...passKeys].map(([nodeId, seen]) => [nodeId, seen.size] as const),
   );
 
-  return rows.map(({ specs, batchId, notes, unreported, restartClosed, ...row }) => ({
+  const titles = taskTitles(
+    rows.flatMap((row) => parsePlanNotes(row.planNotes)?.setAside.map((a) => a.taskId) ?? []),
+  );
+
+  return rows.map(({ specs, planNotes, batchId, notes, unreported, restartClosed, ...row }) => ({
     ...row,
+    setAside: (parsePlanNotes(planNotes)?.setAside ?? []).map((aside) => ({
+      ...aside,
+      taskTitle: titles.get(aside.taskId) ?? null,
+    })),
+    workComplete: parsePlanNotes(planNotes)?.workComplete ?? null,
+    complete: blockIsComplete({ status: row.status, emitted_specs: specs, plan_notes: planNotes }),
     costUnknown: unreported > 0,
     restartClosed: restartClosed === 1,
     emitted:
@@ -355,6 +392,102 @@ export function blocksOf(instanceId: string): WorkflowInstanceBlock[] {
     branchesLanded: batchId ? row.branchesLanded : 0,
     branchesFailed: batchId ? row.branchesFailed : 0,
   }));
+}
+
+/**
+ * The decision a deciding turn left beside its runs, as stored in
+ * `workflow_instance_blocks.plan_notes`. Null for an absent or unreadable
+ * column, like `parseSpecs`: this is a record and has to keep rendering.
+ */
+export interface PlanNotes {
+  setAside: SetAside[];
+  workComplete: string | null;
+}
+
+export function parsePlanNotes(raw: string | null): PlanNotes | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PlanNotes> | null;
+    if (parsed === null || typeof parsed !== "object") return null;
+    return {
+      setAside: Array.isArray(parsed.setAside) ? parsed.setAside : [],
+      workComplete: typeof parsed.workComplete === "string" ? parsed.workComplete : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The two columns a block's decision lives in, which every reader of it asks about. */
+export interface BlockDecisionColumns {
+  emitted_specs: string | null;
+  plan_notes: string | null;
+}
+
+/**
+ * Whether the turn had decided: it named at least one run, or it recorded tasks
+ * set aside or the work complete. The one predicate every reader uses — a turn
+ * that recorded and then died is settled `emitted`, not retried and not failed.
+ */
+export function blockDecided(row: BlockDecisionColumns): boolean {
+  return parseSpecs(row.emitted_specs).length > 0 || row.plan_notes !== null;
+}
+
+/**
+ * The turn started nothing and said why: the block settled `emitted` with no runs, and it gave `workComplete` or
+ * set at least one task aside. A plain empty emission is not this.
+ */
+export function blockIsComplete(row: BlockDecisionColumns & { status: string }): boolean {
+  // A row that failed after recording (the restart sweep closes a `thinking`
+  // block `failed` and leaves its columns) was not a planner that finished: the
+  // loop must end failed so the block can be retried.
+  if (row.status !== "emitted") return false;
+  if (row.emitted_specs === null || parseSpecs(row.emitted_specs).length > 0) return false;
+  const notes = parsePlanNotes(row.plan_notes);
+  return notes !== null && (notes.workComplete !== null || notes.setAside.length > 0);
+}
+
+/** Board titles for these task ids in one query; an id missing from the result is a deleted task. */
+function taskTitles(ids: readonly string[]): Map<string, string> {
+  if (ids.length === 0) return new Map();
+  const rows = db()
+    .prepare(`SELECT id, title FROM tasks WHERE id IN (${ids.map(() => "?").join(",")})`)
+    .all(...ids) as Array<{ id: string; title: string }>;
+  return new Map(rows.map((row) => [row.id, row.title]));
+}
+
+/**
+ * The files and done condition each emitted run was started with, keyed by the
+ * run's member id (`${blockNodeId}#${spec.id}`, which `createEmitted` writes).
+ * A run whose spec named neither has no entry.
+ */
+export function emittedSlices(instanceId: string): Map<string, { files: string[]; done: string }> {
+  const rows = db()
+    .prepare(
+      "SELECT node_id AS nodeId, emitted_specs AS specs FROM workflow_instance_blocks" +
+        " WHERE instance_id = ? AND emitted_specs IS NOT NULL",
+    )
+    .all(instanceId) as Array<{ nodeId: string; specs: string }>;
+  const slices = new Map<string, { files: string[]; done: string }>();
+  for (const row of rows) {
+    for (const spec of parseSpecs(row.specs)) {
+      if (spec.files === undefined && spec.done === undefined) continue;
+      slices.set(`${row.nodeId}#${spec.id}`, { files: spec.files ?? [], done: spec.done ?? "" });
+    }
+  }
+  return slices;
+}
+
+/**
+ * The slice the run was started with, or null for a run with neither files nor
+ * a done condition and for a run no workflow member started. Through the
+ * membership row, since a run's member id is what `emittedSlices` is keyed on.
+ */
+export function sliceOfRun(instanceId: string, runId: string): { files: string[]; done: string } | null {
+  const member = db()
+    .prepare("SELECT node_id AS nodeId FROM workflow_instance_runs WHERE instance_id = ? AND run_id = ?")
+    .get(instanceId, runId) as { nodeId: string } | undefined;
+  return member ? (emittedSlices(instanceId).get(member.nodeId) ?? null) : null;
 }
 
 /** Stored notes as lines. One per fact, in the order they happened. */

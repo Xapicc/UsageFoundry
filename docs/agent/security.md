@@ -114,6 +114,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - Every variable naming a path in the agents' `HOME` leaves with it, except the Claude config directory.
 - A repository's `.git` may not run a command in the chat's git, as far as git lets that be said.
 - The chat reads the user's settings and nobody's cwd, and runs no hooks.
+- A deciding turn is read-only by the CLI's tool deny and, under a sandbox, by an empty mount write set.
 - What is still open, and what would settle it.
 
 ## [Where a work cycle's settings may send its credential](security/cycle-settings-env.md)

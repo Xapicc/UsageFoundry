@@ -1,4 +1,5 @@
 import type {
+  ReviewItemDTO,
   WorkflowDTO,
   WorkflowFolderDTO,
   WorkflowInstanceBlockDTO,
@@ -15,6 +16,7 @@ import {
   type ScheduleView,
 } from "../../../lib/schedules";
 import { passMemberIn } from "../../../lib/passIds";
+import { parseStoredCheck } from "../../../lib/reviewBlock";
 import {
   isDependencyEdge,
   type WorkflowEdge,
@@ -34,6 +36,37 @@ import {
   type Workflow,
   type WorkflowInstance,
 } from "../../../lib/workflows";
+
+/**
+ * One review item as the page reads it. The check is parsed off the stored
+ * column here, without its output tail: the tail is already the item's note
+ * after the first line, and sending it twice only widens the payload.
+ */
+export function reviewItemDTO(i: ReturnType<typeof reviewItemsOf>[number]): ReviewItemDTO {
+  const stored = parseStoredCheck(i.check_json);
+  return {
+    originRunId: i.origin_run_id,
+    runId: i.run_id,
+    status: i.status,
+    round: i.round,
+    note: i.note,
+    reviewId: i.review_id,
+    check:
+      stored === null
+        ? null
+        : {
+            headSha: stored.headSha,
+            command: stored.command,
+            ran: stored.ran,
+            passed: stored.passed,
+            ending: stored.ending,
+            reason: stored.reason,
+            at: stored.at,
+          },
+    outsideFiles: i.outside_files,
+    checkFixes: i.check_fixes,
+  };
+}
 
 /**
  * The wire shapes, in one place so the five routes cannot disagree about them.
@@ -192,6 +225,7 @@ export function instanceDTO(instance: WorkflowInstance): WorkflowInstanceDTO {
     nodeName: n.nodeName,
     position: n.position,
     runId: n.runId,
+    slice: n.slice ?? null,
     run: runStateOf(n.runId),
     // A run an orchestrator block emitted is in no edge of the saved graph — it
     // did not exist when the graph was written — so what it waits for is read
@@ -222,6 +256,8 @@ export function instanceDTO(instance: WorkflowInstance): WorkflowInstanceDTO {
       emitted: b.emitted,
       started: b.started,
       decided: b.decided,
+      setAside: b.setAside,
+      workComplete: b.workComplete,
       reply: b.reply,
       notes: b.notes,
       branchesLanded: b.branchesLanded,
@@ -230,14 +266,7 @@ export function instanceDTO(instance: WorkflowInstance): WorkflowInstanceDTO {
       // of its own and only a review block has rows in it.
       reviewItems:
         b.kind === "review"
-          ? reviewItemsOf(instance.id, b.nodeId).map((i) => ({
-              originRunId: i.origin_run_id,
-              runId: i.run_id,
-              status: i.status,
-              round: i.round,
-              note: i.note,
-              reviewId: i.review_id,
-            }))
+          ? reviewItemsOf(instance.id, b.nodeId).map(reviewItemDTO)
           : [],
       error: b.error,
       // A block can be a member of a pass too, now that a loop repeats a section

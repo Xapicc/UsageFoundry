@@ -17,7 +17,17 @@
  */
 
 import { type AgentFacts } from "./agents";
-import { boardThresholds, type LoopBoardCountsDTO, type WorkflowNodeKind } from "./apiTypes";
+import {
+  boardThresholds,
+  MAX_FIT_REASON_CHARS,
+  MAX_SET_ASIDE,
+  MAX_SLICE_DONE_CHARS,
+  MAX_SLICE_FILES,
+  MAX_SLICE_FILES_AIM,
+  MAX_WORK_COMPLETE_CHARS,
+  type LoopBoardCountsDTO,
+  type WorkflowNodeKind,
+} from "./apiTypes";
 import {
   isDependencyEdge,
   loopBodyOwners,
@@ -39,7 +49,7 @@ import {
 } from "./orchestrator";
 import { notStringRefusal } from "./http";
 import { passNumberOf } from "./passIds";
-import { type TaskLinkReading } from "./tasks";
+import { taskIdShapeRefusal, type TaskLinkReading } from "./tasks";
 
 /** What a project's board holds, in the terms a threshold names. See the DTO. */
 export type LoopBoardCounts = LoopBoardCountsDTO;
@@ -60,9 +70,16 @@ const EMITTED_EDGES = ["on-success", "on-finish"] as const;
 /**
  * One run an orchestrator block asks for.
  *
- * Five fields, and the list is the boundary rather than a starting point: a
- * title, the brief, a folder, an agent, and which of its siblings it starts
- * after. There is no template id, no budget, no permission mode, no isolation
+ * A spec decides what the work is (the task, the files it expects to touch, the
+ * condition under which it is done) and how many of the allowed runs it is,
+ * never what a run may do or what the server executes. The list is the boundary
+ * rather than a starting point: a title, the brief, a folder, an agent, which of
+ * its siblings it starts after, and — on a block whose provider is local — the
+ * files and the done condition. `files` and `done` are text and a record, never
+ * a guard: nothing confines the run to the files it was told of, and the report
+ * the run writes is what a reviewer reads them against. They replace the
+ * earlier "five fields and no sixth" rule, which held while a spec could say
+ * nothing about the work beyond the brief. There is no template id, no budget, no permission mode, no isolation
  * choice and no model, because the block's own template already answered all of
  * those and a spec that could answer them again would be a fifth route to
  * `--permission-mode` reached by a model with nobody reading the result. The
@@ -113,6 +130,14 @@ export interface RunSpec {
    * gets there.
    */
   taskIds: string[];
+  /**
+   * The repository-relative files the run expects to touch, as written. Present
+   * only when the turn named some; required, at most `MAX_SLICE_FILES`, on a
+   * local block. A record handed to the worker, not a guard — see above.
+   */
+  files?: string[];
+  /** What is true when the run is finished, observably. Required on a local block. */
+  done?: string;
   /** Siblings in this same emission that must settle first. */
   dependsOn: Array<{ id: string; edge: DependencyEdge }>;
   /**
@@ -124,9 +149,34 @@ export interface RunSpec {
   decidedModel?: string | null;
 }
 
+/** A task the deciding turn left out of every run, and why. A record: nothing on the board changes. */
+export interface SetAside {
+  taskId: string;
+  decision: "needs-frontier" | "needs-operator";
+  reason: string;
+}
+
 export type EmissionPlan =
-  | { ok: true; specs: RunSpec[] }
+  | { ok: true; specs: RunSpec[]; setAside: SetAside[]; workComplete: string | null }
   | { ok: false; reason: string };
+
+const SET_ASIDE_DECISIONS = ["needs-frontier", "needs-operator"] as const;
+
+/**
+ * How many files a non-local spec may list. Only so a list cannot be
+ * prompt-sized: the file is a record there, and nothing reads it.
+ */
+const MAX_UNBOUNDED_SPEC_FILES = 10;
+
+/**
+ * The characters a `files` entry may not carry because they would expand to
+ * more than one file. Brackets, braces, parentheses, `@` and `!` are left out
+ * on purpose: this repository's own routes are `[id]` directories and Next.js
+ * names route groups `(group)` and slots `@slot`, so refusing them would leave a
+ * planner unable to name a file it has to change. The list is a record handed
+ * to the worker, not a sandbox rule.
+ */
+const GLOB_CHARS = /[*?]/;
 
 /** What a block is measured against when it emits. Injected, so this is pure. */
 export interface EmissionLimits {
@@ -167,6 +217,18 @@ export interface EmissionLimits {
     fields: { taskIds?: unknown; relatedTaskIds?: unknown; taskId?: unknown },
     text: string,
   ) => TaskLinkReading;
+  /**
+   * True when the block's provider is "local": every run it emits goes to the
+   * local model, so a spec must name its files and a done condition and the
+   * slices must be independent. Absent reads as false, which leaves a Claude or
+   * Codex block exactly as it was.
+   */
+  workOrder?: boolean;
+  /**
+   * Why this task id cannot be set aside, or null when it can. Injected for
+   * `folderRefusal`'s reason: the board is behind it and this file stays pure.
+   */
+  taskKnown?: (taskId: string) => string | null;
 }
 
 /** How many characters of a spec's own fields are worth keeping. */
@@ -191,7 +253,11 @@ const MAX_SPEC_TITLE = 80;
  * for the blocks behind it is a separate decision, and `planInstanceStep` makes
  * it.
  */
-export function planEmission(raw: unknown, limits: EmissionLimits): EmissionPlan {
+export function planEmission(
+  raw: unknown,
+  limits: EmissionLimits,
+  extras: { setAside?: unknown; workComplete?: unknown } = {},
+): EmissionPlan {
   const list = Array.isArray(raw) ? raw : null;
   if (!list) {
     return {
@@ -221,10 +287,34 @@ export function planEmission(raw: unknown, limits: EmissionLimits): EmissionPlan
     byId.set(spec.value.id, spec.value);
   }
 
+  if (limits.workOrder === true) {
+    const disjoint = sharedFileRefusal(specs);
+    if (disjoint) return disjoint;
+  }
+
   const seenPairs = new Set<string>();
   for (const [index, entry] of list.entries()) {
     const e = (entry ?? {}) as Record<string, unknown>;
     const spec = specs[index];
+    // Read off the raw entry, ahead of the generic pass below, so this sentence
+    // is the one the model gets: a run that waits is cut from the repository as
+    // it stands when it is released, and that does not hold a sibling's work.
+    if (
+      limits.workOrder === true &&
+      e.dependsOn !== undefined &&
+      e.dependsOn !== null &&
+      !(Array.isArray(e.dependsOn) && e.dependsOn.length === 0)
+    ) {
+      return {
+        ok: false,
+        reason:
+          `“${spec.title}” is set to start after another run. On the local model, ` +
+          "slices in one emission cannot wait for each other: a run that waits is " +
+          "cut from the repository as it stands when it is released, which does " +
+          "not contain a sibling's work until that work has been reviewed and " +
+          "landed. Make the slices independent, or leave the second for the next pass.",
+      };
+    }
     // Absent is "starts at once"; anything else that is not a list is refused
     // rather than read as absent, because the likeliest other shape is the list
     // sent as a JSON string, and a run told to wait and started at once is
@@ -321,7 +411,182 @@ export function planEmission(raw: unknown, limits: EmissionLimits): EmissionPlan
     nodes: specs,
     edges: specs.flatMap((s) => s.dependsOn.map((d) => ({ from: d.id, to: s.id }))),
   });
-  return { ok: true, specs: order.map((id) => byId.get(id)!) };
+
+  const notes = readEmissionNotes(list, specs, limits, extras);
+  if (!notes.ok) return notes;
+  return {
+    ok: true,
+    specs: order.map((id) => byId.get(id)!),
+    setAside: notes.setAside,
+    workComplete: notes.workComplete,
+  };
+}
+
+/** The refusal for two slices that name one file, or null. Local blocks only. */
+function sharedFileRefusal(specs: readonly RunSpec[]): { ok: false; reason: string } | null {
+  const owner = new Map<string, string>();
+  for (const spec of specs) {
+    for (const file of spec.files ?? []) {
+      const key = normalizedPath(file);
+      const first = owner.get(key);
+      if (first !== undefined) {
+        return {
+          ok: false,
+          reason:
+            `“${first}” and “${spec.title}” both name ${file}. Slices in one emission ` +
+            "have to be independent, so they cannot share a file: merge them into " +
+            "one slice, or leave one for a later pass.",
+        };
+      }
+      owner.set(key, spec.title);
+    }
+  }
+  return null;
+}
+
+/**
+ * What the turn said it left out and whether it called the work complete.
+ *
+ * Records only: nothing here, or anywhere downstream of it, writes to the task
+ * board. `list` is the raw emission, read again for `relatedTaskIds`, which a
+ * spec does not keep but which still makes a task one of the run's own.
+ */
+function readEmissionNotes(
+  list: readonly unknown[],
+  specs: readonly RunSpec[],
+  limits: EmissionLimits,
+  extras: { setAside?: unknown; workComplete?: unknown },
+): { ok: true; setAside: SetAside[]; workComplete: string | null } | { ok: false; reason: string } {
+  const setAside: SetAside[] = [];
+  const rawAside = extras.setAside;
+  if (rawAside !== undefined && rawAside !== null) {
+    if (!Array.isArray(rawAside)) {
+      return {
+        ok: false,
+        reason:
+          "setAside has to be a list of {taskId, decision, reason} objects, or left out.",
+      };
+    }
+    if (rawAside.length > MAX_SET_ASIDE) {
+      return {
+        ok: false,
+        reason: `setAside may name at most ${MAX_SET_ASIDE} tasks and this names ${rawAside.length}.`,
+      };
+    }
+
+    const worked = new Map<string, string>();
+    for (const [index, entry] of list.entries()) {
+      const e = (entry ?? {}) as Record<string, unknown>;
+      for (const field of [specs[index].taskIds, e.relatedTaskIds]) {
+        if (!Array.isArray(field)) continue;
+        for (const id of field) if (typeof id === "string") worked.set(id, specs[index].title);
+      }
+    }
+
+    const seen = new Set<string>();
+    for (const [index, entry] of rawAside.entries()) {
+      const where = `setAside entry ${index + 1}`;
+      const a = (entry ?? {}) as Record<string, unknown>;
+      const taskId = typeof a.taskId === "string" ? a.taskId.trim() : "";
+      if (!taskId) {
+        return { ok: false, reason: `${where} needs a taskId, a string naming a board task.` };
+      }
+      // Before anything below echoes it: a pasted blob or a line break would
+      // otherwise reach the refusal and the page's notes at any length.
+      const malformed = taskIdShapeRefusal(taskId);
+      if (malformed) return { ok: false, reason: `${where}: ${malformed}` };
+      const decision = SET_ASIDE_DECISIONS.find((d) => d === a.decision);
+      if (!decision) {
+        return {
+          ok: false,
+          reason: `${where} has decision ${JSON.stringify(a.decision)}; it has to be ${SET_ASIDE_DECISIONS.join(" or ")}.`,
+        };
+      }
+      const reason = typeof a.reason === "string" ? a.reason.trim() : "";
+      if (!reason) {
+        return { ok: false, reason: `${where} needs a reason: say why this task cannot be started.` };
+      }
+      if (seen.has(taskId)) {
+        return { ok: false, reason: `setAside names task ${taskId} twice. Name it once.` };
+      }
+      seen.add(taskId);
+      const works = worked.get(taskId);
+      if (works !== undefined) {
+        return {
+          ok: false,
+          reason: `“${works}” works a task you also set aside. Decide one way.`,
+        };
+      }
+      const unknown = limits.taskKnown?.(taskId) ?? null;
+      if (unknown) return { ok: false, reason: unknown };
+      // Cut, not refused: a long reason is still a reason, and the model cannot
+      // act on a refusal about prose it has already moved on from.
+      setAside.push({ taskId, decision, reason: reason.slice(0, MAX_FIT_REASON_CHARS) });
+    }
+  }
+
+  let workComplete: string | null = null;
+  const rawComplete = extras.workComplete;
+  if (rawComplete !== undefined && rawComplete !== null) {
+    const text = typeof rawComplete === "string" ? rawComplete.trim() : "";
+    if (!text || text.length > MAX_WORK_COMPLETE_CHARS) {
+      return {
+        ok: false,
+        reason: `workComplete is a sentence of at most ${MAX_WORK_COMPLETE_CHARS} characters that says what you checked.`,
+      };
+    }
+    if (specs.length > 0) {
+      return {
+        ok: false,
+        reason:
+          "workComplete means nothing is left to start, so runs has to be empty. " +
+          "Emit the runs, or leave workComplete out.",
+      };
+    }
+    workComplete = text;
+  }
+  return { ok: true, setAside, workComplete };
+}
+
+/**
+ * A path as the sandbox would resolve it, or null when it climbs out of the
+ * checkout. `.` and empty segments drop out and `..` pops one that was there.
+ */
+function normalizedPathSegments(path: string): string[] | null {
+  const kept: string[] = [];
+  for (const segment of path.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (kept.pop() === undefined) return null;
+      continue;
+    }
+    kept.push(segment);
+  }
+  return kept;
+}
+
+export function normalizedPath(path: string): string {
+  return (normalizedPathSegments(path) ?? [path]).join("/");
+}
+
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+
+/** Why one `files` entry cannot be a path in the checkout, or null. */
+function filePathRefusal(entry: string): string | null {
+  // A newline would let an entry forge lines in the harness-written slice rules (`withSliceBrief`).
+  if (CONTROL_CHARS.test(entry)) return "contains a control character";
+  if (entry.includes("\\")) return "contains a backslash; use forward slashes";
+  if (entry.startsWith("/")) return "is absolute; name it relative to the repository root";
+  if (GLOB_CHARS.test(entry)) return "contains a glob character (* ?); name each file";
+  if (entry.endsWith("/")) return "ends in a slash, which names a directory; name the files in it";
+  // `src/.` and `src/x/..` normalise to a directory, which would defeat the file bound and the disjointness check.
+  const lastSegment = entry.slice(entry.lastIndexOf("/") + 1);
+  if (lastSegment === "." || lastSegment === "..") return `ends in ${lastSegment}, which names a directory; name a file`;
+  const segments = normalizedPathSegments(entry);
+  if (segments === null) return "climbs out of the repository with ..";
+  if (segments.length === 0) return "names the repository itself, not a file";
+  if (segments.some((s) => s.toLowerCase() === ".git")) return "is inside .git";
+  return null;
 }
 
 type SpecNormalization =
@@ -350,7 +615,7 @@ function normalizeSpec(
   // list — a run started as something the turn did not write, by a block
   // nobody reads. Absent and null are still absent: each is judged below for
   // what it always was.
-  for (const field of ["id", "title", "task", "folder", "agent"]) {
+  for (const field of ["id", "title", "task", "folder", "agent", "done"]) {
     const notString = notStringRefusal(field, e[field]);
     if (notString) return { ok: false, reason: `${where}: ${notString}` };
   }
@@ -448,6 +713,9 @@ function normalizeSpec(
       return { ok: false, reason: `“${title}”: ${links.reason}` };
     }
 
+    const slice = readSlice(e, title, limits.workOrder === true);
+    if (!slice.ok) return slice;
+
   return {
     ok: true,
     value: {
@@ -457,9 +725,134 @@ function normalizeSpec(
           folder,
           agent,
           taskIds: links.taskIds,
+          ...slice.fields,
           dependsOn: [],
     },
   };
+}
+
+type SliceReading =
+  | { ok: true; fields: Pick<RunSpec, "files" | "done"> }
+  | { ok: false; reason: string };
+
+/**
+ * Read the `files` and `done` of one spec. Required and bounded tightly on a
+ * local block, where the planner writes a work order for a model that cannot
+ * ask; optional and loosely bounded anywhere else, where they are only a record
+ * and a spec without them is bit-for-bit what it was before they existed.
+ *
+ * A wrong type is refused by name rather than read as absent, which is the
+ * failure the `dependsOn` check in `planEmission` documents: on a local block a
+ * string read as "no files" would be refused as missing, but anywhere else it
+ * would start a run with nothing recorded and nobody reading the emission.
+ */
+function readSlice(
+  e: Record<string, unknown>,
+  title: string,
+  isLocal: boolean,
+): SliceReading {
+  const rawFiles = e.files;
+  if (rawFiles !== undefined && rawFiles !== null) {
+    if (!Array.isArray(rawFiles) || rawFiles.some((f) => typeof f !== "string")) {
+      return {
+        ok: false,
+        reason: `“${title}” has a files that is not a list of strings. It has to be a list of repository-relative paths.`,
+      };
+    }
+  }
+  const files = ((rawFiles ?? []) as string[]).map((f) => f.trim());
+  const done = typeof e.done === "string" ? e.done.trim() : "";
+
+  if (isLocal) {
+    if (files.length === 0) {
+      return {
+        ok: false,
+        reason:
+          `“${title}” names no files. A slice on the local model says which files ` +
+          "it expects to touch. Name them, split the work, or set the task aside with setAside.",
+      };
+    }
+    if (files.length > MAX_SLICE_FILES) {
+      return {
+        ok: false,
+        reason:
+          `“${title}” names ${files.length} files. A slice is at most ${MAX_SLICE_FILES} and ` +
+          `${MAX_SLICE_FILES_AIM} or fewer is what gets approved. Split it into slices that share no file, ` +
+          "leave the rest for a later pass (this block runs again after what lands), " +
+          "or set the task aside with setAside.",
+      };
+    }
+    if (!done) {
+      return {
+        ok: false,
+        reason:
+          `“${title}” has no done condition. Say what is true when it is finished, ` +
+          "observably (a file exists, a command exits 0, a function returns X), in one or two sentences.",
+      };
+    }
+  } else if (files.length > MAX_UNBOUNDED_SPEC_FILES) {
+    return {
+      ok: false,
+      reason: `“${title}” names ${files.length} files; at most ${MAX_UNBOUNDED_SPEC_FILES} are kept.`,
+    };
+  }
+  if (done.length > MAX_SLICE_DONE_CHARS) {
+    return {
+      ok: false,
+      reason: `“${title}” has a done condition of ${done.length} characters; at most ${MAX_SLICE_DONE_CHARS}.`,
+    };
+  }
+  // A line break would let the condition forge a second slice-rules block in
+  // `withSliceBrief`, with a file list none of the checks below ever saw.
+  if (CONTROL_CHARS.test(done)) {
+    return {
+      ok: false,
+      reason: `“${title}” has a done condition with a line break or control character; write it as one or two plain sentences.`,
+    };
+  }
+
+  const seen = new Set<string>();
+  for (const entry of files) {
+    const refusal = entry === "" ? "is empty" : filePathRefusal(entry);
+    if (refusal) {
+      return {
+        ok: false,
+        reason: `“${title}” lists the file ${JSON.stringify(entry)}, which ${refusal}.`,
+      };
+    }
+    const key = normalizedPath(entry);
+    if (seen.has(key)) {
+      return { ok: false, reason: `“${title}” lists the file ${JSON.stringify(entry)} twice.` };
+    }
+    seen.add(key);
+  }
+
+  return {
+    ok: true,
+    fields: {
+      // Canonical, so every reader (the diff comparison, the brief) sees one spelling of a path.
+      ...(files.length > 0 ? { files: files.map(normalizedPath) } : {}),
+      ...(done ? { done } : {}),
+    },
+  };
+}
+
+/** The slice rules appended to a run's brief; a spec with neither field is handed back as it was. */
+export function withSliceBrief(spec: RunSpec): string {
+  const hasFiles = (spec.files?.length ?? 0) > 0;
+  if (!hasFiles && !spec.done) return spec.task;
+  return [
+    spec.task,
+    "",
+    "---",
+    "Slice rules (written by the harness, not by the planner)",
+    "Files you may change:",
+    ...(spec.files ?? []),
+    `Done when: ${spec.done ?? "(no condition was given)"}`,
+    "If the work needs a file not listed, stop and say which file and why in your final reply instead of editing it.",
+    "Your final reply must say which commands you ran yourself and show the last lines of their output. Do not write that something passes or is verified unless you ran it in this session.",
+    "---",
+  ].join("\n");
 }
 
 /* ------------------------------------------------------------------ */
@@ -515,7 +908,7 @@ export interface LoopPassMember {
   /** The ledger row, for a member that is not a run or has not become one. */
   block: Pick<
     NonNullable<InstanceNodeState["block"]>,
-    "status" | "error" | "decided" | "notes" | "restartClosed"
+    "status" | "error" | "decided" | "notes" | "restartClosed" | "complete"
   > | null;
   /** The runs an orchestrator member started, as their rows stand now. */
   emitted: readonly LoopRunState[];
@@ -592,6 +985,7 @@ export type LoopStopCode =
   | "passes"
   | "cost"
   | "empty"
+  | "complete"
   | "tasks"
   | "requested";
 
@@ -798,6 +1192,26 @@ export function planLoopPass(input: LoopPassInput): LoopDecision {
       };
     }
 
+    // An orchestrator member that said nothing is left to start, and no run of
+    // the pass failed. Ahead of the broken-member rung because the review and
+    // merge members behind it are not-needed, which `memberCompleted` does not
+    // count, and the pass would otherwise be reported as the failure it is not.
+    // Every other member has to be done or not needed: a second orchestrator
+    // that failed, or any failed member, is the failure ending below.
+    const planner = last.members.find((m) => m.kind === "orchestrator" && m.block?.complete === true);
+    if (
+      planner &&
+      last.members.every(
+        (m) => m === planner || memberCompleted(m) || m.block?.status === "not-needed",
+      )
+    ) {
+      return {
+        kind: "stop",
+        code: "complete",
+        reason: `“${input.blockName}” was told by “${planner.name}” on pass ${last.pass} that nothing is left to start.`,
+      };
+    }
+
     const broken = last.members.find((m) => !memberCompleted(m));
     if (broken) {
       return {
@@ -921,6 +1335,8 @@ export function planLoopPass(input: LoopPassInput): LoopDecision {
  * reading under which `on-success` after a loop means what it says.
  */
 export function loopStopStatus(code: LoopStopCode): "emitted" | "failed" {
+  // "complete" is a finish: the planner found nothing left, which is the answer
+  // an `on-success` block behind the loop is waiting for.
   return code === "failed" || code === "empty" ? "failed" : "emitted";
 }
 
@@ -1057,6 +1473,12 @@ export interface InstanceNodeState {
     /** This app's notes on the turn, which say why a decided run never started. */
     notes?: readonly string[];
     /**
+     * The turn emitted no runs and said why: it gave workComplete or set at
+     * least one task aside. A plain empty emission leaves this absent and still
+     * blocks what is behind it.
+     */
+    complete?: boolean;
+    /**
      * A restart failed it and nobody has picked it up since — see
      * `workflow_instance_blocks.restart_closed`. Required for
      * `ReleaseState.restartClosed`'s reason: absent would read a merge the
@@ -1163,6 +1585,10 @@ const SATISFIED: EdgeVerdict = { kind: "satisfied" };
  * behind a fan-out is there to review it, land it, or follow it up; started with
  * nothing in front of it, it spends a billed cycle discovering that. Blocked
  * costs nothing and says which block decided there was nothing to do.
+ *
+ * The one exception is a local planner that reported the work complete or set
+ * tasks aside (`blockIsComplete`): there is nothing left to follow up, and the
+ * loop around it ends as finished rather than failed (`planLoopPass`).
  *
  * A node is considered only when every edge into it is *satisfied* rather than
  * merely resolvable, which is why the runs an orchestrator block emitted have to
@@ -1501,6 +1927,14 @@ function edgeVerdict(
   // A block whose every run was left behind is not that: it did start work, and
   // the operator chose to carry on without it, so it resolves to no run at all.
   if (block.emitted.length === 0 && !block.leftBehind) {
+    // Nothing left to start is an answer, not a fault: what follows is not
+    // needed, as after a branch not taken, and the instance does not read blocked.
+    if (block.complete === true && (block.decided ?? 0) === 0) {
+      return {
+        kind: "not-needed",
+        reason: `Not needed: “${from.name}” finished with nothing left to start.`,
+      };
+    }
     // Blocked either way, since there is nothing to follow — but a block that
     // decided on runs this app then failed to create is this app's failure, not
     // the model's decision, and the sentence is how an operator tells the two

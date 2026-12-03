@@ -605,7 +605,7 @@ function migrate(db: Database.Database) {
     --
     --   'loop' repeats a *section* of the graph, instantiating it whole per
     --   pass, so the run graph stays a DAG and no edge ever points backwards.
-    --   Nothing is carried between passes: each one lands its own work through
+    --   No branch or ref is carried between passes: each one lands its own work through
     --   the section's own merge block, and the next one's runs cut fresh
     --   branches from what that landed. It spawns nothing of its own, so its
     --   cost_usd stays 0 and every pass's spend is on the rows that pass
@@ -1724,6 +1724,11 @@ function migrate(db: Database.Database) {
   // the model.
   addColumn(db, "workflow_instance_blocks", "reply", "TEXT");
   addColumn(db, "workflow_instance_blocks", "notes", "TEXT");
+  // What a deciding turn recorded beside its runs, written in the same UPDATE as
+  // `emitted_specs` so there is one place a decision lives: JSON
+  // `{"setAside":[{taskId,decision,reason}],"workComplete":string|null}`. NULL is
+  // none, and is every row from before the column existed.
+  addColumn(db, "workflow_instance_blocks", "plan_notes", "TEXT");
 
   // What a block turn cost when the CLI never got as far as saying.
   //
@@ -3235,6 +3240,18 @@ function migrate(db: Database.Database) {
   // A row from before the column reads as work turned down — one more pass,
   // bounded by the loop's caps, rather than a loop claiming work it never landed.
   addColumn(db, "workflow_review_items", "committed_nothing", "INTEGER NOT NULL DEFAULT 0");
+  // What the repository's verify command last said on this branch's tip, as the
+  // JSON `StoredCheck` (reviewBlock.ts) reads, and how many fix rounds a failure
+  // of it has already cost. NULL is a row whose block does not run the check, or
+  // that has not reached it. `check_fixes` is capped at `CHECK_FIX_ROUNDS`; the
+  // item's `round` counts them as well, so the block's fix-round bound holds.
+  addColumn(db, "workflow_review_items", "check_json", "TEXT");
+  addColumn(db, "workflow_review_items", "check_fixes", "INTEGER NOT NULL DEFAULT 0");
+  // How many files the branch's diff touched outside its slice's list, kept
+  // apart from `check_json` because that is NULL whenever no verify command ran
+  // and the count must not depend on one. NULL is a run with no slice contract
+  // (or an item not yet prepared); 0 is a slice and nothing outside it.
+  addColumn(db, "workflow_review_items", "outside_files", "INTEGER");
   // The review whose cost is already on its block's row, so each review is
   // banked exactly once by whichever reaches it first — its own branch's poll,
   // any guard read of the instance, or the boot (`bankSettledReviews`). A row

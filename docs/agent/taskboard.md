@@ -78,6 +78,7 @@ The paragraphs themselves live in `docs/agent/taskboard/`, one topic file per he
 - The count alone was measured not to prevent that duplicate, and `list_my_tasks` takes a `query` because of it.
 - `get_my_task` is the whole-brief door onto exactly those rows, and its scope is the list's and never wider.
 - An id that is not shaped like one is refused for its shape, before any lookup, in every board tool that takes one — and no refusal names a tool the caller does not have.
+- A block's `emit_runs` records setAside and workComplete on its own row and writes nothing to the board.
 - The run id comes from the token and never from the call, and that sentence is the entire authorisation of this surface.
 - The token is minted per run, lives as long as the run's loop and is revoked outright, with no grace.
 - A run's MCP config is deliberately not strict, and the claim is not the config.

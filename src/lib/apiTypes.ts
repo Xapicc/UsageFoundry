@@ -1931,6 +1931,28 @@ export const MAX_WORKFLOW_NODES = 25;
 export const MAX_FAN_OUT = 10;
 
 /**
+ * The most files one slice on a local block may name. A sanity bound, not a
+ * measured one: the prompt aims at `MAX_SLICE_FILES_AIM`, and 6 only keeps a
+ * list from being the whole repository. Unmeasured; tune after the experiment.
+ */
+export const MAX_SLICE_FILES = 6;
+
+/** What the planner is told to aim at: changes of 3 files or fewer are approved far more often. */
+export const MAX_SLICE_FILES_AIM = 3;
+
+/** The longest done condition a slice may carry. */
+export const MAX_SLICE_DONE_CHARS = 600;
+
+/** A set-aside reason is cut, not refused, at this length. */
+export const MAX_FIT_REASON_CHARS = 400;
+
+/** How many tasks one deciding turn may set aside. */
+export const MAX_SET_ASIDE = 10;
+
+/** The longest workComplete sentence. */
+export const MAX_WORK_COMPLETE_CHARS = 500;
+
+/**
  * How many times an orchestrator block may start its deciding turn again after
  * the turn itself failed having decided nothing.
  *
@@ -2014,6 +2036,24 @@ export interface ReviewItemDTO {
   note: string | null;
   /** The latest review of it, by id, for a link to its card. */
   reviewId: string | null;
+  /**
+   * What the repository's verify command last said on its tip, when the block
+   * ran it: `ran` false is a check that could not run, which the reviewer was
+   * told. Absent on a block that judges by status or command.
+   */
+  check?: {
+    headSha: string | null;
+    command: string;
+    ran: boolean;
+    passed: boolean;
+    ending: string;
+    reason: string;
+    at: number;
+  } | null;
+  /** Files the diff touched outside its slice's list; null when the run had no slice. Stored apart from the check, which a branch with no verify command lacks. */
+  outsideFiles: number | null;
+  /** Fix rounds a failed verify command has cost it, at most one. */
+  checkFixes?: number;
 }
 
 /**
@@ -2561,6 +2601,8 @@ export interface WorkflowInstanceNodeDTO {
   nodeName: string;
   position: number;
   runId: string;
+  /** The files and done condition a local block's slice carried; absent for any other run. */
+  slice?: { files: string[]; done: string } | null;
   run: {
     status: RunDTO["status"];
     stopReason: string | null;
@@ -2693,6 +2735,15 @@ export interface WorkflowInstanceBlockDTO {
    * the other never reached a decision.
    */
   decided: boolean;
+  /** Tasks the deciding turn set aside. A record only: nothing is written to the board. */
+  setAside?: {
+    taskId: string;
+    taskTitle: string | null;
+    decision: "needs-frontier" | "needs-operator";
+    reason: string;
+  }[];
+  /** What the turn said it checked when it declared the work complete, or null. */
+  workComplete?: string | null;
   /**
    * What the turn replied, verbatim — the block's own account of what it
    * emitted and what it left out. Null on a turn that failed or said nothing.

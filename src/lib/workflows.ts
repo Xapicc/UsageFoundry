@@ -17,20 +17,35 @@ import {
   assistBudgetFull,
   assistChild,
   getAssist,
+  recordCheckRejection,
   startReview,
   windowRefusal,
 } from "./review";
 import {
   afterFixRun,
+  capCheckTail,
   commandVerdict,
   fixRunPrompt,
+  nextCheckStep,
   nextReviewStep,
+  outsideSlice,
+  parseStoredCheck,
+  preCheckOf,
   reviewBlockSummary,
+  sliceEvidenceLines,
   statusVerdict,
+  type StoredCheck,
 } from "./reviewBlock";
+import { checkRejectionText } from "./localCertification";
 import { parseUnreadPaths } from "./reviewCoverage";
 import { addTaskComment } from "./taskComments";
-import { noteHandOver, reopenChainTasks, restoreClaims } from "./certifyingReview";
+import {
+  noteHandOver,
+  reopenChainTasks,
+  restoreClaims,
+  runPreReviewCheck,
+  type PreReviewRun,
+} from "./certifyingReview";
 import { installBudgetRefusal } from "./installBudget";
 import { notifyGateHeld } from "./notify";
 import {
@@ -66,6 +81,7 @@ import {
   type DependencyLink,
   type ReleaseState,
   type RunStatus,
+  restartClosedOf,
 } from "./orchestrator";
 import {
   batchRows,
@@ -101,7 +117,7 @@ import {
   normalizePolicy,
   providerTerminusRefusal,
 } from "./budget";
-import { getLocalSignIn } from "./localProvider";
+import { getLocalSignIn, localRunsOnBranch } from "./localProvider";
 import { modelRefusal, type ModelCatalogueEntry } from "./modelCatalogue";
 import { deciderApplies, type DeciderWork, type ModelDecision } from "./modelDecider";
 import {
@@ -124,6 +140,7 @@ import {
   listTasks,
   readTaskLinks,
   reopenRejectedTask,
+  taskRefusal,
   tasksLinkedToRun,
   updateTask,
   type TaskLinkReading,
@@ -142,7 +159,7 @@ import { WORKSPACE_MOUNTS, mountById } from "./config";
 import { dataDirRefusal } from "./serverLock";
 import { isJsonObject, notStringRefusal } from "./http";
 import { gitSync } from "./git";
-import { repoPathFor } from "./diff";
+import { repoPathFor, runDiff, type RunDiff } from "./diff";
 import {
   passMemberId,
   passMemberIn,
@@ -327,6 +344,7 @@ import {
   planInstanceStep,
   planLoopPass,
   type BlockStatus,
+  type EmissionLimits,
   type InstanceCreation,
   type InstanceNodeState,
   type LoopPass,
@@ -367,17 +385,21 @@ import {
   bankBlockSpend,
   blockSettlement,
   blockSystemPrompt,
+  blockTurnPrompt,
   blockTurnRetries,
   deliverBlockOutcome,
+  earlierPassLines,
   emittedFolderRefusal,
   guardsFor,
   mergeBlockOutcome,
   planEmittedRun,
   queuedBranchOutcome,
   safeFolder,
+  sliceOutcome,
   withSpendingLimitStop,
   type BranchOutcome,
   type DeliveryOutcome,
+  type EarlierPass,
 } from "./workflowBlockTurn";
 
 export {
@@ -454,10 +476,15 @@ export type {
 /* ------------------------------------------------------------------ */
 
 import {
+  blockDecided,
+  blockIsComplete,
   blocksOf,
+  emittedSlices,
   instanceStatus,
   loopBoardCount,
+  parsePlanNotes,
   parseSpecs,
+  sliceOfRun,
   splitNotes,
   type InstanceMemberTally,
   type WorkflowInstanceBlock,
@@ -813,6 +840,8 @@ export interface WorkflowInstanceNode {
   emittedBy: string | null;
   /** When the workflow was picked up past this run — see `leaveRunBehind`. */
   leftBehindAt?: number | null;
+  /** The files and done condition the emitting spec carried, or null for a run that had neither. */
+  slice?: { files: string[]; done: string } | null;
 }
 
 export interface WorkflowInstance {
@@ -1462,6 +1491,8 @@ function rowToInstance(row: InstanceRow): WorkflowInstance {
          FROM workflow_instance_runs WHERE instance_id = ? ORDER BY position`,
     )
     .all(row.id) as WorkflowInstanceNode[];
+  const slices = emittedSlices(row.id);
+  for (const node of nodes) node.slice = slices.get(node.nodeId) ?? null;
 
   const members = memberTally(row.id);
 
@@ -3184,6 +3215,8 @@ interface BlockRow {
   status: BlockStatus;
   cost_usd: number;
   emitted_specs: string | null;
+  /** The setAside and workComplete half of the same decision; see `blockDecided`. */
+  plan_notes: string | null;
   error: string | null;
   notes: string | null;
 }
@@ -4302,7 +4335,9 @@ function orchestratorRetryRefusalIn(
  * `emitted_specs` goes back to NULL because `emitBlockRuns` refuses a second
  * `emit_runs` on a block whose column is set, and `[]` is a set column: left
  * alone, a turn that had named nothing would be retried into a block that
- * refuses everything it decides. `error` and `finished_at` clear for the reason
+ * refuses everything it decides. `plan_notes` goes with it, because it is the
+ * other half of the same decision and a stale one would read the retried block
+ * as complete. `error` and `finished_at` clear for the reason
  * the merge's do. The cost columns are not touched, and are the point: the
  * failed turn was billed, its figure stays on the row, and the retry adds to
  * it, so the block's Spent and the instance's total are what the block has cost
@@ -4326,7 +4361,7 @@ export function retryOrchestratorBlock(instanceId: string, nodeId: string): Pick
     db()
       .prepare(
         "UPDATE workflow_instance_blocks SET status='waiting', error=NULL, finished_at=NULL," +
-          " emitted_specs=NULL, restart_closed=0" +
+          " emitted_specs=NULL, plan_notes=NULL, restart_closed=0" +
           " WHERE instance_id=? AND node_id=? AND status='failed'",
       )
       .run(instanceId, nodeId);
@@ -4713,6 +4748,7 @@ function instanceState(
         // `blocksOf` counts an orchestrator block's accepted specs as `emitted`
         // and a loop's passes under the same name; only the first is a decision.
         decided: block.kind === "orchestrator" ? block.emitted : 0,
+        complete: block.complete,
         notes: block.notes,
         restartClosed: block.restartClosed,
         error: block.error,
@@ -4982,7 +5018,7 @@ function loopPasses(instanceId: string, nodeId: string): LoopPass[] {
     .prepare(
       `SELECT node_id AS memberId, node_name AS name, position AS position,
               kind AS kind, status AS status, error AS error,
-              emitted_specs AS specs, notes AS notes,
+              emitted_specs, plan_notes, notes AS notes,
               (restart_closed = 1 AND status = 'failed') AS restartClosed
          FROM workflow_instance_blocks
         WHERE instance_id = ? AND substr(node_id, 1, ?) = ?
@@ -4995,7 +5031,8 @@ function loopPasses(instanceId: string, nodeId: string): LoopPass[] {
     kind: WorkflowNodeKind;
     status: BlockStatus;
     error: string | null;
-    specs: string | null;
+    emitted_specs: string | null;
+    plan_notes: string | null;
     notes: string | null;
     restartClosed: number;
   }>;
@@ -5056,7 +5093,8 @@ function loopPasses(instanceId: string, nodeId: string): LoopPass[] {
           error: row.error,
           // Only an orchestrator member ever writes `emitted_specs`, so every
           // other kind reads as having decided on nothing, which it did.
-          decided: parseSpecs(row.specs).length,
+          decided: parseSpecs(row.emitted_specs).length,
+          complete: blockIsComplete(row),
           notes: splitNotes(row.notes),
           restartClosed: row.restartClosed === 1,
         },
@@ -5266,8 +5304,8 @@ function advanceLoop(
         return;
       }
       openPass(instanceId, node, section, decision.pass);
-      // Pass 1's entry starts after whatever released the loop; nothing is
-      // carried between passes at all — see `stepPass`. Tested on the number
+      // Pass 1's entry starts after whatever released the loop; no branch or
+      // ref is carried between passes — see `stepPass`. Tested on the number
       // rather than on this being the first time round, which is an invariant
       // that holds today only because a pass cannot settle in the same call
       // that created it.
@@ -5430,9 +5468,10 @@ function sectionKindRefusal(
  * **Nothing is manufactured.** Members carry each other's branches exactly as
  * the section's own links say — `edgeVerdict` resolves them and `createRun`
  * records them — and the pass's merge block lands what its predecessors left.
- * Nothing is carried between passes either: pass N+1 does not continue pass N's
- * branch, its runs cut fresh ones in their folders, and what makes the previous
- * pass visible to them is that it **landed**.
+ * No branch or ref is carried between passes either: pass N+1 does not continue
+ * pass N's branch, its runs cut fresh ones in their folders, and what makes the
+ * previous pass visible to them is that it **landed**. A planner is also told the
+ * earlier slices' outcome words (`earlierPassSection`), which is text and not a ref.
  *
  * Synchronous from the first `createRun` to the last, `startWorkflow`'s rule at
  * the scale of one step: the folder claim is atomic only inside one event-loop
@@ -5763,6 +5802,134 @@ function passState(
   return state;
 }
 
+/** A stored verify result that ran and did not pass; a not-run is no fact about the branch. */
+function failedCheck(check: ReturnType<typeof parseStoredCheck>): boolean {
+  return check !== null && check.ran && !check.passed;
+}
+
+/**
+ * The earlier-passes section of a loop pass member's deciding turn, or "" for
+ * every other block and for pass 1.
+ *
+ * This is the one thing told to a later pass, and it is read off rows only:
+ * a run's status and landed stamp, a review item's status and stored check, and
+ * the `plan_notes` a planner recorded. Titles come from the board and from the
+ * member rows' names, never from what an agent or a reviewer said. Without it
+ * a slice the reviewer set aside is planned again every pass, and paid for
+ * again, up to the pass cap.
+ */
+export function earlierPassSection(instance: WorkflowInstance, nodeId: string): string {
+  const member = passMemberIn(instance.graph, nodeId);
+  if (!member || member.pass <= 1) return "";
+
+  const earlier = loopPasses(instance.id, member.loopNodeId).filter((p) => p.pass < member.pass);
+  const prefix = passPrefix(member.loopNodeId);
+  const reviewRows = db()
+    .prepare(
+      `SELECT origin_run_id AS originRunId, run_id AS runId, status, check_json AS checkJson
+         FROM workflow_review_items
+        WHERE instance_id = ? AND substr(block_id, 1, ?) = ?`,
+    )
+    .all(instance.id, prefix.length, prefix) as Array<{
+    originRunId: string;
+    runId: string;
+    status: string;
+    checkJson: string | null;
+  }>;
+  const reviewOf = new Map(reviewRows.map((row) => [row.originRunId, row]));
+
+  // A slice is a run a run member started or an orchestrator member decided
+  // on. A review member's `emitted` is the fix chains it approved, which the
+  // origin run's own item already accounts for.
+  const sliceRunIds = earlier.map((p) =>
+    p.members.flatMap((m) =>
+      m.kind === "run" ? (m.run ? [m.run.id] : []) : m.kind === "orchestrator" ? m.emitted.map((r) => r.id) : [],
+    ),
+  );
+  const runIds = [
+    ...new Set([...sliceRunIds.flat(), ...reviewRows.map((row) => row.runId)]),
+  ];
+  if (earlier.length === 0) return "";
+
+  const marks = runIds.map(() => "?").join(",");
+  const runRows = db()
+    .prepare(
+      `SELECT r.id AS id, r.status AS status, r.landed_at AS landedAt, r.task_id AS taskId,
+              ${restartClosedSql("r")} AS restartClosed,
+              (SELECT w.node_name FROM workflow_instance_runs w
+                WHERE w.instance_id = ? AND w.run_id = r.id LIMIT 1) AS memberName
+         FROM runs r WHERE r.id IN (${marks})`,
+    )
+    .all(instance.id, ...runIds) as Array<{
+    id: string;
+    status: string;
+    landedAt: number | null;
+    taskId: string | null;
+    restartClosed: number;
+    memberName: string | null;
+  }>;
+  const runOf = new Map(runRows.map((row) => [row.id, row]));
+
+  const planned = db()
+    .prepare(
+      `SELECT node_id AS nodeId, plan_notes AS planNotes FROM workflow_instance_blocks
+        WHERE instance_id = ? AND substr(node_id, 1, ?) = ? AND plan_notes IS NOT NULL`,
+    )
+    .all(instance.id, prefix.length, prefix) as Array<{ nodeId: string; planNotes: string }>;
+  const setAsideByPass = new Map<number, string[]>();
+  for (const row of planned) {
+    const pass = passNumberOf(row.nodeId);
+    const ids = parsePlanNotes(row.planNotes)?.setAside.map((a) => a.taskId) ?? [];
+    if (pass !== null && ids.length > 0) setAsideByPass.set(pass, [...(setAsideByPass.get(pass) ?? []), ...ids]);
+  }
+
+  const taskIds = [
+    ...new Set([
+      ...runRows.flatMap((row) => (row.taskId ? [row.taskId] : [])),
+      ...[...setAsideByPass.values()].flat(),
+    ]),
+  ];
+  const taskTitleOf = taskIds.length
+    ? new Map(
+        (
+          db()
+            .prepare(`SELECT id, title FROM tasks WHERE id IN (${taskIds.map(() => "?").join(",")})`)
+            .all(...taskIds) as Array<{ id: string; title: string }>
+        ).map((row) => [row.id, row.title]),
+      )
+    : new Map<string, string>();
+
+  const titles = new Map<string, string>(taskTitleOf);
+  for (const row of runRows) {
+    const title = (row.taskId ? taskTitleOf.get(row.taskId) : undefined) ?? row.memberName;
+    if (title) titles.set(row.id, title);
+  }
+
+  const passes: EarlierPass[] = earlier.map((p, index) => ({
+    pass: p.pass,
+    slices: sliceRunIds[index].flatMap((id) => {
+      const run = runOf.get(id);
+      const item = reviewOf.get(id);
+      const outcome = sliceOutcome({
+        runStatus: run?.status ?? null,
+        restartClosed: run?.restartClosed === 1,
+        // The item's run is the last link of a fix chain, which is what a review
+        // approves and what lands; the origin run itself may never.
+        landed: run?.landedAt != null || (item ? runOf.get(item.runId)?.landedAt != null : false),
+        review: item
+          ? {
+              status: item.status,
+              verifyFailed: failedCheck(parseStoredCheck(item.checkJson)),
+            }
+          : null,
+      });
+      return outcome ? [{ id, outcome }] : [];
+    }),
+    setAsideTaskIds: setAsideByPass.get(p.pass) ?? [],
+  }));
+  return earlierPassLines(passes, titles);
+}
+
 /**
  * Spawn one block's turn.
  *
@@ -5988,10 +6155,11 @@ async function startBlockTurn(
   const template = node.templateId ? getTemplate(node.templateId) : null;
   const settings = getSettings();
   const key = turnKey(instanceId, nodeId);
+  const isLocal = node.provider === "local";
 
   runOrchestratorChild({
     subject: { kind: "block", instanceId, nodeId },
-    prompt: node.task,
+    prompt: blockTurnPrompt(node.task, earlierPassSection(instance, nodeId)),
     appendSystemPrompt: blockSystemPrompt(
       node,
       template,
@@ -6002,6 +6170,8 @@ async function startBlockTurn(
       // answered by the same registry. Read here so the prompt and
       // `emitBlockRuns`' own check describe one list.
       listAgents(),
+      isLocal,
+      isLocal,
     ),
     // Named and `--add-dir`ed, never stood in: in a repository the CLI's own
     // startup `git status` runs filters a work cycle can plant (board task
@@ -6015,6 +6185,10 @@ async function startBlockTurn(
     // name their own agent per spec, which is the opposite way round from
     // `promptOverride` and stays that way.
     agent: own ? agentDefinition(own) : null,
+    // A local block's planner writes the work order and does not build: its file
+    // edits are refused and the checkout is read-only. Any other provider's turn
+    // is exactly what it was.
+    readOnly: isLocal,
     maxBudgetUSD: settings.chatTurnBudgetUSD,
     idleTimeoutMs: BLOCK_IDLE_TIMEOUT_MS,
     timedOutMessage: BLOCK_TIMED_OUT,
@@ -6069,7 +6243,10 @@ export function settleBlockTurn(
     !isShuttingDown() &&
     blockTurnRetries({
       result,
-      emitted: parseSpecs(row.emitted_specs).length,
+      // `blockTurnRetries` only asks whether this is above zero, and a turn that
+      // set tasks aside or called the work complete decided as surely as one
+      // that named a run, so it must not be started again over that decision.
+      emitted: blockDecided(row) ? 1 : 0,
       refused: emissionWasRefused(row.notes),
       allowed,
       used: retriesUsed,
@@ -6083,7 +6260,7 @@ export function settleBlockTurn(
     bankBlockSpend(instanceId, nodeId, result);
     db()
       .prepare(
-        "UPDATE workflow_instance_blocks SET emitted_specs=NULL" +
+        "UPDATE workflow_instance_blocks SET emitted_specs=NULL, plan_notes=NULL" +
           " WHERE instance_id=? AND node_id=? AND status='thinking'",
       )
       .run(instanceId, nodeId);
@@ -6139,7 +6316,12 @@ export function settleBlock(
   // recorded during the turn lives in this column: a refused emission, and the
   // guard `startBlockTurn` could not read. This used to write `error` flat,
   // which wiped that guard note on every turn that did not itself fail.
-  const settlement = blockSettlement(result, specs.length, splitNotes(row?.notes ?? null));
+  const settlement = blockSettlement(
+    result,
+    specs.length,
+    splitNotes(row?.notes ?? null),
+    row !== null && blockDecided(row),
+  );
   const settled = db().transaction((): boolean => {
     bankBlockSpend(instanceId, nodeId, result);
     return (
@@ -6615,13 +6797,19 @@ interface ReviewItemRow {
   cost_usd: number;
   /** 1 when it was set aside because its run committed nothing — see `workSetAsideOf`. */
   committed_nothing: number;
+  /** The verify command's last result on the branch, as `parseStoredCheck` reads it, or null. */
+  check_json: string | null;
+  /** Fix rounds the verify command's failure has cost this branch. */
+  check_fixes: number;
+  /** Diff files outside the slice's list; null when the run has no slice or the item is not prepared. */
+  outside_files: number | null;
 }
 
 export function reviewItemsOf(instanceId: string, blockId: string): ReviewItemRow[] {
   return db()
     .prepare(
       `SELECT origin_run_id, run_id, position, round, status, review_id, note, cost_usd,
-              committed_nothing
+              committed_nothing, check_json, check_fixes, outside_files
          FROM workflow_review_items
         WHERE instance_id = ? AND block_id = ?
         ORDER BY position`,
@@ -6687,7 +6875,10 @@ function updateReviewItem(
   blockId: string,
   originRunId: string,
   patch: Partial<
-    Pick<ReviewItemRow, "run_id" | "round" | "status" | "review_id" | "note" | "committed_nothing">
+    Pick<
+      ReviewItemRow,
+      "run_id" | "round" | "status" | "review_id" | "note" | "committed_nothing" | "check_json" | "check_fixes" | "outside_files"
+    >
   >,
 ): void {
   const row = db()
@@ -6700,7 +6891,7 @@ function updateReviewItem(
     .prepare(
       `UPDATE workflow_review_items
           SET run_id=?, round=?, status=?, review_id=?, note=?, committed_nothing=?,
-              updated_at=?
+              check_json=?, check_fixes=?, outside_files=?, updated_at=?
         WHERE instance_id=? AND block_id=? AND origin_run_id=?`,
     )
     .run(
@@ -6710,6 +6901,9 @@ function updateReviewItem(
       patch.review_id === undefined ? row.review_id : patch.review_id,
       patch.note === undefined ? row.note : patch.note,
       patch.committed_nothing ?? row.committed_nothing,
+      patch.check_json === undefined ? row.check_json : patch.check_json,
+      patch.check_fixes ?? row.check_fixes,
+      patch.outside_files === undefined ? row.outside_files : patch.outside_files,
       Date.now(),
       instanceId,
       blockId,
@@ -6845,6 +7039,9 @@ function finishReviewBlock(instanceId: string, blockId: string, guardNote: strin
             branch: branchLabel(item.origin_run_id),
             status: item.status,
             note: item.note,
+            reviewed: item.review_id !== null,
+            checkRan: parseStoredCheck(item.check_json)?.ran === true,
+            outsideFiles: item.outside_files,
           })),
         ),
       },
@@ -7134,11 +7331,91 @@ async function driveReviewItem(
   // the top of each poll, a rejection read after a halt started a fix run into
   // the stopped workflow, as a member nothing would ever stop.
   const open = () => reviewStillOpen(instanceId, blockId);
+  // The branch's check and slice evidence for the run being reviewed, held so a
+  // poll that waits for the door does not read the diff again.
+  let prepared: PreparedBranch | null = null;
 
   for (;;) {
     const current = item();
     if (!current || current.status === "approved" || current.status === "set-aside") return;
     if (!open()) return;
+
+    // A fix run still in flight when the block was driven again: its row says
+    // `fixing` and `run_id` is still the run it continues, so reading on from
+    // here would judge the old tip and orphan the fix. A check failure never
+    // reaches a reviewer, so a stored failing result marks a check fix.
+    if (current.status === "fixing") {
+      const fixRunId = pendingFixRunOf(instanceId, blockId, current);
+      if (fixRunId) {
+        const stored = parseStoredCheck(current.check_json);
+        const kind = stored?.ran && !stored.passed ? "command" : "review";
+        if ((await settleFixRun(instanceId, node, blockId, originRunId, fixRunId, kind, open)) === "stop") return;
+        continue;
+      }
+    }
+
+    // The repository's verify command first, before any billed review is
+    // asked for: a failure is a fix round that costs no frontier, and a pass or
+    // a not-run is evidence the reviewer is told.
+    if (prepared?.runId !== current.run_id) {
+      prepared = await prepareReviewBranch(instanceId, blockId, originRunId, current, open);
+      if (!prepared || !open()) return;
+    }
+    const evidence = prepared;
+    const checked = evidence.check;
+    const checkStep = checked
+      ? nextCheckStep(checked, current.round, fixRounds, current.check_fixes)
+      : ({ kind: "go" } as const);
+    if (checked && checkStep.kind === "set-aside") {
+      // The reason is the first line, which the block's summary shows; what the
+      // command printed follows it, as `commandVerdict`'s does.
+      const printed = checked.tail.trim();
+      setAside(
+        instanceId,
+        blockId,
+        originRunId,
+        current.run_id,
+        printed ? `${checkStep.reason}\n${printed}` : checkStep.reason,
+        checkStep.needsFrontier,
+        node.name,
+      );
+      return;
+    }
+    if (checked && checkStep.kind === "fix") {
+      const failing = getRun(current.run_id);
+      if (!failing || !evidence.diff?.head) {
+        updateReviewItem(instanceId, blockId, originRunId, {
+          status: "set-aside",
+          note: "the run it would carry on has been deleted",
+        });
+        return;
+      }
+      const verdict = {
+        command: checked.command,
+        ran: checked.ran,
+        passed: checked.passed,
+        ending: checked.ending,
+        tail: checked.tail,
+        reason: checked.reason,
+      };
+      // A review row, as the plain path writes it, so the card and the land gate
+      // read the failed tip as the latest word; `checked_by 'command'` keeps it
+      // from ever certifying. Nothing awaits from here to the fix run's creation.
+      if (!open()) return;
+      recordCheckRejection(failing, verdict, {
+        baseSha: evidence.diff.measuredFrom?.commit ?? evidence.diff.base,
+        headSha: evidence.diff.head,
+        files: evidence.diff.files.length,
+      });
+      const carried = await carryOnWithFix(instance, node, blockId, originRunId, current, fixRounds, {
+        text: checkRejectionText(verdict),
+        kind: "command",
+        round: current.round + 1,
+        checkFixes: current.check_fixes + 1,
+      }, open);
+      if (carried === "stop") return;
+      continue;
+    }
 
     // One branch of this instance at a time, from the queue check to the row
     // `startAssist` writes, which is what fills the slot: `atReviewDoor` says why.
@@ -7165,6 +7442,8 @@ async function driveReviewItem(
         requireFrontier: true,
         stillWanted: open,
         refuseWhileHeld: true,
+        preCheck: preCheckOf(evidence.check),
+        briefLines: evidence.briefLines,
       });
     });
     if (started === "stop") return;
@@ -7242,85 +7521,239 @@ async function driveReviewItem(
       return;
     }
 
-    // A fix round: the same branch carried on, on the same provider and model,
-    // under the guards the run it continues was started with — never wider —
-    // briefed with the review it has to answer.
-    const prev = getRun(current.run_id);
-    if (!prev) {
-      updateReviewItem(instanceId, blockId, originRunId, {
-        status: "set-aside",
-        note: "the run it would carry on has been deleted",
-      });
-      return;
-    }
-    const stored = JSON.parse(prev.budget) as { permissionMode?: PermissionMode };
-    // The board's tasks go with the work, Send back's rule (`certifyingReview.ts`):
-    // reopened from every run of this branch's chain and linked to the fix run,
-    // whose start inside `createRun` claims them — nothing awaited from here to
-    // there. Left with the rejected run, the fix run could neither claim a task
-    // nor close it, and every fix round ended unable to report the work done.
-    const handOver = reopenChainTasks(reviewChainRuns(prev, originRunId));
-    let fix: RunRow;
-    try {
-      fix = createRun({
-        folder: prev.folder,
-        prompt: fixRunPrompt(prev.prompt, review.text ?? "", step.round, fixRounds),
-        model: prev.model,
-        provider: prev.provider,
-        permissionMode: stored.permissionMode,
-        isolate: true,
-        agent: parseRunAgent(prev.agent),
-        budget: normalizePolicy(stored),
-        dependsOn: [{ runId: prev.id, edge: "on-finish", continueBranch: true }],
-        origin: instance.origin ?? "workflow",
-        originRef: instance.originRef ?? instanceId,
-        taskIds: handOver.map((h) => h.taskId),
-        priority: REVIEW_FIX_PRIORITY,
-      });
-    } catch (err) {
-      restoreClaims(handOver);
-      updateReviewItem(instanceId, blockId, originRunId, {
-        status: "set-aside",
-        note: `its fix run could not be started: ${err instanceof Error ? err.message : String(err)}`,
-      });
-      return;
-    }
-    noteHandOver(
-      handOver,
-      fix.id,
-      `“${node.name}” sent run ${prev.id.slice(0, 8)}'s branch back for fix round ${step.round} of ${fixRounds}. `,
-      { kind: "block" },
-    );
-    recordMember(instanceId, {
-      nodeId: `${blockId}#fix-${fix.id.slice(0, 8)}`,
-      nodeName: `${node.name} · fix ${step.round}`,
-      position: nextPosition(instanceId),
-      runId: fix.id,
-      emittedBy: blockId,
-    });
-    updateReviewItem(instanceId, blockId, originRunId, {
-      status: "fixing",
+    const carried = await carryOnWithFix(instance, node, blockId, originRunId, current, fixRounds, {
+      text: review.text ?? "",
+      kind: "review",
       round: step.round,
-      note: `fix round ${step.round} of ${fixRounds}: ${fix.id.slice(0, 8)}`,
-    });
-
-    let run = getRun(fix.id);
-    while (run && !TERMINAL_STATUSES.includes(run.status)) {
-      if (!open()) return;
-      await pause();
-      run = getRun(fix.id);
-    }
-    if (!run || !open()) return;
-    const after = afterFixRun(run.status, run.iterations + refundedCyclesOf(run));
-    if (after.kind === "set-aside") {
-      setAside(instanceId, blockId, originRunId, run.id, after.reason, after.needsFrontier, node.name);
-      return;
-    }
-    updateReviewItem(instanceId, blockId, originRunId, {
-      status: "reviewing",
-      run_id: run.id,
-    });
+      checkFixes: current.check_fixes,
+    }, open);
+    if (carried === "stop") return;
   }
+}
+
+/** One branch's verify command result and slice evidence, for the run being reviewed. */
+interface PreparedBranch {
+  runId: string;
+  /** Null when no verify command was run on this branch, which stores nothing either. */
+  check: StoredCheck | null;
+  /** The branch's diff when it was read, which the fix path records a rejection against. */
+  diff: RunDiff | null;
+  briefLines: string[];
+}
+
+/**
+ * Run the repository's verify command on this branch's tip, store what it said
+ * on the item, and gather the slice evidence the reviewer is shown. Null when a
+ * halt landed meanwhile.
+ *
+ * A tip the item already holds a result for is not run again, so a re-drive —
+ * after a restart, or any poll that began again — reads the stored result. A
+ * command that could not run is stored as a not-run, which is told to the
+ * reviewer and counted: the review goes ahead, since a hold would stall the
+ * block on a cause only the operator can fix.
+ */
+async function prepareReviewBranch(
+  instanceId: string,
+  blockId: string,
+  originRunId: string,
+  current: ReviewItemRow,
+  open: () => boolean,
+): Promise<PreparedBranch | null> {
+  const stored = parseStoredCheck(current.check_json);
+  // Only a branch a local run committed to is checked first, the rule the
+  // certification gate uses to call a branch local (`certificationOf`). A
+  // Claude or Codex branch goes to its reviewer as it did before the check
+  // existed, and a failing command is never what sets it aside.
+  const run = getRun(current.run_id);
+  const isLocalBranch =
+    run !== null &&
+    run.repo_root !== null &&
+    run.worktree_branch !== null &&
+    localRunsOnBranch(run.repo_root, run.worktree_branch).length > 0;
+  const result: PreReviewRun = isLocalBranch
+    ? await runPreReviewCheck(current.run_id, {
+        stillWanted: open,
+        alreadyRanOn: stored?.headSha ?? null,
+      })
+    : { kind: "none" };
+  if (!open()) return null;
+  const slice = sliceOfRun(instanceId, originRunId);
+  // A branch with no command to run never read its diff, and the slice evidence
+  // needs the file list.
+  const diff =
+    result.kind === "none" ? (slice ? await runDiff(current.run_id) : null) : result.diff;
+  if (!open()) return null;
+  const files = diff ? diff.files.map((file) => file.path) : [];
+  const briefLines = sliceEvidenceLines(slice, files);
+  // Stored whether or not a command runs below: it is read from the diff alone,
+  // and `check_json` stays NULL on a branch that had no command to run. An
+  // unreadable diff says nothing about the slice, so it is not stored as 0.
+  updateReviewItem(instanceId, blockId, originRunId, {
+    outside_files: diff ? (outsideSlice(slice, files)?.length ?? null) : null,
+  });
+  // `unchanged` is only answered for the tip `stored` holds a result for.
+  if (result.kind === "unchanged") return { runId: current.run_id, check: stored, diff, briefLines };
+  // No command was run: nothing is stored, so the item reads as having no check
+  // result and is counted as such, rather than carrying a result that is not one.
+  if (result.kind === "none") return { runId: current.run_id, check: null, diff, briefLines };
+
+  const at = Date.now();
+  const check: StoredCheck = {
+    headSha: result.headSha,
+    command: result.check.command,
+    // A command this app stopped says nothing about the branch.
+    ran: result.check.ran && !result.aborted,
+    passed: result.check.passed && !result.aborted,
+    ending: result.aborted ? "" : result.check.ending,
+    tail: capCheckTail(result.check.tail),
+    reason: result.aborted ? "the check was stopped before it finished" : result.check.reason,
+    at,
+  };
+  updateReviewItem(instanceId, blockId, originRunId, { check_json: JSON.stringify(check) });
+  return { runId: current.run_id, check, diff, briefLines };
+}
+
+/**
+ * A fix round: the same branch carried on, on the same provider and model,
+ * under the guards the run it continues was started with — never wider —
+ * briefed with what rejected it, a frontier review or the verify command. Waits
+ * for the fix run to end and says whether the branch goes back for another
+ * look (`"again"`) or is finished (`"stop"`: set aside, halted, or gone).
+ *
+ * The brief opens with the ORIGIN run's prompt. A fix run's own prompt already
+ * carries the round before it, so the second round briefed from it nested the
+ * first inside itself.
+ */
+async function carryOnWithFix(
+  instance: WorkflowInstance,
+  node: WorkflowNode,
+  blockId: string,
+  originRunId: string,
+  current: ReviewItemRow,
+  fixRounds: number,
+  fix: { text: string; kind: "review" | "command"; round: number; checkFixes: number },
+  open: () => boolean,
+): Promise<"again" | "stop"> {
+  const instanceId = instance.id;
+  const prev = getRun(current.run_id);
+  if (!prev) {
+    updateReviewItem(instanceId, blockId, originRunId, {
+      status: "set-aside",
+      note: "the run it would carry on has been deleted",
+    });
+    return "stop";
+  }
+  const origin = getRun(originRunId) ?? prev;
+  const stored = JSON.parse(prev.budget) as { permissionMode?: PermissionMode };
+  // The board's tasks go with the work, Send back's rule (`certifyingReview.ts`):
+  // reopened from every run of this branch's chain and linked to the fix run,
+  // whose start inside `createRun` claims them — nothing awaited from here to
+  // there. Left with the rejected run, the fix run could neither claim a task
+  // nor close it, and every fix round ended unable to report the work done.
+  const handOver = reopenChainTasks(reviewChainRuns(prev, originRunId));
+  let fixRun: RunRow;
+  try {
+    fixRun = createRun({
+      folder: prev.folder,
+      prompt: fixRunPrompt(origin.prompt, fix.text, fix.round, fixRounds, fix.kind),
+      model: prev.model,
+      provider: prev.provider,
+      permissionMode: stored.permissionMode,
+      isolate: true,
+      agent: parseRunAgent(prev.agent),
+      budget: normalizePolicy(stored),
+      dependsOn: [{ runId: prev.id, edge: "on-finish", continueBranch: true }],
+      origin: instance.origin ?? "workflow",
+      originRef: instance.originRef ?? instanceId,
+      taskIds: handOver.map((h) => h.taskId),
+      priority: REVIEW_FIX_PRIORITY,
+    });
+  } catch (err) {
+    restoreClaims(handOver);
+    updateReviewItem(instanceId, blockId, originRunId, {
+      status: "set-aside",
+      note: `its fix run could not be started: ${err instanceof Error ? err.message : String(err)}`,
+    });
+    return "stop";
+  }
+  const label = fix.kind === "command" ? "check fix round" : "fix round";
+  noteHandOver(
+    handOver,
+    fixRun.id,
+    `“${node.name}” sent run ${prev.id.slice(0, 8)}'s branch back for ${label} ${fix.round} of ${fixRounds}. `,
+    { kind: "block" },
+  );
+  recordMember(instanceId, {
+    nodeId: `${blockId}#fix-${fixRun.id.slice(0, 8)}`,
+    nodeName: `${node.name} · fix ${fix.round}`,
+    position: nextPosition(instanceId),
+    runId: fixRun.id,
+    emittedBy: blockId,
+  });
+  updateReviewItem(instanceId, blockId, originRunId, {
+    status: "fixing",
+    round: fix.round,
+    check_fixes: fix.checkFixes,
+    note: `${label} ${fix.round} of ${fixRounds}: ${fixRun.id.slice(0, 8)}`,
+  });
+
+  return settleFixRun(instanceId, node, blockId, originRunId, fixRun.id, fix.kind, open);
+}
+
+/**
+ * The fix run a `fixing` item was waiting on when the block was driven again
+ * — after a restart — or null when none was recorded. Its member row is
+ * `${blockId}#fix-…` and it continues the run the item still points at:
+ * `run_id` moves to the fix run only once it has ended.
+ */
+function pendingFixRunOf(instanceId: string, blockId: string, current: ReviewItemRow): string | null {
+  const row = db()
+    .prepare(
+      `SELECT m.run_id FROM workflow_instance_runs m
+         JOIN runs r ON r.id = m.run_id
+        WHERE m.instance_id = ? AND m.emitted_by = ? AND m.node_id LIKE ? AND r.continues_run = ?
+        ORDER BY m.position DESC LIMIT 1`,
+    )
+    .get(instanceId, blockId, `${blockId}#fix-%`, current.run_id) as { run_id: string } | undefined;
+  return row?.run_id ?? null;
+}
+
+/**
+ * Wait for a fix run to end and say whether the branch goes back for another
+ * look (`"again"`) or is finished (`"stop"`).
+ */
+async function settleFixRun(
+  instanceId: string,
+  node: WorkflowNode,
+  blockId: string,
+  originRunId: string,
+  fixRunId: string,
+  kind: "review" | "command",
+  open: () => boolean,
+): Promise<"again" | "stop"> {
+  let run = getRun(fixRunId);
+  while (run && !TERMINAL_STATUSES.includes(run.status)) {
+    if (!open()) return "stop";
+    await pause();
+    run = getRun(fixRunId);
+  }
+  if (!run || !open()) return "stop";
+  // A server restart closed this run, which says nothing about the fix: set the
+  // branch aside without the needs-frontier mark a failed fix run would earn.
+  if (restartClosedOf(run)) {
+    setAside(instanceId, blockId, originRunId, run.id, "the server restarted while the fix ran", false, node.name);
+    return "stop";
+  }
+  const after = afterFixRun(run.status, run.iterations + refundedCyclesOf(run), kind);
+  if (after.kind === "set-aside") {
+    setAside(instanceId, blockId, originRunId, run.id, after.reason, after.needsFrontier, node.name);
+    return "stop";
+  }
+  updateReviewItem(instanceId, blockId, originRunId, {
+    status: "reviewing",
+    run_id: run.id,
+  });
+  return "again";
 }
 
 /**
@@ -7518,7 +7951,7 @@ function createEmitted(
 }
 
 export type EmissionOutcome =
-  | { ok: true; accepted: number }
+  | { ok: true; accepted: number; setAside: number; workComplete: boolean }
   | { ok: false; reason: string };
 
 /**
@@ -7540,6 +7973,7 @@ export function emitBlockRuns(
   instanceId: string,
   nodeId: string,
   raw: unknown,
+  notes: { setAside?: unknown; workComplete?: unknown } = {},
 ): EmissionOutcome {
   const instance = getInstance(instanceId);
   if (!instance) return { ok: false, reason: "This workflow run no longer exists." };
@@ -7612,7 +8046,14 @@ export function emitBlockRuns(
     return { ok: false, reason };
   }
 
-  const plan = planEmission(raw, {
+  // Read once for the emission so a task filed mid-call cannot make two specs
+  // in one list, or a spec and a setAside entry, disagree about what exists.
+  const knowledge = currentTaskKnowledge();
+  // A block whose runs go to the local model may not link a task a frontier
+  // review already turned the local model down on — the needs-frontier mark a
+  // review block leaves — and is told so by name.
+  const isLocal = node.provider === "local";
+  const limits: EmissionLimits = {
     blockName: node.name,
     fanOut: node.fanOut,
     // Against **this block's own mount** and no other, which is what makes "a
@@ -7633,15 +8074,43 @@ export function emitBlockRuns(
     // The board behind a call rather than on the type — see the field. The
     // knowledge is read once for the emission so a task filed mid-call cannot
     // make two specs in one list disagree about what exists.
-    taskLinks: (() => {
-      const knowledge = currentTaskKnowledge();
-      // A block whose runs go to the local model may not link a task a
-      // frontier review already turned the local model down on — the
-      // needs-frontier mark a review block leaves — and is told so by name.
-      const localRun = node.provider === "local";
-      return (fields, text) => readTaskLinks(fields, text, knowledge, { localRun });
-    })(),
-  });
+    taskLinks: (fields, text) =>
+      readTaskLinks(fields, text, knowledge, { localRun: isLocal }),
+    workOrder: isLocal,
+    // A setAside entry cannot "leave it out" the way a spec's taskIds can, so
+    // the sentence is the one for a caller whose id is the point of the call.
+    taskKnown: (taskId) => taskRefusal(taskId, knowledge, { mayOmit: false }),
+  };
+  // Fields that were designed and cut, which `normalizeSpec` would otherwise
+  // read past without a word: a turn that sent `attempts` believes it asked for
+  // retries, and nothing here would ever tell it otherwise. Local blocks only:
+  // a Claude or Codex block's emission has always had them ignored, and it is
+  // not the block this work changes.
+  // `setAside` and `workComplete` end a loop as complete, which only a block whose
+  // runs go to the local model is built for; the tool's schema is shared, so a
+  // Claude or Codex block can send them and is told they are not for it. An
+  // empty `setAside` list says nothing and is let through.
+  const asksForLocalOnly =
+    (Array.isArray(notes.setAside) ? notes.setAside.length > 0 : notes.setAside != null) ||
+    notes.workComplete != null;
+  if (!isLocal && asksForLocalOnly) {
+    const reason =
+      "setAside and workComplete are only available to a block that uses the local model. " +
+      "Emit the runs, or an empty list with no other arguments.";
+    noteRefusedEmission(instanceId, nodeId, `and was refused: ${reason}`);
+    return { ok: false, reason };
+  }
+  const cut = isLocal && Array.isArray(raw)
+    ? ["attempts", "checks"].find((field) =>
+        raw.some((entry) => entry !== null && typeof entry === "object" && field in entry),
+      )
+    : undefined;
+  if (cut) {
+    const reason = `A run has no "${cut}" field, so it was not applied. Emit the runs again without it.`;
+    noteRefusedEmission(instanceId, nodeId, `and was refused: ${reason}`);
+    return { ok: false, reason };
+  }
+  const plan = planEmission(raw, limits, notes);
   if (!plan.ok) {
     // The one refusal that most needs recording. Everything above is a turn
     // arriving too late or twice; this is a turn that decided what to run and
@@ -7653,17 +8122,28 @@ export function emitBlockRuns(
     return { ok: false, reason: plan.reason };
   }
 
-  // Guarded on `thinking` again: the halt between the read above and here would
-  // otherwise have its written-off block quietly re-armed with an emission.
+  // One UPDATE writes the whole decision, so a turn that records and then dies
+  // cannot leave half of it: `blockDecided` reads both columns. Guarded on
+  // `thinking` again: the halt between the read above and here would otherwise
+  // have its written-off block quietly re-armed with an emission.
+  const planNotes =
+    plan.setAside.length > 0 || plan.workComplete !== null
+      ? JSON.stringify({ setAside: plan.setAside, workComplete: plan.workComplete })
+      : null;
   const stored = db()
     .prepare(
-      "UPDATE workflow_instance_blocks SET emitted_specs=? WHERE instance_id=? AND node_id=? AND status='thinking'",
+      "UPDATE workflow_instance_blocks SET emitted_specs=?, plan_notes=? WHERE instance_id=? AND node_id=? AND status='thinking'",
     )
-    .run(JSON.stringify(plan.specs), instanceId, nodeId).changes;
+    .run(JSON.stringify(plan.specs), planNotes, instanceId, nodeId).changes;
   if (stored === 0) {
     return { ok: false, reason: "This block's turn ended while it was emitting." };
   }
-  return { ok: true, accepted: plan.specs.length };
+  return {
+    ok: true,
+    accepted: plan.specs.length,
+    setAside: plan.setAside.length,
+    workComplete: plan.workComplete !== null,
+  };
 }
 
 /**

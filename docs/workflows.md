@@ -126,12 +126,22 @@ cannot be saved, for the same reason a run with no work-cycle limit and no time
 limit cannot be started: the number is the whole of what you agreed to, and
 without one you agreed to an unbounded number of agents.
 
-Its emit tool carries four fields per run — a title, the task, a folder, and
-which of its siblings that run should start after — and there is no fifth. There
-is no argument on it that names a template, a budget, a permission mode or an
-isolation choice, so the sentence above holds by construction rather than by the
-model's cooperation. A folder outside the block's own workspace is refused by
-name; so is a set of runs that would wait for each other in a loop.
+Its emit tool carries four fields per run that decide what the run is — a title,
+the task, a folder, and which of its siblings that run should start after —
+plus two that are text and a record, never a guard: `files` (the paths the run
+expects to touch) and `done` (what is observably true when it is finished). Two
+more arguments sit beside the list of runs, `setAside` and `workComplete`, and
+only a block on the local model may use them. There is no argument on it that
+names a template, a budget, a permission mode or an isolation choice, so the
+sentence above holds by construction rather than by the model's cooperation. A
+folder outside the block's own workspace is refused by name; so is a set of runs
+that would wait for each other in a loop.
+
+A block that emits nothing is the exception to the rule further down that stops
+what is behind it, in one case: a block on the local model that reports the work
+complete, or sets tasks aside, with no runs. Its loop ends as finished (see
+*What ends the loop*). On any other block that is refused by name, and an empty
+emission there is still what it always was.
 
 **A block that emits nothing stops what is behind it.** "There is nothing worth
 doing" is a real answer and the block is allowed to give it. But a block set to
@@ -462,23 +472,24 @@ set of *fresh runs*, the run graph stays acyclic, and every rule written against
 it — folder claims, releasing, landing, *Stop all* — applies to a pass with
 nothing new bolted on.
 
-**It stops on six things, and the first is what the agents said.**
+**It stops on seven things, and the first is what the agents said.**
 
 | It stops when | Because |
 |---|---|
 | Every run of the last pass replied `DONE` | The work is finished, which is the ending you want. Every one of them, because a section can run blocks side by side and one of them finishing is not the section finishing. Read from what the agents actually said, never from a run's status — `completed` is also what a run that merely used up its work-cycle limit is written as, and that limit defaults to 1, so a loop keyed on the status would stop after every first pass |
 | A block of the pass did not complete | A loop is not a retry mechanism. Connection blips and provider refusals are already retried and waited out *inside* one run, so a fault that got past those is one the next pass would meet too |
 | The pass did not land everything it produced | The next pass starts fresh from the folder, so whatever was left behind is invisible to it — it would do that work again, billed, and nothing would say so. The reason names what did not land |
+| The planner reported the work complete | A block on the local model emitted no runs and said what it checked, or set tasks aside, and every other block of the pass completed or was not needed. Ahead of the two rows above for the blocks behind the planner, which read *not needed* and would otherwise look like the failure. A failed run, a failed second planner or any other failed block of the pass is still the failure |
 | The pass cap is reached | The number you agreed to when you saved the graph |
 | The spending limit across passes is reached | Optional; blank means the pass cap is the only bound |
-| A project's task board has fallen to one of its numbers | Optional. Repeat until this project has at most N open tasks left, or at most N of one priority — the ending for "work the backlog", which none of the four above can state. Several numbers are an **or**: the first one met stops it |
+| A project's task board has fallen to one of its numbers | Optional. Repeat until this project has at most N open tasks left, or at most N of one priority — the ending for "work the backlog", which none of the others can state. Several numbers are an **or**: the first one met stops it |
 
 A pass that somehow started nothing at all stops it too, with a reason —
 because the next one would be created the same way and fail the same way, one
 billed attempt at a time.
 
 **Repeat until a project's board is clear.** "Work through this backlog" is a
-real instruction and none of the four conditions above can end it: `DONE` is one
+real instruction and none of the other conditions above can end it: `DONE` is one
 agent's opinion of one pass, and the two caps are the loop running out rather
 than finishing. So a loop may name a **project** on the [task board](taskboard.md),
 a set of task states, and one or more numbers: it repeats until that project has
@@ -584,8 +595,8 @@ starts only once they have finished too. Everything before the merge still has
 to isolate and still has to be handed to a merge.
 
 The next pass is created only once the previous one has settled, which means
-that between two passes there is briefly nothing running. That is intended: four
-of the five exit conditions are facts about the pass that just ended, and a pass
+that between two passes there is briefly nothing running. That is intended: six
+of the seven exit conditions are facts about the pass that just ended, and a pass
 created before them would have to be withdrawn. The board condition is the
 exception — it is a fact about the board at that moment, which is what lets it
 be read before the first pass as well as between them.
@@ -739,6 +750,236 @@ worth setting here more than anywhere else in this tool.
 A block set to start after a loop starts after its **last** pass, from whatever
 that pass landed. The count shown on the block is **passes**, not runs: a
 three-pass loop over a two-block section says three.
+
+## Plan, implement, check, review, merge on the local model
+
+This is a way to run the saved graph **Local - Foundry - Taskboard sweep**, not
+a new kind of workflow. There is no starter graph to press, and none is
+planned: a graph names a template, a mount and an agent of one installation, so
+a ready-made one would be wrong for every other. What the saved graph needs is
+a handful of settings, and this section lists them with the numbers worked out.
+Nothing here changes a saved workflow or a setting by itself.
+
+**The shape.** One loop block repeating three blocks, in this order:
+
+1. An **orchestrator block** whose *Its runs go to* is **Local model**. Its
+   deciding turn is still a Claude Code turn: fresh context, it reads the
+   repository and the task board, and it is denied the file-writing tools. Under
+   a sandbox it also has no writable mount; on an install with no sandbox, a
+   `Bash` write outside the block's folder is trusted to its instructions, and
+   nothing checks the tree afterwards. What it emits is *slices*: each run names
+   the files it may touch (aim for 3, no more than 6), one observable done
+   condition and a brief to work from alone. Those are text and a record, never
+   a guard: nothing stops a run from touching a file outside its list. The
+   engine adds the slice rules and what the local model can and cannot do to the
+   turn's system prompt, so the block's own text can stay short.
+2. A **review block** with *Verdict from* a frontier review and *Fix rounds per
+   rejected branch* 2. The review is always a frontier model; the block has no
+   provider of its own, and a fix run continues the branch under the provider
+   of the run it fixes.
+3. A **merge block**, which lands what the review approved.
+
+The section has one way in, the loop's own link to the orchestrator, which is
+what the editor already enforces. The local runs need a work-cycle or time limit
+in their guards, and their branches reach the merge only after a frontier review
+approves them.
+
+**What to change on the saved sweep.** Four things, and the fan-out cap if it is
+not already 4:
+
+- The orchestrator's *What to decide*, to the text below.
+- The review block's *Fix rounds per rejected branch*, to 2.
+- The loop's *Most passes*, to no more than 4 (the next section says why).
+- One setting, the repository's check, below.
+
+**The text to paste into *What to decide*:**
+
+> Read the repository and the task board. Pick the open tasks that a local
+> model can finish and turn each into one slice: the files it touches (3 or
+> fewer), one observable done condition, and a brief complete enough to work
+> from alone. One task per slice. Set aside tasks the sandbox cannot finish or
+> that need judgement. If nothing is left, say the work is complete.
+
+## The numbers, worked out
+
+The editor and Save use one function, `worstCaseRuns` in
+`src/lib/canvasGraph.ts`, so the figure shown beside the loop is the figure
+Save enforces. For one pass it counts a run block as 1, an orchestrator as 1
+(its deciding turn) plus its fan-out cap, and a review block as its fix rounds
+times every branch the pass can cut; a merge block counts nothing. The loop
+multiplies that by its pass cap, and a loop may start at most 60 runs
+(`MAX_LOOP_RUNS`).
+
+For this section, with a fan-out cap of 4 and 2 fix rounds, one pass is
+1 + 4 + 2 × 4 = **13 runs**:
+
+| Most passes | Worst case | Save |
+|---|---|---|
+| 3 | 39 | accepted |
+| 4 | 52 | accepted |
+| 5 | 65 | refused |
+| 6 | 78 | refused |
+
+**So 4 is the largest pass cap that saves.** These were computed by calling
+`worstCaseRuns` and `normalizeWorkflowInput` (the function Save runs) on this
+tree on 2026-12-02. At 5 passes Save answers:
+
+> “l” repeats 3 block(s) up to 5 time(s). Each pass is 13 run(s) — one for each
+> block that runs, and for “o” the deciding turn plus the 4 runs its fan-out
+> cap allows, spent again on every pass, for “v” up to 2 fix run(s) on every
+> branch the pass cuts, one for each fix round — which is 65 runs from one press
+> of Run. A loop may start at most 60.
+
+A fan-out cap of 5 with 1 fix round and 6 passes, which an earlier draft of this
+recipe used, is 6 × (1 + 5 + 1 × 5) = 66 runs and is refused the same way.
+
+A check that fails and is sent back to the local model uses one of the block's
+fix rounds, not an extra one, so the bound above does not change when you set
+the check below.
+
+The bound counts runs, not money. Measured on 2026-12-02 from
+`workflow_instance_blocks.cost_usd`, a planner turn in the existing sweeps
+costs a median of $2.00 (p90 $2.64 to $2.94 across two sweeps, n=36 and n=27
+turns). The turn is billed on every pass whatever it emits, so four passes
+are about $8 of planning at the median and $10.56 to $11.76 at the p90 (that is
+the arithmetic of those figures, not a separate measurement), before a single
+review. The loop's *Spending limit across passes* cannot be set on this graph:
+Save refuses it while the orchestrator's runs go to the local model, which
+reports no cost, so nothing those runs spend would count towards it. The pass
+cap and the workflow's spending limit are the bounds on that, and the
+workflow's is worth setting here.
+
+## The one setting: the repository's check
+
+In Settings, under isolated runs, **Per-repository checks** takes one
+`folder: command` line per repository (`landVerifyCommandByRepo`), for
+example:
+
+```
+acme/web: npm run typecheck
+```
+
+It must be a single command: `parseVerifyCommand`
+(`src/lib/verifyCommand.ts`) splits it into argv and refuses a line holding
+`&&`, `;`, a pipe, a redirect or any other shell syntax. To run two things,
+put them in a package script and name the script. The longest matching folder
+wins over the install-wide check, and a line with no command is not kept.
+
+What the review block does with it, before a frontier model is asked:
+
+- It runs the command once on each branch's tip, in the run's own checkout.
+- **It fails:** the branch goes back to the local model once, with the output,
+  as one of the block's fix rounds. No frontier model is asked and nothing is
+  billed for it. If it fails again, or no round is left, the branch is set aside
+  with the output as the reason, and its tasks are **not** marked as needing a
+  frontier model, since a red check is no verdict on the work's quality.
+- **It could not run:** no dependencies in that checkout, the checkout taken by
+  a later run, uncommitted edits. The branch is reviewed anyway, the reviewer is
+  told no result exists, and the block counts it (see below). A hold would
+  stall the loop on a cause only you can fix. Measured on 2026-12-02: 13 of the
+  17 checkout slots of this repository have dependencies installed, so expect
+  not-run on the rest.
+
+**This runs the local model's code on the host, outside the sandbox the model's
+own runs have, as the agents' user.** The `test` or `typecheck` script of a
+`package.json` comes from the branch the model just wrote. Land's own verify
+check has the same exposure and the same path, and this is the same command, so
+it is a person's to write. The same line also gates Land for that folder, since it replaces the install-wide
+check there.
+
+## What ends the loop
+
+- **The planner says the work is complete.** A turn on the local model that
+  emits no runs and gives a sentence saying what it checked, or sets at least one
+  task aside, ends the loop as finished, provided every other block of that pass
+  completed or was not needed: a failed run or a failed second planner is the
+  failure ending instead. A Claude or Codex block is refused both arguments. The review and merge rows behind it read *not needed*, and a
+  block linked after the loop with “Only if it completes” still starts. Set-aside
+  tasks are the planner's words and nothing more: no task on the board changes,
+  so each stays as it was and is up for planning again on the next press of Run.
+- The pass cap, which the stop sentence names: "reached its limit of N pass(es)
+  without reporting the work complete."
+- **Stop after this pass**, on the instance page.
+- The board condition, if you set one.
+- The spending limit across passes, if you set one. Not available on this graph
+  for the reason given under the run bound above.
+
+The older endings in the table above still apply as well: every run of the last
+pass replying `DONE`, a block that did not complete, and a pass that did not
+land everything.
+
+**A plain empty emission does not end the loop as finished; it fails it.** A
+turn that emits no runs and gives no reason is indistinguishable from one that
+broke, and reading it as done would end loops on a bad turn, so it keeps the
+old reading: the block behind it is blocked and the loop stops failed.
+
+## Reading the instance page
+
+- The orchestrator's line says what it decided: "decided on N run(s), started
+  M", with "; set K task(s) aside" when there are any, "set N task(s) aside;
+  nothing to start", or "reported the work complete: …" with its sentence. The
+  plain "decided there was nothing to start" now means it recorded nothing.
+- Under it, **Set aside** lists each task with *needs-frontier* or
+  *needs-operator*, linked to the board, and the planner's reason. It is the
+  planner's words, not a verdict.
+- Each emitted run shows "N files"; open it for the file list and the done
+  condition.
+- Each branch under the review block shows its check: passed, failed, or could
+  not run with the reason, "check fix round used" when the failure was sent back,
+  and the last of the output under *Output tail*.
+- Two counts close the block, drawn only when at least one branch had a check
+  or a slice to compare with:
+  **N of M reviewed without a check result** is the branches that went to the
+  reviewer with no check behind them; **N reviewed with files outside the
+  slice's list** is the branches whose diff touched a file the planner did not
+  name. Neither held a branch back: the reviewer was told, and the count is how
+  you find out it happened. The files-outside count is kept apart from the check,
+  so a branch with no verify command configured still counts it; with no command
+  and no slice, a block draws neither count on the page, though the block's
+  summary sentence still counts those branches under "reviewed without a check
+  result". The check is asked only of a branch a run on
+  the local model committed to; a Claude or Codex branch goes to its reviewer as
+  it always did.
+
+## What this recipe does not have
+
+- **A Research block** that reads the repository for the planner. It cannot sit
+  inside a repeating section, and the planner's own turn is already a fresh,
+  read-only, logged step that reads the repository and the board. Revisited only
+  if a measurement shows the planner lacking context.
+- **Several attempts at one slice, with a pick between them.** After at most two
+  send-backs 28 of 29 branches were approved, and a second fix round costs less
+  than a sibling that repeats the same blind spot.
+- **A table of named checks.** One command is built; a bigger stack waits for
+  evidence that the reviewer approves branches that fail a check.
+- A starter graph, a hard failure for files outside the list, and the sandboxing
+  of the check command. Each is recorded, with its reason and what would justify
+  building it, in the plan this recipe comes from, under *Later (cut, with the
+  reason)*; that plan is not kept in this repository.
+
+## Measured so far
+
+Read on 2026-12-02 from the analysis behind this recipe; the dates of the
+underlying runs are not recorded here.
+
+- A branch the local model wrote is approved by the frontier reviewer on its
+  first review 41 to 46 percent of the time (one reading: 6 of 13, 46 percent,
+  an interval of 23 to 71).
+- After at most two send-backs, 28 of 29 were approved; one written fix brief
+  rescues a rejected branch 74 percent of the time.
+- A change touching 3 files or fewer was approved on the first review 76 percent
+  of the time (16 of 21), a wider one 44 percent (23 of 52). That is an
+  association, not a cause: the planner is told to aim for 3 and nothing holds
+  a slice to it.
+- Most rejections were claims stronger than the evidence, which is why a slice's
+  brief ends with the instruction to show the commands run and their output.
+- A planner turn costs a median $2.00; 13 of 17 checkout slots have
+  dependencies installed (measured 2026-12-02).
+
+**The line as a whole is unmeasured.** Nothing above says that planning in
+slices, checking and a second fix round make the sweep cheaper or better than
+the plain one; that is what the paired experiment in the plan is for, and until
+it runs treat the recipe as a configuration to try, not a result.
 
 ## Limits for the whole workflow
 
