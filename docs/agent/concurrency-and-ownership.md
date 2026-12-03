@@ -18,6 +18,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 
 - …and exactly one process may write, which is enforced rather than assumed. (was line 14)
 - The owner asks every beat whether the directory is still its own. (was line 18)
+- `server.lock` has a second writer, and it is not a server.
 - What `migrate()` finds wrong with the file it opened is a row, not just a line. (was line 22)
 
 ## [What a shutdown accounts for, and what a restart closes out](concurrency-and-ownership/shutdown-and-restart.md)
@@ -37,3 +38,4 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
   - And all of it is the owner's to do
 - A restart must close out its own runs, except a recent pause. (was line 20)
   - Before it decides anything it reconciles the cycles a hard stop left open
+- A loop that cannot write its run's ending does not leave the row for the boot. (added 2026-12-03)

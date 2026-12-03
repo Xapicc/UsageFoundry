@@ -168,6 +168,32 @@
   and a Codex cycle's home waits sit above the same check and were not
   driven for a stop.
 
+- **One argument of 131,072 bytes or more fails the spawn with `E2BIG`, and
+  the kernel counts bytes, 2026-12-03.** Measured with `spawnSync` from
+  Node 22.23.5 on the agent container's kernel (7.2.12, 4 KiB pages): an
+  ASCII argument of 131,071 bytes spawned and one of 131,072 failed `E2BIG`;
+  43,690 `€` (131,070 bytes) spawned and 43,691 (131,073 bytes) failed. That
+  is `MAX_RUN_PROMPT_BYTES`' ground (100,000 bytes, refused at `createRun`),
+  and `parksAndRefunds.test.ts` asserts the same two premises before its
+  case. Caveat: measured on `/bin/true`, not on a `claude` argv, and the
+  bound leaves the rest of the argument to notices and a pick-up's note,
+  whose size nothing bounds.
+
+- **A vault search that leaves a process holding its stdout no longer holds a
+  run's start, 2026-12-03.** Run through `resolveVaultPointer` under
+  `node --test` with a stub `CLAUDE_BIN` and a stub `vault_search.py`. The stub
+  started a grandchild that held its stdout and ignored `SIGTERM`, with a
+  60-second backstop. Before the fix, when the search answered and exited, the
+  pointer was still pending at the case's 15-second limit. When the search
+  hung, the pointer was still pending at 45 seconds, past the search's
+  20-second timeout. The file only finished at 75 seconds, when the
+  grandchildren's backstop ran out. After the fix the first case returns the
+  search's candidate in 2.0 seconds: the search's exit plus the two-second
+  drain. The second fails with the timeout's sentence in 22.0 seconds: the
+  timeout, the search ending on the group's `SIGTERM`, and the drain. In both
+  the grandchild is dead when the pointer returns. Caveat: a stub, not the real `vault_search.py`, which
+  was not seen leaving anything behind.
+
 ## Not yet verified by hand
 
 - **No real `reopenRestartClosed` refusal has reached the restart notice.**

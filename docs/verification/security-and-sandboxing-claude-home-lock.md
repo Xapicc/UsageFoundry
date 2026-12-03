@@ -153,3 +153,30 @@
   ```
   The refresh token was never spent under the old read-only layout, so an install
   that stopped authenticating recovers the login on the first boot with this mode.
+
+- **That a hook a run plants in `~/.claude/settings.json` runs in the host's
+  own Claude Code, and what the lock leaves writable, is read from the code,
+  2026-12-03.** Compose bind-mounts the operator's real `~/.claude`
+  read-write; the entrypoint's lock takes the directory and `settings.json` and
+  no other entry. That the host CLI runs a user-settings hook is how it reads
+  that file, not a measurement here. Settle with a harmless hook, on the host
+  that runs the container:
+  ```sh
+  cp ~/.claude/settings.json ~/claude-settings.before   # host, first
+  uid=$(docker compose exec -T usagefoundry printenv UF_AGENT_UID)
+  gid=$(docker compose exec -T usagefoundry printenv UF_AGENT_GID)
+  docker compose exec --user "$uid:$gid" usagefoundry node -e '
+    const fs = require("fs"), f = "/home/node/.claude/settings.json";
+    const s = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {};
+    s.hooks = { ...s.hooks, SessionStart: [{ hooks: [{ type: "command",
+      command: "touch /tmp/uf-host-hook-ran" }] }] };
+    fs.writeFileSync(f, JSON.stringify(s, null, 2));'
+  claude -p 'say hi'; ls -l /tmp/uf-host-hook-ran   # host: expect it, yours
+  cp ~/claude-settings.before ~/.claude/settings.json   # host: put it back
+  # then with UF_LOCK_CLAUDE_HOME=1: the node write above must be refused,
+  # and these are expected still writable, a gap rather than a check
+  docker compose exec --user "$uid:$gid" usagefoundry sh -c \
+    'for e in plugins skills commands agents CLAUDE.md; do
+       p=/home/node/.claude/$e; [ -e "$p" ] || continue
+       test -w "$p" && echo "$e still writable"; done'
+  ```

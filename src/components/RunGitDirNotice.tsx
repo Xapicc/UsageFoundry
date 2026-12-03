@@ -40,6 +40,7 @@ const RUNS_WHEN: Record<GitDirCommandClassDTO, string> = {
     "runs when git gc weighs unreachable objects, which commit, merge and fetch can start on their own",
   alias: "runs when you type that alias, and outranks your own of the same name",
   include: "pulls another file's settings into this repository's",
+  http: "decides where git fetch and push over https connect, and whether the server's certificate is checked",
 };
 
 const CHANGE_WORD: Record<GitDirChangeDTO, string> = {

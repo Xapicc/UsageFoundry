@@ -33,6 +33,54 @@
   both. The compiled `NO_REPOSITORY_KEY`, `keyOf` and `linkKey` values were
   byte-identical before and after, and no other file under `src/` holds a NUL.
 
+- **Audit H3's `Cannot access 'i' before initialization` did not reproduce in
+  8 clean builds, 2026-12-03**, at `4a0707ea` in an agent worktree (30
+  cores): 8 of 8 exited 0. It reproduces on demand instead. Required as the
+  first module of a fresh Node process, the built `/api/tasks/[id]/comments`
+  route threw it every time; after `/api/tasks` or `/api/runs` it loaded
+  clean. Of 123 built `route.js` and `page.js` files each loaded first, only
+  that one threw. So a build fails only when a page-data worker is handed
+  that route before any route that loads the orchestrator.
+
+- **H3's edge is `taskRelease.ts` reading `MAX_TASK_COMMENT` at load,
+  2026-12-03**, at `4a0707ea`. The throwing frame in the built chunk is
+  `MAX_RELEASE_REASON`'s initialiser, whose `e.HL` is `taskComments.ts`'s
+  getter for `MAX_TASK_COMMENT`, reached through
+  `taskComments → tasks → orchestrator → taskRelease`. In the test suite's
+  CommonJS build the same order leaves `MAX_RELEASE_REASON` `NaN` instead of
+  throwing, and `9912` when `taskRelease.ts` loads first.
+
+- **With `tasks.ts` importing its folder helpers from `workspaceFolder.ts`,
+  no built route throws when loaded first, 2026-12-03**, on branch
+  `uf/usagefoundry-721638d11c0b-19-b406f6a6`: 0 of 123 threw, the comments
+  route loaded clean on its own, 8 of 8 clean builds exited 0, and
+  `MAX_RELEASE_REASON` is `9912` in either order. The 8 builds alone show
+  nothing, since 0 of 8 failed before the change either; the load-first
+  sweep is the evidence.
+
+- **`npm audit` before and after the in-range Next bump, 2026-12-03**, at
+  `4a0707ea`, against the public registry. Before (`next` 15.5.24, `sharp`
+  0.35.4, `source-map-js` 1.2.1) it reported
+  `3 vulnerabilities (2 high, 1 critical)`, and `--audit-level=critical`, the
+  CI gate, exited 1. After `npm update next sharp source-map-js` moved them to
+  15.5.29, 0.35.6 and 1.3.0 (`semver` 7.8.5 → 7.8.6 came along under `sharp`),
+  it reported `found 0 vulnerabilities` and the gate exited 0. On the new
+  lockfile: `npm ci`, typecheck and build exit 0, and `smoke-pages` is
+  144/144 on the standalone bundle. `npm test` has 2 failures, both also
+  failing on the old lockfile in this sandbox. **Caveat:** no
+  `docker compose up --build` was run.
+
 ## Not yet verified by hand
 
-None yet.
+- **`docker compose up --build` after the H3 fix.** The image runs the same
+  `next build` and the load-first sweep covers the mechanism, but the image
+  build itself was not run. Settle it with
+  `for i in 1 2 3 4 5 6 7 8; do docker compose build --no-cache usagefoundry || break; done`.
+- **The image on `next` 15.5.29.** Only the standalone bundle was built and
+  served. Settle with `docker compose up --build`, then load `/` and `/runs`
+  signed in and expect the meters and the run list to draw.
+- **`ci.yml`'s weekly trigger.** Added 2026-12-03 with `checks` skipped and a
+  concurrency group of its own. It has never fired, and GitHub runs a schedule
+  only from the default branch. Settle with
+  `gh run list --workflow ci.yml --event schedule` after a Monday 04:41 UTC on
+  `main`, and expect one `npm audit` job and no `checks` jobs.

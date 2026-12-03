@@ -2,10 +2,10 @@ import { NextResponse } from "next/server";
 // Relative, not "@/…": tsconfig.test.json emits plain CommonJS and nothing
 // rewrites the path alias at runtime, so a route a test loads has to import
 // the way `health/route.ts` does.
+import { readCappedBody } from "../../../../../lib/http";
 import {
   MAX_INGEST_BODY_BYTES,
   parseLogsPayload,
-  readCappedBody,
   recordTelemetry,
   runForIngestToken,
 } from "../../../../../lib/otlp";
@@ -81,7 +81,7 @@ export async function POST(req: Request) {
     // this process will hold, and `req.json()` would have buffered and parsed
     // the whole body before any check on its size could run. `MAX_INGEST_BODY_BYTES`
     // carries the number and how it was derived.
-    const body = await readCappedBody(req);
+    const body = await readCappedBody(req, MAX_INGEST_BODY_BYTES);
     if (!body.ok) {
       // Answered before anything durable is written — `recordTelemetry` is not
       // reached and this route is not wrapped in `auditMutation` — for the

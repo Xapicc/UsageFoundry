@@ -5591,6 +5591,61 @@ describe("handleStreamLine on an unrecognised event type", () => {
 });
 
 /**
+ * Each of the three parsers, on a line that is JSON and not an event.
+ *
+ * `JSON.parse` answers `null`, a number, a string or an array for such a line,
+ * and every parser read `ev.type` off the answer next. That throws on `null`, in
+ * the stdout handler, where nothing caught it: the rest of the chunk went
+ * unread, the cycle's `result` with it when they shared one. The others did not
+ * throw and were filed as an event type with no name. All three parsers are
+ * pinned, because the guard is one shared function and a parser that stops
+ * calling it reopens the fault for its own provider alone. The line is kept as
+ * the bytes it is, the way a line that is not JSON is.
+ */
+describe("a stream line that is JSON but not an event", () => {
+  let seq = 0;
+  for (const provider of [null, "codex", "local"] as const) {
+    it(`is logged as it is and skipped by the ${provider ?? "Claude"} parser`, () => {
+      const { parseLine } = selectCycleAdapter(provider);
+      const runId = `not-an-event-${provider ?? "claude"}-${++seq}`;
+      db()
+        .prepare(
+          `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations, created_at)
+           VALUES (?, ?, 'do the thing', 'running', '{}', 1, 0, ?)`,
+        )
+        .run(runId, `${ws}/Other`, Date.now() + seq);
+      const acc = {
+        costUSD: 0,
+        resumedLedger: null,
+        tokens: 0,
+        contextTokens: 0,
+        sessionId: null,
+        finalText: "",
+        isError: false,
+        subagentNames: new Map(),
+        toolCalls: new Map(),
+        unknownEventTypes: new Set(),
+        sawResult: false,
+        subtype: null,
+        resultTurns: null,
+        apiError: null,
+        errorText: null,
+        stderrTail: "",
+      } as Parameters<typeof parseLine>[2];
+      const lines = ["null", "42", '"text"', "[1,2]"];
+      for (const line of lines) {
+        assert.doesNotThrow(() => parseLine(runId, line, acc, () => {}), `the line ${line} threw`);
+      }
+      const logged = runEvents(runId).events.flatMap((e) =>
+        e.kind === "log" ? [String((e.payload as { message: string }).message)] : [],
+      );
+      assert.deepEqual(logged, lines, "each line is on the log as the bytes it was, and nothing else");
+      assert.deepEqual([...acc.unknownEventTypes], [], "a line that is not an event is not an event type");
+    });
+  }
+});
+
+/**
  * What the next cycle is told about the last one's background tasks, end to end:
  * the CLI's own stream lines through `handleStreamLine` into the log, and the
  * log back out through `previousCycleStoppedTasksNotice`.
@@ -9162,6 +9217,32 @@ describe("applying the sweeper's decision", () => {
       assert.equal(row.stop_reason, null);
     }
 
+    saveSettings({ maxConcurrentRuns: null });
+  });
+
+  it("decides the rest of the parked runs when one's stored budget does not parse", async () => {
+    // The blob was read inside the loop, so the first one that threw ended the
+    // tick, and every parked run after it waited on a sweep that failed the
+    // same way every minute. The cap is full, as in the first case, so the
+    // resumed run stays `queued` and nothing spawns.
+    saveSettings({ maxConcurrentRuns: 1 });
+    insertRun({ status: "running", workDir: `${ws}/Occupied` });
+    const damaged = insertRun({ status: "paused", workDir: `${ws}/damaged`, budget: '{"maxIterations": 5,' });
+    const after = insertRun({ status: "paused", workDir: `${ws}/after-damaged` });
+
+    await sweepPaused();
+    await sweepPaused();
+
+    assert.equal(getRun(after)!.status, "queued", "a damaged row ahead of it kept this run parked");
+    const row = getRun(damaged)!;
+    assert.equal(row.status, "paused", "nothing can say whether it may run, so it waits for a person");
+    assert.match(row.stop_reason ?? "", /^The sweeper cannot decide whether this run may resume: its stored budget could not be read/);
+    const said = runEvents(damaged).events.filter(
+      (e) => e.kind === "log" && String(e.payload.message).startsWith("The sweeper cannot decide"),
+    );
+    assert.equal(said.length, 1, "said once, not once a tick");
+
+    db().prepare("UPDATE runs SET status='stopped' WHERE id=?").run(damaged);
     saveSettings({ maxConcurrentRuns: null });
   });
 
