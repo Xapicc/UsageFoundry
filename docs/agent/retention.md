@@ -16,7 +16,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 ## [Which tables the event sweep reaches, and the column no sweep writes](retention/tables.md)
 
 - `runs.provider` is permanent, and the clause that matters is that no sweep may ever write to it.
-- Seven tables outlive the code that wrote them, and only one of them is still swept.
+- Six tables outlive the code that wrote them, and only one of them is still swept.
 - A fourth table rides the event sweep, and which sweep it rides is the decision.
 - The holdouts' evidence is copied out ahead of this sweep, into tables it never reaches, and a run it could not copy keeps its events.
 
