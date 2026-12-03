@@ -1291,6 +1291,48 @@ const COMMIT_IDENTITY_NOTICE =
   "one.";
 
 /**
+ * Do long arithmetic in a script, and what "worked by hand" asks for.
+ *
+ * Measured on one local run, 2026-12-02, Qwen3.8-27B through Pi: a task whose
+ * brief asked for "a hand-worked test", in a file whose header says every
+ * expected value "is worked by hand in the comment beside it", spent its first
+ * 90 minutes writing no script at all. Eleven turns in a row ran to the
+ * thinking budget, 50-80% of each thought solving least-squares systems, ranks
+ * and Gram matrices in its head. Twice it wrote that it would compute the
+ * values in node, and both times its next call read a file instead. Once it did
+ * run node, twelve runs in 14 minutes settled the values and showed a dot
+ * product it had worked out as 0 to be 5000, which is why the matrix it had
+ * "confirmed by hand" to be invertible was not. It was wrong by hand at least
+ * three times. The model was taking "by hand" literally; what the convention
+ * protects is that an expected value does not come from the code under test,
+ * and a simple script of the agent's own meets that.
+ *
+ * Local runs only, because that is where it was measured: no Claude transcript
+ * was looked at for it, and a sentence added to a Claude cycle's
+ * `--append-system-prompt` costs every Claude run in flight a cold prefix.
+ * Whether it shortens a local run is not yet measured.
+ *
+ * No digits, for the standing notices' rule, though it names no command.
+ *
+ * A Pi session resumed under a changed appended prompt gets the new prompt as a
+ * system message mid-conversation (`piAppendedPrompt`), so adding this costs
+ * every local run in flight that once, at the deploy. Do not reword it for
+ * style.
+ *
+ * Exported for the exact-equality test of `piSystemPrompt`, as
+ * `NEEDS_REVIEW_NOTICE` is for `nextPrompt`'s.
+ */
+export const LOCAL_ARITHMETIC_NOTICE =
+  "Do arithmetic that takes more than a few steps — solving a system of " +
+  "equations, multiplying or inverting a matrix, counting the cases of a " +
+  "permutation — in a short scratch script that you run, not in your thinking. " +
+  "Worked in your head it is slower, and a wrong number in it is one you then " +
+  "build on. Where a task or a file asks for expected values worked by hand, " +
+  "what it asks is that they do not come from the code under test: a " +
+  "deliberately simple script of your own meets that, and the comment beside " +
+  "each value says how it was derived.";
+
+/**
  * What a run is told about the operator's board, and only when it has one.
  *
  * **Behavioural rather than descriptive**, which is the whole of why it is worth
@@ -2510,6 +2552,9 @@ export function piSystemPrompt(
     COMMIT_IDENTITY_NOTICE,
     taskboard ? TASKBOARD_NOTICE : null,
     opts.fileCostNotice?.trim(),
+    // Last, so that the rest is byte for byte the set `codexPromptPreamble`
+    // carries, which is what the test of this function holds it to.
+    LOCAL_ARITHMETIC_NOTICE,
   ]
     .filter((notice): notice is string => Boolean(notice?.trim()))
     .join("\n\n");

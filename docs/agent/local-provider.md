@@ -17,6 +17,7 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - Nothing is discovered: everything Pi loads is named on the argv.
 - What a Claude cycle carried and a Pi cycle does not.
 - The kill denial reads the command as a shell would start it, and is still not a boundary.
+- A local cycle is told to do long arithmetic in a script, and what "worked by hand" asks for.
 - A command that pipes its merged output somewhere keeps the whole of it, and its result says where.
 - A session is resumed by its file, never by an id Pi could read as a new one.
 - The parser reads Pi's own words for an ending, which are not its exit code.
