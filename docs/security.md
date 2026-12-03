@@ -87,10 +87,10 @@ boundary.
 
 ## What an agent can still reach
 
-The split is not a sandbox. Three things it does not do are worth sizing before
-you run this unattended, because each is a place where a prompt injection — in a
-GitHub issue, a README, a dependency's source, anything the agent was told to
-read — reaches something that is not this run's business.
+The split is not a sandbox. What it leaves open is worth sizing before you run
+this unattended, because each item below is a place where a prompt injection —
+in a GitHub issue, a README, a dependency's source, anything the agent was told
+to read — reaches something that is not this run's business.
 
 - **Your Claude account's own credential.** A work cycle runs as the uid that
   owns the mounted `~/.claude`, so it can read `.credentials.json`: the OAuth
@@ -126,9 +126,16 @@ read — reaches something that is not this run's business.
     'test -w /workspace/.uf-worktrees/<another-run>/ && echo BAD-writable || echo ok'
   # expect BAD-writable, today: this is a gap, not a check you are confirming
   ```
-- **`UF_GITHUB_TOKEN`, for as long as the cycle lasts.** It is deliberately
-  handed to work cycles (and the chat), because `git push` and `gh` cannot work
-  without it. An unattended agent can use everything that token can, which is
+- **A GitHub token, for as long as the cycle or the turn lasts.** It is
+  deliberately handed to work cycles and to the chat, because `git push` and
+  `gh` cannot work without it, and the two do not get the same one. A work
+  cycle takes the token its repository is configured with — a
+  `UF_GITHUB_TOKENS` entry, else `UF_GITHUB_TOKEN` (*Everything else* below). A
+  chat turn and an orchestrator block take the install-wide `UF_GITHUB_TOKEN`
+  and never a per-repository one, because their job is to look across every
+  mount before they know which repository they are proposing work in; leave
+  `UF_GITHUB_TOKEN` blank and configure only `UF_GITHUB_TOKENS`, and they get
+  none. An unattended agent can use everything the token it holds can, which is
   why the advice to scope it to the repositories you actually run agents against
   is in `.env.example` rather than here. That includes publishing the files
   *Files copied into a new checkout* puts in its checkout — your `.env`, by
@@ -136,6 +143,35 @@ read — reaches something that is not this run's business.
   Deliver, refuse a branch whose history carries a path that list names; an
   agent's own push goes through neither, and the refusal reads paths, not
   contents, so a key pasted into some other file is not caught either.
+
+  **Per-repository tokens narrow what a run is handed, not what it can read.**
+  The token sits in the environment of the cycle and of every command the cycle
+  runs, and every work cycle is the same uid and gid, so while a run is working
+  a run in any other repository can read that run's token out of
+  `/proc/<pid>/environ`. That is the "no boundary between two runs" above,
+  reaching a credential. A same-uid read of a sibling's environment has been
+  measured here for a local run's command and for a Codex cycle, not yet for a
+  Claude cycle's token; `docs/verification/security-and-sandboxing-privilege-and-auth.md`
+  has the probe.
+- **The chat's own shell, which only its prompt restrains.** A chat turn and an
+  orchestrator block run `bypassPermissions`, with every mount on `--add-dir`
+  and no allowlist that takes anything away, so their `Bash` runs any command
+  without asking: editing a checkout, `git push`, `gh pr merge`. On a stock
+  install no sandbox confines it, so it reaches whatever the agents' uid can.
+  Under `UF_SANDBOX=1` its write set is every
+  mount, which is what it could already reach, and only a read-only deciding
+  turn's leaves the mounts out. It holds the install-wide GitHub token above,
+  which authenticates writes as well as reads, and it is the uid that can read
+  `.credentials.json`. Its job is reading what a prompt injection arrives in —
+  issues, pull requests, CI logs, a repository's files — and what stands between
+  such a text and a push is the system prompt's "do not edit, commit, push or
+  act on GitHub". Nothing in that prompt tells it to treat what it reads as data
+  rather than instructions. This is a decision, not an oversight: the allowlist
+  it replaced refused every question it had not anticipated, and an
+  orchestrator that cannot look proposes badly
+  (`docs/agent/chat/child-permissions-and-sandbox.md`). What bounds a turn is
+  its MCP tools, a capability that dies with it and `chatTurnBudgetUSD`; none
+  of those bounds its shell.
 - **What a stolen capability would open, if one could be stolen.** This is the
   one in this list that is now closed rather than sized, and it is here because
   the shape of it matters: the config file is no longer in `/tmp`, and it is no
@@ -244,6 +280,54 @@ read — reaches something that is not this run's business.
     `docs/agent/security/run-git-dir-watch.md`.
   - `safe.directory` does not help. Git's documentation says it refuses only a
     repository owned by another user, and the run writes as you.
+- **Your own Claude Code, on the host.** The `~/.claude` a run authenticates
+  from is not a copy: compose bind-mounts your real one, read-write, because
+  the CLI writes transcripts into it, and on a stock install the agents own it.
+  It is also what your own `claude` reads on the host: `settings.json`'s hooks,
+  permission rules and environment, `CLAUDE.md`, and the skills, commands,
+  agents and plugins under it. So a run that adds a hook to `settings.json` has
+  left a command your next session on the host runs, as you, outside the
+  container and outside any sandbox here, and it outlives the container,
+  `down -v` included. `UF_LOCK_CLAUDE_HOME=1` (below) takes back two things,
+  the directory and `settings.json`. Every other entry keeps the owner it had,
+  which on a stock install is the agents', and the directory stays writable by
+  their group so the CLI can keep its login alive, which also lets a run create
+  an entry that is not there yet. So with the lock on, `CLAUDE.md` and the
+  plugin, skill, command and agent directories are still a run's to write. The
+  lock is off by default and has never run in a container. That a planted hook
+  runs in a host session is how the CLI reads user settings, not something
+  measured here; `docs/verification/security-and-sandboxing-claude-home-lock.md`
+  has the probe.
+- **Your Codex sign-in, if you made one.** The Settings panel's Codex sign-in
+  writes `$CODEX_HOME/auth.json` — `/home/node/.codex`, the
+  `usagefoundry-codex` volume — holding the ChatGPT login's tokens or the
+  OpenAI API key, as the agents' uid at `0600`, because a Codex work cycle
+  authenticates by opening it. Every Claude work cycle is that same uid, so it
+  can read the file too, though it has no use for it, and the sandbox does not
+  stop it: `UF_SANDBOX=1` denies `.credentials.json`, `/data` and `/backups`,
+  and nothing under `.codex`. So an install signed in to Codex hands that
+  OpenAI account's credential, not one scoped to a run, to every run of either
+  provider. Read from the code, not measured;
+  `docs/verification/security-and-sandboxing-privilege-and-auth.md` has the
+  probe.
+- **Every backup you have taken.** `/data` is root's `0700` so that no agent can
+  read this app's database. `/backups` is a bind mount of `UF_BACKUP_DIR` with
+  no such rule, and a snapshot is the whole database: every run's task and log,
+  every chat thread, the settings, the audit trail, and the local provider's
+  sign-in token in plain text — a credential this app keeps in the database
+  precisely because `/data` is out of the agents' reach. `scripts/backup-db.mjs`
+  runs as root (`docker compose exec` takes the service's `user: "0:0"`, and
+  the updater passes `-u 0`) and sets no mode on what it writes, so whether an
+  agent can open a snapshot is left to SQLite's default mode and the umask it
+  ran under, and under the ordinary `022` that is readable by every uid. On the shipped default the directory
+  is the `./backups` in your clone, so it is yours and the agents are your uid:
+  a run can also delete a snapshot or put its own in its place, and
+  `restore-db.mjs` checks only that a file is sound SQLite with `runs` and
+  `settings` tables, so restoring one a run replaced restores what the run
+  wrote, settings included. `UF_SANDBOX=1` denies a sandboxed command reads of
+  `/backups`; nothing else here does. None of this has been measured in a
+  container; `docs/verification/security-and-sandboxing-privilege-and-auth.md`
+  has the probe.
 
 There is one thing the split *does* close that reads similarly and is worth not
 confusing with the above: an agent can no longer read the **server's**
@@ -251,7 +335,7 @@ environment out of `/proc`, so `UF_AUTH_TOKEN` and `ANTHROPIC_ADMIN_KEY` — the
 app's own master credential and an organisation-wide Admin key, neither of which
 has anything to do with the task the agent was given — are no longer reachable.
 
-There is now a switch that reaches the first of the five, and it is **off, and
+There is now a switch that reaches the first of these, and it is **off, and
 barely proven**. `UF_SANDBOX=1` (see `.env.example`) has the container write a
 root-owned policy that puts each of an agent's commands inside Claude Code's own
 bubblewrap namespace, with a deny over `~/.claude/.credentials.json` — the first
@@ -479,8 +563,10 @@ on may do nothing whatever. `docs/verification.md` carries what would settle it.
   stdout instead — visible to whatever reads your container logs, and out of
   reach of the cap. A tool call refused under a capability that *is* valid is
   audited as before.
-- `UF_GITHUB_TOKEN` is handed to the agent's work cycles and to nothing else.
-  The reviewer does not get it (it cannot write), and neither does the git this
+- A GitHub token reaches two kinds of agent child: a work cycle, which gets its
+  repository's token (next bullet), and a chat turn or orchestrator block, which
+  gets the install-wide `UF_GITHUB_TOKEN` (*What an agent can still reach*).
+  The reviewer does not get one (it cannot write), and neither does the git this
   app runs itself — `worktree add` and `merge` execute hooks the repository
   controls — with three exceptions, the only git this app runs that reaches the
   network, each handed the repository's token for that call alone on a
@@ -507,11 +593,15 @@ on may do nothing whatever. `docs/verification.md` carries what would settle it.
   in. `UF_GITHUB_TOKENS` maps a folder to a credential; a run in that folder
   gets that one and no other, and a folder no entry names falls back to
   `UF_GITHUB_TOKEN` — blank there means no credential rather than a wide one.
-  This narrows how far a compromised or badly-instructed agent reaches; it does
-  not narrow the helper, which still answers for `github.com` as a whole, so the
-  token you name has to be scoped on GitHub's side too. The withholding above is
-  by namespace, so `UF_GITHUB_TOKENS` never reaches the reviewer or this app's
-  own git either.
+  This narrows what a run is handed, not what it can read: every work cycle is
+  one uid and the token is in each cycle's environment, so while a run is
+  working, a run in another repository can read its token out of `/proc`
+  (*What an agent can still reach*). Nor does it narrow the helper, which still
+  answers for `github.com` as a whole, so the token you name has to be scoped
+  on GitHub's side too. The chat and an orchestrator block never get a
+  `UF_GITHUB_TOKENS` entry, only `UF_GITHUB_TOKEN`. The withholding above is by
+  namespace, so `UF_GITHUB_TOKENS` never reaches the reviewer or this app's own
+  git either.
 - **With `UF_WEBHOOK_URL` set, the container makes a new outbound connection, to
   a host you name.** One POST per run ending that needs a person, signed with
   `UF_WEBHOOK_SECRET`, carrying six fields and no task text, path, branch or run

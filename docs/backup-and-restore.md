@@ -136,9 +136,15 @@ Deliberately, because it has other copies:
 
 - **The agents' actual work.** It is committed to git branches in
   `.uf-worktrees` inside your workspace mount, which is a directory on your host.
-- **Transcripts and credentials.** They are in your `~/.claude`, also a host
-  directory. The dashboard's usage figures are derived from those, so they
-  survive independently of this database.
+- **Transcripts and your Claude and Codex credentials.** They are in your
+  `~/.claude` and the Codex volume. The dashboard's usage figures are derived
+  from the transcripts, so they survive independently of this database.
+
+One credential *is* in it: the local provider's sign-in token, in plain text,
+because this app keeps it in the database. A snapshot is the whole database,
+and `/backups` is not root-only the way `/data` is, so
+[security.md](security.md#what-an-agent-can-still-reach) says who else can
+read one.
 
 What is *only* here is this app's own record: what ran, what it cost, and how it
 was configured. Saved workflows and schedules in particular exist nowhere else —
