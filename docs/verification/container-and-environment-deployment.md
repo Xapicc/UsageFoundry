@@ -14,6 +14,14 @@
   `server.lock`, and a copy killed part-way leaves the database in place.
   Seven tests in `backupRestore.test.ts`.
 
+- **A restore's claim against a real `claimDataDir`, one pid namespace,
+  2026-12-03.** While `restore-db.mjs` held the data directory, a second
+  process running the compiled `serverLock.ts` got `claimDataDir()` false in
+  7 ms, ownership `held`, holder the restore's pid, and
+  `heldByAnotherProcess()` true; the restore then exited 0 and removed the lock.
+  Caveat: both on this host, so the restore's pid was alive to the server; the
+  documented cross-container run, where it is pid 1, was not measured.
+
 - **A snapshot's mode, in an agent worktree, 2026-12-03.** Under umask 022,
   `VACUUM INTO` gave the file it created 0644. Into an empty file created 0600
   first, it wrote the database and kept 0600, and the `-journal` it left when a
@@ -134,6 +142,19 @@
   refused as a version without the updater.
 
 ## Not yet verified by hand
+
+- **That a server started during a documented restore boots read-only.** The
+  restore is pid 1 of its `docker compose run` container and the server is
+  tini's child, so `lockVerdict` should answer `held`, not `claim`; reasoned from
+  the Dockerfile, not run. With the app stopped, start the restore and, inside
+  its seven-second claim, the app:
+  ```bash
+  docker compose run --rm --entrypoint node usagefoundry \
+    scripts/restore-db.mjs /backups/<a snapshot>.db &
+  sleep 3; docker compose up -d; sleep 10
+  curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health  # expect: 503
+  docker compose restart usagefoundry   # then 200, on the restored database
+  ```
 
 - **A snapshot's owner and mode on `/backups` in a container, and what the
   agent uid can do with it.** Both writers run as root (`docker compose exec`

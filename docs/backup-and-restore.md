@@ -64,6 +64,16 @@ becomes a second incident:
   the server stopping. `docker compose stop` releases the lock, so the ordinary
   sequence needs no wait; a container that was *killed* leaves its lock behind,
   and the refusal names the second at which it counts as abandoned.
+
+  It asks again once the copy is made, and then **holds the data directory
+  itself** while it swaps the database: it writes `server.lock` the way a
+  server does and keeps it beating from two seconds before the swap until five
+  after. A server started in that time finds the directory taken and boots
+  read-only, saying another process holds it — restart it once the restore has
+  finished. If a server takes the lock before anything is moved, the restore
+  stops and leaves your database where it was. A restore killed outright
+  (`SIGKILL`) leaves its lock behind for two minutes like a killed server; Ctrl-C,
+  or a `docker stop` of its container, releases it.
 - **The file is not one of this app's databases.** Restores are done under
   pressure from a directory of similar-looking files.
 - **It is not a readable SQLite database at all**, or fails `integrity_check`.

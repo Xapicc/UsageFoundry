@@ -484,6 +484,142 @@ describe("restoring", () => {
     );
   });
 
+  it("holds its copies of HEARTBEAT_MS and OBSERVE_MS to serverLock.ts's", () => {
+    // The restore beats `server.lock` at the server's rate and keeps it for an
+    // observation after the swap, so both numbers are copies for `STALE_MS`'s
+    // reason, and a beat slower than a starting server's observation reads to
+    // that server as nobody holding the directory.
+    const source = fs.readFileSync(path.join(repoRoot(), "scripts", "restore-db.mjs"), "utf8");
+    for (const [name, expected] of [
+      ["HEARTBEAT_MS", lockMod.HEARTBEAT_MS],
+      ["OBSERVE_MS", lockMod.OBSERVE_MS],
+    ] as const) {
+      const declared = new RegExp(`^const ${name} = ([\\d_]+);$`, "m").exec(source);
+      assert.ok(declared, `restore-db.mjs no longer declares ${name} where this test can read it`);
+      assert.equal(Number(declared[1].replace(/_/g, "")), expected, `${name} has drifted from serverLock.ts`);
+    }
+  });
+
+  it("holds server.lock as a server would while it swaps the database", async () => {
+    const dir = path.join(root, "claimed");
+    const target = path.join(dir, "usagefoundry.db");
+    seedLiveDatabase(target);
+    const lockFile = path.join(dir, "server.lock");
+    const liveInode = fs.statSync(target).ino;
+
+    // The race this closes: the restore decided "nobody holds it" from one read
+    // and then spent seconds copying and swapping, so a server started in that
+    // time found no lock, claimed the directory, opened the database — and had
+    // it renamed out from under it. Watched from outside, as a starting server
+    // sees it: the lock file and the database's inode, sampled until the
+    // restore exits.
+    let finished = false;
+    const run = runScript("restore-db.mjs", [fixtureBackup, "--db", target]).then((r) => {
+      finished = true;
+      return r;
+    });
+    const samples: { at: number; lock: ReturnType<typeof lockMod.parseLock> }[] = [];
+    let swappedAt: number | null = null;
+    while (!finished) {
+      const at = Date.now();
+      let raw: string | null = null;
+      try {
+        raw = fs.readFileSync(lockFile, "utf8");
+      } catch {
+        // Not there.
+      }
+      samples.push({ at, lock: raw === null ? null : lockMod.parseLock(raw) });
+      try {
+        if (swappedAt === null && fs.statSync(target).ino !== liveInode) swappedAt = at;
+      } catch {
+        // Between the two renames.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const result = await run;
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(stillTheLiveDatabase(target), false, "it did not restore");
+    assert.ok(swappedAt !== null, "the swap was never seen");
+
+    const held = samples.filter((s) => s.lock !== null);
+    assert.ok(held.length > 0, "the restore never wrote server.lock");
+    assert.ok(
+      held.some((s) => s.at < swappedAt!),
+      "the claim was not taken before the database was moved",
+    );
+    for (const { at, lock } of held) {
+      // A starting server's first question, whether or not it can see the
+      // restore's pid: never `claim` while the restore holds the lock.
+      for (const ownerAlive of [true, false]) {
+        assert.notEqual(
+          lockMod.lockVerdict(lock, { pid: process.pid, now: at }, ownerAlive),
+          "claim",
+          `a server starting ${at - samples[0].at}ms in would have taken the directory`,
+        );
+      }
+    }
+    // Its second, for a server that could not see the pid and watched for
+    // OBSERVE_MS from the moment of the swap: the lock must still be there and
+    // have moved, or that server takes the directory with whatever database it
+    // opened before asking.
+    const atSwap = held.filter((s) => s.at <= swappedAt!).at(-1);
+    const afterWatch = held.find((s) => s.at >= swappedAt! + lockMod.OBSERVE_MS);
+    assert.ok(atSwap && afterWatch, "the claim was released within OBSERVE_MS of the swap");
+    assert.ok(lockMod.stillBeating(atSwap.lock!, afterWatch.lock), "the claim stopped beating");
+    assert.equal(fs.existsSync(lockFile), false, "the claim was left behind");
+  });
+
+  it("moves nothing when a server takes the directory during its claim", async () => {
+    const dir = path.join(root, "contested");
+    const target = path.join(dir, "usagefoundry.db");
+    seedLiveDatabase(target);
+    const lockFile = path.join(dir, "server.lock");
+
+    // `server.lock` is written by rename, not created exclusively, so a server
+    // that read the directory as free in the same instant can write its claim
+    // over the restore's. Stood in for by overwriting the restore's lock the
+    // moment it appears and beating it from then on, as that server would.
+    const serverLock = () => {
+      const tmp = `${lockFile}.test.tmp`;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({ pid: process.pid, ownerId: "a-server", startedAt: Date.now(), heartbeatAt: Date.now() }),
+      );
+      fs.renameSync(tmp, lockFile);
+    };
+    let finished = false;
+    const run = runScript("restore-db.mjs", [fixtureBackup, "--db", target]).then((r) => {
+      finished = true;
+      return r;
+    });
+    let beat: NodeJS.Timeout | undefined;
+    while (!finished && beat === undefined) {
+      if (fs.existsSync(lockFile)) {
+        serverLock();
+        beat = setInterval(serverLock, 500);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const result = await run;
+    clearInterval(beat);
+
+    assert.ok(beat !== undefined, "the restore never wrote server.lock");
+    assert.equal(result.code, 1, result.stdout);
+    assert.match(result.stderr, /lost before anything was moved/);
+    assert.match(result.stderr, new RegExp(`a server \\(pid ${process.pid}\\) took it`));
+    assert.ok(stillTheLiveDatabase(target), "the live database was replaced");
+    assert.deepEqual(
+      fs.readdirSync(dir).filter((name) => /\.partial|\.superseded-|\.tmp$/.test(name)),
+      [],
+      "a copy, a moved-aside database or a lock temp file was left behind",
+    );
+    assert.equal(
+      lockMod.parseLock(fs.readFileSync(lockFile, "utf8"))?.ownerId,
+      "a-server",
+      "the restore deleted or overwrote the server's lock",
+    );
+  });
+
   it("keeps the database it replaces, and its sidecar files with it", async () => {
     const dir = path.join(root, "existing");
     const target = path.join(dir, "usagefoundry.db");
