@@ -360,3 +360,12 @@ nothing about it.
   own Claude Code's, which in a container is not what a terminal on the host
   signs in, and Settings → Claude account is where it is signed in. Found by
   the audit; fixed by naming that row and linking `/settings`.
+- **2026-12-03, audit L65, class B, arguably E.** The new-run form offered
+  *Own branch* on a repository at, or below, a mount root that is a repository
+  not ignoring `.uf-worktrees/`, where `probeIsolation` puts the run in the
+  folder instead; the only notice was a line in the run's log once the agent
+  was already in the operator's checkout. B once the listing carries the
+  probe's answer, since the markup for given props is then decidable; E before
+  it, because nothing the page had could tell. Found by the audit; fixed by
+  carrying `checkoutStoreUnignored` on each mount and saying, under *Where
+  Claude writes*, that the run works in the folder and which line to add.

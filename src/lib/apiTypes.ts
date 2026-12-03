@@ -844,6 +844,13 @@ export interface WorkspaceMountDTO {
    * be offered a checkout of its own. Absent from an unavailable mount.
    */
   isGitRepo?: boolean;
+  /**
+   * The mount root is a repository whose own rules do not ignore the checkout
+   * store, so a run asking for a checkout of its own here — on the root or on a
+   * repository below it — works in the folder instead (`probeIsolation`).
+   * Absent where `isGitRepo` is not true.
+   */
+  checkoutStoreUnignored?: boolean;
   /** Run currently working here or in anything under it. */
   busyRunId?: string | null;
   /** Parked run that will want this folder back. Does not block a new run. */

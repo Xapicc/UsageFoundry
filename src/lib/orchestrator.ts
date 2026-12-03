@@ -2906,7 +2906,7 @@ export function probeIsolation(folder: string): IsolationPlan {
   // rules that decide them. Refused rather than isolated anyway because one line
   // in the outer `.gitignore` clears the refusal, where slots already made
   // clear only by emptying the store.
-  if (repoRoot !== mountRoot && isRepositoryRoot(mountRoot) && !storeIgnoredBy(mountRoot)) {
+  if (repoRoot !== mountRoot && checkoutStoreUnignored(mountRoot)) {
     return {
       mode: "none",
       repository: repoRoot,
@@ -2961,6 +2961,24 @@ function storeIgnoredBy(repoRoot: string): boolean {
     "--",
     `${WORKTREE_STORE_DIR}/`,
   ]).ok;
+}
+
+/**
+ * Whether a mount root is a repository whose own rules leave the checkout store
+ * in its working tree — the condition under which `probeIsolation` puts a run
+ * that asked for a checkout, on that root or on any repository below it, in
+ * the folder instead.
+ *
+ * Exported for the folder listing, so the new-run form can say so before the
+ * run starts rather than leaving it to a line in the run's log. One answer for
+ * both, because a form that predicted the downgrade with a test of its own
+ * would drift from the probe it is predicting. The mount-root repository's own
+ * refusal above asks `storeIgnoredBy` alone, since `repoRoot === mountRoot`
+ * already says the root is a repository and `createRun`'s no-`await` window is
+ * not the place for a second `rev-parse`.
+ */
+export function checkoutStoreUnignored(mountRoot: string): boolean {
+  return isRepositoryRoot(mountRoot) && !storeIgnoredBy(mountRoot);
 }
 
 /**

@@ -31,6 +31,7 @@ import {
   pollFailureMessage,
 } from "@/lib/format";
 import { jsonRequest } from "@/lib/jsonRequest";
+import { WORKTREE_STORE_DIR } from "@/lib/worktreeStoreDir";
 import { Badge } from "@/components/ui/Badge";
 import { Card, CardTitle } from "@/components/ui/Card";
 import { Button, ButtonRow } from "@/components/ui/Button";
@@ -852,11 +853,17 @@ export default function NewRunPage() {
 
   // Isolation needs a repository to branch from. Offering the choice on a plain
   // folder would promise parallelism the folder cannot give. The whole workspace
-  // is offered it when the mount root is a repository; the server still refuses
-  // one that does not ignore the checkout store, and says so on the run.
+  // is offered it when the mount root is a repository.
   const canIsolate =
     folder === "" ? activeMount?.isGitRepo === true : selectedFolder?.isGitRepo === true;
-  const isolated = canIsolate && isolate;
+  // `probeIsolation`'s own answer, carried on the folder listing: a mount root
+  // repository that does not ignore the checkout store puts a run asking for a
+  // checkout, on the root or below it, in the folder instead. It used to be said
+  // only in the run's log, after it had started in the operator's checkout. The
+  // choice is still sent as made, so the server decides on what is true at
+  // admission and a `.gitignore` line added in between is honoured.
+  const storeUnignored = canIsolate && activeMount?.checkoutStoreUnignored === true;
+  const isolated = canIsolate && isolate && !storeUnignored;
 
   const occupant = isolated ? null : (selectedFolder?.busyRunId ?? null);
   // The root's figure counts runs in checkout slots too, which a run in a slot
@@ -2136,7 +2143,21 @@ export default function NewRunPage() {
             <ListRow
               label="Where Claude writes"
               description={
-                canIsolate ? (
+                canIsolate && isolate && storeUnignored ? (
+                  <>
+                    <Toned tone="warn">
+                      No branch of its own here:{" "}
+                      <span className="mono">
+                        {activeMount?.path}/.gitignore
+                      </span>{" "}
+                      does not list{" "}
+                      <span className="mono">{WORKTREE_STORE_DIR}/</span>, so this
+                      run works in the folder itself. Add that line and commit it
+                      to change that.
+                    </Toned>{" "}
+                    {ISOLATION_CONSEQUENCE.direct}
+                  </>
+                ) : canIsolate ? (
                   ISOLATION_CONSEQUENCE[isolate ? "worktree" : "direct"]
                 ) : folder === "" ? (
                   "This workspace is not a git repository, so a run on all of it works in place and holds the entire tree until it finishes"
