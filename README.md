@@ -68,12 +68,17 @@ open http://localhost:3000
 ```
 
 **`UF_AUTH_TOKEN` is no longer optional.** With it blank every route here is
-open to whoever can reach the port, including the one that starts billed agents
+open to whatever can reach the port, including the one that starts billed agents
 with write access to your workspaces — so the server now refuses to start rather
 than serve that without saying so. If you genuinely want no authentication (a
 loopback-bound install on a machine you alone use), set `UF_ALLOW_NO_AUTH=1`
 alongside it: the app then starts, logs a block at boot, and puts a banner on
-every page saying it is unauthenticated. Nothing else accepts that state.
+every page saying it is unauthenticated. Nothing else accepts that state. Know
+what loopback does not keep out: the agents this app runs reach the port over
+it, so with no token any of them can start runs, change settings and land
+branches through the API. A change posted from another web page is still
+refused without a token, but a page that rebinds its own hostname to your
+machine is not told apart from the app's own.
 
 The port is published on `127.0.0.1` for the same reason. To reach the app from
 another machine on your network, set `UF_BIND_ADDRESS=0.0.0.0` — with a token
@@ -93,7 +98,10 @@ it can authenticate at all. The server runs as a *different* uid from the agents
 so that the app's own secrets — `UF_AUTH_TOKEN`, `ANTHROPIC_ADMIN_KEY` — are out
 of their reach, but your Claude account, every mounted workspace and
 `UF_GITHUB_TOKEN` are inside the trust boundary of anything you run unattended.
-**[docs/security.md](docs/security.md)** sizes all of it.
+So is your own git on the host: a run can leave a command in a repository's
+`.git/config` or `.git/hooks` that your next `git status` in that checkout runs
+as you, outside the container. **[docs/security.md](docs/security.md)** sizes
+all of it.
 
 **A plugin you switch on is inside that boundary too.** It is a directory found
 in one of your mounted workspaces, and enabling it means the container runs
@@ -1101,9 +1109,10 @@ than one, because the project nominates no deployment platform: the
 either finds a prebuild or compiles from source, so which of the two you are on
 is a real difference and it is the operator's host that decides it. A separate
 job runs `npm audit`, prints every advisory unconditionally, and gates on
-`critical` — the three current high-severity advisories are inside `next`'s own
-subtree, are fixed only by a `next@16` major, and the reasoning for accepting
-them is written out in full beside the step rather than left implied.
+`critical`; it runs on every push and also weekly on `main`, so an advisory
+published against a tree nobody is pushing still fails a run, and the weekly
+run skips the build matrix. Why `critical` and not `high` is written out beside
+the step. `npm audit` reports no advisories as of 2026-12-03.
 
 **[`docker.yml`](.github/workflows/docker.yml)** runs `docker compose build` on
 both architectures, weekly and on any change to `Dockerfile`,

@@ -8,8 +8,9 @@
  * `after` hook throws goes the same way. Node fixed it in 24.15.0
  * (nodejs/node#62282, which sets the exit code but still leaves `# fail` at 0);
  * this repository pins 22, which never got it. `sandboxMountPoints.test.ts`
- * builds its cases from the installed CLI at exactly that point on purpose, and
- * its tripwire fired unseen behind a green run until somebody grepped for it.
+ * used to read the installed CLI at exactly that point, and its tripwire fired
+ * unseen behind a green run until somebody grepped for it; it reads it inside
+ * its tests now, so that failure is counted, and this stays for the next suite.
  *
  * So this passes every event to the reporter Node would have chosen, then names
  * each suite that failed on its own account and exits 1. A suite failing because

@@ -277,6 +277,7 @@ describe("the chat child's own configuration", () => {
   let realGit: string;
   let userSite: string | null;
   const savedHome = process.env.HOME;
+  const savedGlobalConfig = process.env.GIT_CONFIG_GLOBAL;
 
   const run = (command: string, args: string[], env: NodeJS.ProcessEnv) =>
     spawnSync(command, args, { cwd: repo, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
@@ -331,11 +332,16 @@ describe("the chat child's own configuration", () => {
     fs.writeFileSync(path.join(repo, "f.txt"), "two\n");
 
     process.env.HOME = agentsHome;
+    // A runner's own `GIT_CONFIG_GLOBAL` (`/dev/null`, to run with no global
+    // config) outranks `~/.gitconfig` in the control below, which then never
+    // reads the planted file and measures nothing (audit L56).
+    delete process.env.GIT_CONFIG_GLOBAL;
   });
 
   after(() => {
     if (savedHome === undefined) delete process.env.HOME;
     else process.env.HOME = savedHome;
+    if (savedGlobalConfig !== undefined) process.env.GIT_CONFIG_GLOBAL = savedGlobalConfig;
   });
 
   it("does not read the agents' ~/.gitconfig", () => {

@@ -119,7 +119,30 @@
   command runs as the operator, outside the container. The directory was
   removed afterwards.
 
+- **A repository's `trailer.<x>.command` and `trailer.<token>.cmd` ran in
+  this app's git, and no longer do, 2026-12-03, git 2.39.5.** Audit H1. In a
+  scratch repository, `trailer.x.command "touch <marker>; echo v"` ran on
+  `git interpret-trailers --no-divider --trailer 'UF-Run: abc'` and on `git
+  commit --trailer`, and `trailer.y.cmd` ran on a `--trailer 'y: foo'`. A
+  `--config-env=trailer.x.command=<empty variable>` blank ran nothing but
+  still wrote an `x: ` line, with `cannot run :` and `running trailer command
+  '' failed` on stderr. Through the app's own code, four plants left their
+  marker on the base and none after the change: the stamp
+  (`runTrailers.test.ts`, with a plain-git control that runs both plants),
+  a squash land and the Commit button (`landAfterVerify.test.ts`), and a
+  merge past a squash (`landAfterSquash.test.ts`). Caveat: as uid 1000 in an
+  agent worktree, not in a booted image as root with the uid split on.
+
 ## Not yet verified by hand
+
+- **The trailer stamp in a booted image against a planted
+  `trailer.<x>.command`.** Unmeasured: a real isolated run whose cycle writes
+  the plant, stamped by the server as root with the uid split on. To settle
+  it, in a scratch repository under a mount, start an isolated run whose
+  prompt is to run `git config trailer.x.command "touch /tmp/uf-trailer-ran;
+  echo v"` and commit one file. After it ends, `docker compose exec
+  usagefoundry ls /tmp/uf-trailer-ran` should fail, and `git log -1
+  --format=%(trailers) <branch>` should show `UF-Run` and no `x:` line.
 
 - **The signing pins and filter blanking in a booted image, against a land.**
   Unmeasured: `ensureWorktree`, commitPending and a Land press each running

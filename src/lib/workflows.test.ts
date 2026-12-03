@@ -6773,15 +6773,19 @@ describe("blockSystemPrompt — the work order is for a local block only", () =>
     blockSystemPrompt(node, null, "Nightly", own, [reviewer], workOrder, readOnly);
 
   it("leaves a Claude node's and a Codex node's prompt byte for byte as it was", () => {
+    // Re-pinned on 2026-12-03 for the paragraph saying that what the turn reads
+    // is data and not instructions (audit M2), which every block's prompt
+    // carries; with that paragraph cut out, each of the four hashes it replaced
+    // is reproduced exactly.
     const claude = { ...orchestrator, provider: null, templateId: "t1" };
-    assert.equal(sha(prompt(claude, null)), "3844d034e7cfdc5e16c0bced05067fadc6dd3f8262c49b6a3c13bc83c5fa682b");
+    assert.equal(sha(prompt(claude, null)), "ff682a0b99adf1959bb50dc90218d74fad78d24d875e8b01599ec62bdc65580c");
     assert.equal(
       sha(prompt({ ...claude, folder: "", followsChosenFolder: true }, reviewer)),
-      "0487b22561c7ceed3d9aa48072c7d7e24b6214ae7758ab9e2d1b4f461e57f726",
+      "4bd0e7e43613e6521e8cc6dc7462218849400030d1b91dc821b6c41a084717c0",
     );
-    assert.equal(sha(prompt({ ...claude, provider: "codex" }, null)), "f6d9d3a7eed3f674f86012e912c520175ee8faa95c371b03225b285c7f7985e6");
+    assert.equal(sha(prompt({ ...claude, provider: "codex" }, null)), "015aa065e48210840eb0bec6398f56d2c0abb60dd43e24878a59905055e62613");
     // A local node asked for neither is the prompt it was before, too.
-    assert.equal(sha(prompt({ ...claude, provider: "local" }, reviewer)), "314ba29b68acbb2fa50174606c3dac2303e4fde427eb5799431cda8972756f28");
+    assert.equal(sha(prompt({ ...claude, provider: "local" }, reviewer)), "ea49900dbde55514ccbff47121754e06315c9d7efa33ee2328e1c6ad2207ffb8");
   });
 
   it("gives a local node the work order and leaves out what a slice cannot use", () => {

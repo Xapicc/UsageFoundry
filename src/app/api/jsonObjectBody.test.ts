@@ -285,6 +285,16 @@ test("PATCH /api/tasks/[id] refuses a title that is not a string and leaves the 
   assert.deepEqual(tasks.getTask(taskId), before, "no refused patch reached the row");
 });
 
+// `String()` read `["squash"]` as "squash", the strategy that picks a git command.
+test("POST /api/branches/queue refuses a strategy that is not a string", async () => {
+  const { POST } = await import("./branches/queue/route");
+  const body = JSON.stringify({ runIds: [runId], strategy: ["squash"] });
+  const reply = await send(POST, "POST", "/api/branches/queue", "", body);
+
+  assert.equal(reply.status, 400, String(reply.error));
+  assert.match(String(reply.error), /"strategy" has to be a string when it is given; got an array/);
+});
+
 /** A start request every check in `POST /api/runs` passes. */
 const START = {
   mountId: "main",

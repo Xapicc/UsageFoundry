@@ -12,8 +12,8 @@ Each rule is in one topic file under `docs/agent/conventions/`; the lines below 
 - Server-only vs client. `src/lib/apiTypes.ts` holds the DTO mirror of the server types so client components never transitively import `node:fs`.
 - Route handlers that touch SQLite or the filesystem need `export const runtime = "nodejs"` and `export const dynamic = "force-dynamic"`.
 - A body a handler reads fields off goes through `readJsonObject` (`src/lib/http.ts`), not `(await req.json().catch(() => ({}))) as Record<string, unknown>`.
-- Twenty-five routes answer through `jsonMaybeGzipped` (`grep -rl 'jsonMaybeGzipped(' src/app/api`), and the streaming ones are excluded by name
-- Module state survives dev hot reload via `globalThis` singletons: `__ufDb`, `__ufBus`, `__ufProcs`, `__ufInterrupts`, `__ufTranscriptCacheV2`.
+- No route handler compresses its own answer: since Next 15.5.29 a handler's `Content-Encoding` is dropped on the way out, so a body it gzipped arrives undecodable
+- Module state survives dev hot reload via `globalThis` singletons: `__ufDb`, `__ufBus`, `__ufProcs`, `__ufInterrupts`, `__ufTranscriptCacheV3`.
 - Schema changes go in `migrate()` in `db.ts` as idempotent `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` statements, or as an `addColumn` that reads the live schema — there is no …
 - A control that records a request on a running subject is a route of its own beside `stop`, never a mode of it, and the page that presses it re-reads on a refusal.
 - `better-sqlite3` is a native addon — it must stay in `serverExternalPackages` in `next.config.ts`, and the Dockerfile's `deps` stage carries the build toolchain for it.
@@ -35,6 +35,7 @@ Each rule is in one topic file under `docs/agent/conventions/`; the lines below 
 ## [The app shell, keyboard shortcuts and the run page's split view](conventions/app-shell-and-run-page.md)
 
 - The shell is a window, not a page. `src/components/shell/` holds all of it — `AppShell` (the frame, and the app's one keyboard listener), `Sidebar`, `Toolbar`, `QuickOpen`, `panes.ts`, `shortcuts.ts` …
+- A page that throws is replaced inside the shell, never with it.
 - The toolbar's usage readout polls a light route, shows what is *left*, and appears only where it fits.
 - The collapse is a document state, and it is settled before the first paint.
 - The shell is installable, and the toolbar knows it.

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -424,10 +425,20 @@ describe("SANDBOX_TREE_ROOT_EXCLUDES", () => {
  * to be written down, which is why 2.1.280, renaming every one, failed this at
  * the extraction rather than at the name it added. When the shape changes past
  * recognising, the extraction throws and this test fails saying so, which is
- * the right answer: somebody has to go and read it again.
+ * the right answer: somebody has to go and read it again. It throws inside the
+ * tests and not while the suite is built, because Node 22 counts a suite that
+ * throws during construction in neither `# fail` nor `# tests`
+ * (`scripts/test-reporter.mjs`), so the one failure this exists to report read
+ * as `fail 0` beside a non-zero exit.
  *
- * Skipped, loudly, only when there is no CLI to read. That is a checkout outside
- * the image rather than a defect, and `npm test` is meant to run in one.
+ * Skipped, with the reason, when there is no CLI to read — a checkout outside
+ * the image rather than a defect — and when the installed CLI is not the
+ * version `Dockerfile` pins. The lists are a transcription of that one build,
+ * so a newer CLI on the machine running the suite says nothing about what the
+ * image ships, and failing on it blamed every unrelated change for an upgrade
+ * nobody had made to the product. To check a candidate, move the pin to it and
+ * run this. The pin is read out of `Dockerfile` by a test of its own, so a pin
+ * this can no longer find fails rather than skipping the lists for ever.
  */
 
 const CLI_PATH = (() => {
@@ -451,9 +462,43 @@ const CLI_PATH = (() => {
   return null;
 })();
 
-const NO_CLI = CLI_PATH
-  ? false
-  : "no Claude Code binary on this machine, so there is nothing to pin against";
+/** `ARG CLAUDE_CLI_VERSION` in `Dockerfile`, or null when it is not there to read. */
+const PINNED_CLI_VERSION = (() => {
+  let dir = __dirname;
+  while (!fs.existsSync(path.join(dir, "package.json"))) {
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+  const dockerfile = path.join(dir, "Dockerfile");
+  if (!fs.existsSync(dockerfile)) return null;
+  return /^ARG CLAUDE_CLI_VERSION=(\d+\.\d+\.\d+)\s*$/m.exec(fs.readFileSync(dockerfile, "utf8"))?.[1] ?? null;
+})();
+
+/** What the installed CLI says it is, or why that could not be read. */
+function installedVersion(cli: string): { version: string } | { unreadable: string } {
+  const asked = spawnSync(cli, ["--version"], { encoding: "utf8", timeout: 30_000 });
+  const version = /^(\d+\.\d+\.\d+)\b/.exec(asked.stdout ?? "")?.[1];
+  if (version) return { version };
+  const why = asked.error?.message ?? (asked.stderr.trim().split("\n")[0] || `exit ${asked.status}`);
+  return { unreadable: why };
+}
+
+const SKIP_LISTS = (() => {
+  if (!CLI_PATH) return "no Claude Code binary on this machine, so there is nothing to pin against";
+  if (!PINNED_CLI_VERSION) return "Dockerfile pins no CLAUDE_CLI_VERSION to hold these lists to";
+  const installed = installedVersion(CLI_PATH);
+  if ("unreadable" in installed) {
+    return `could not read the version of ${CLI_PATH} (${installed.unreadable}), so it is not known to be the pinned ${PINNED_CLI_VERSION}`;
+  }
+  if (installed.version !== PINNED_CLI_VERSION) {
+    return (
+      `the installed Claude Code is ${installed.version} and Dockerfile pins ${PINNED_CLI_VERSION}; ` +
+      "these lists are held to the pinned build only, so move the pin to check another"
+    );
+  }
+  return false;
+})();
 
 /** Every `"..."` in one array or set literal, in source order. */
 function literals(source: string): string[] {
@@ -679,11 +724,36 @@ function bindLists(cli: string): {
   };
 }
 
-describe("the lists against the installed CLI", { skip: NO_CLI }, () => {
-  const bound = bindLists(CLI_PATH ?? "");
+describe("the CLI the lists are held to", () => {
+  it("is the version Dockerfile pins, which can be read out of it", () => {
+    assert.ok(
+      PINNED_CLI_VERSION,
+      "no `ARG CLAUDE_CLI_VERSION=<x.y.z>` line in Dockerfile, so the suite below skips whatever CLI is installed",
+    );
+  });
+});
+
+/**
+ * The lists read out of the CLI, once, by the first test that asks — and its
+ * error, rethrown to every test after it, when the shape is past recognising.
+ */
+let extracted: ReturnType<typeof bindLists> | Error | undefined;
+function bound(): ReturnType<typeof bindLists> {
+  if (extracted === undefined) {
+    try {
+      extracted = bindLists(CLI_PATH ?? "");
+    } catch (error) {
+      extracted = error instanceof Error ? error : new Error(String(error));
+    }
+  }
+  if (extracted instanceof Error) throw extracted;
+  return extracted;
+}
+
+describe("the lists against the installed CLI", { skip: SKIP_LISTS }, () => {
 
   it("names every path the sandbox binds at the root of the checkout", () => {
-    assert.deepEqual([...SANDBOX_TREE_ROOT_NAMES].sort(), bound.treeRoot);
+    assert.deepEqual([...SANDBOX_TREE_ROOT_NAMES].sort(), bound().treeRoot);
   });
 
   it("accounts for every name the sandbox binds in the config directory", () => {
@@ -692,7 +762,7 @@ describe("the lists against the installed CLI", { skip: NO_CLI }, () => {
     // to turn into a failing test.
     assert.deepEqual(
       [...SANDBOX_CONFIG_DIR_NAMES, ...SANDBOX_CONFIG_DIR_REFUSED].sort(),
-      [...bound.configDirFiles, ...bound.configDirDirs].sort(),
+      [...bound().configDirFiles, ...bound().configDirDirs].sort(),
     );
     assert.deepEqual(
       SANDBOX_CONFIG_DIR_NAMES.filter((name) => SANDBOX_CONFIG_DIR_REFUSED.includes(name)),
@@ -704,7 +774,7 @@ describe("the lists against the installed CLI", { skip: NO_CLI }, () => {
     // The harm the `.claude` list already names, one directory over: an empty
     // file at `projects` or `plugins` is the operator's own tree gone.
     assert.deepEqual(
-      SANDBOX_CONFIG_DIR_NAMES.filter((name) => bound.configDirDirs.includes(name)),
+      SANDBOX_CONFIG_DIR_NAMES.filter((name) => bound().configDirDirs.includes(name)),
       [],
     );
   });
@@ -714,7 +784,7 @@ describe("the lists against the installed CLI", { skip: NO_CLI }, () => {
     // is a failure left in place with the docblock's reasoning no longer
     // covering it.
     assert.deepEqual(
-      SANDBOX_CONFIG_DIR_REFUSED.filter((name) => bound.configDirFiles.includes(name)),
+      SANDBOX_CONFIG_DIR_REFUSED.filter((name) => bound().configDirFiles.includes(name)),
       ["CLAUDE.md", "policy-limits.json", "policy-limits.json.stamp.json", "remote-settings.json"],
     );
   });

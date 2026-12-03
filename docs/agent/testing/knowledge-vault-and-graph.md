@@ -8,7 +8,9 @@ Read before adding or editing tests of `knowledge.ts`, `vaultSkill.ts` and `vaul
 
 A link form the scanner does not know about is not an error and never will be — it is a note that reads as having fewer connections than it has, on a page whose entire purpose is to show connections — so each of the six forms Obsidian writes is a case, as are the two things that must **not** become links, a fenced block and an inline span, which one vault of engineering notes turns into hundreds of false tags and phantom notes if the stripper is wrong.
 
-The resolution order is the other half and the sharper one: basename, then path, then alias, with ties to the shortest path.
+The resolution order is the other half and the sharper one: a target with a folder in it by its path first, then basename, then alias, with ties to the shortest path.
+
+The folder case is that order's first step: the path case beside it names the shallower of two same-named notes, so it passed while basename went first. Here `[[Terraform/State]]` must reach `3 Resources/Terraform/State.md` over a root `State.md`, and the edge, backlink, in-degree, orphan and broken-link counts are asserted on the deeper note. It failed before the change (audit finding M9).
 
 Put aliases first and giving one note an alias equal to another note's filename silently repoints every link written with that filename — an edge nobody wrote, drawn confidently, with nothing anywhere to report it — so that inversion is its own case against a hand-built two-note fixture.
 

@@ -861,6 +861,42 @@ export function readFailureMessage(
 }
 
 /**
+ * What the sign-in page says about an attempt `/api/login` refused.
+ *
+ * The 429 carries a wrong token's body on purpose, so that nothing an attacker
+ * reads out of it says whether the guess was right; what sets it apart is the
+ * status and `Retry-After`, which exist for the operator. The page used to read
+ * neither, and said "Invalid token" — so the operator, inside a lockout, retyped
+ * a correct token, was refused again, and had no way to learn that waiting was
+ * the whole remedy or how long it would take. Anything else that is not a 2xx
+ * is still a wrong token: the route answers every other caller without it
+ * alike.
+ *
+ * The wait is given as a clock time, rounded up to the minute, rather than as a
+ * duration: the message stays on the page, and "for 15 minutes" is false a
+ * minute later. Under a minute it is in seconds, since a clock time would round
+ * it to the next minute or name the current one.
+ */
+export function signInRefusalMessage(
+  status: number,
+  retryAfter: string | null,
+  now: number,
+): string {
+  if (status !== 429) return "Invalid token";
+  // True of every 429: the route refuses a locked caller before reading the body.
+  const tail = "Your token was not checked.";
+  const seconds = Number(retryAfter);
+  // The route sends whole seconds; an HTTP-date, or nothing, still says locked.
+  if (!retryAfter || !Number.isFinite(seconds) || seconds < 0) {
+    return `Too many attempts — sign-in is locked for now. ${tail}`;
+  }
+  const wait = Math.max(1, Math.ceil(seconds));
+  if (wait < 60) return `Too many attempts — sign-in is locked for ${wait} more seconds. ${tail}`;
+  const at = Math.ceil((now + wait * 1000) / 60_000) * 60_000;
+  return `Too many attempts — sign-in is locked until ${fmtClock(at)}. ${tail}`;
+}
+
+/**
  * Which guard set a block runs under, as the badge beside it says it.
  *
  * Three states rather than two, and the third is the whole point: `templates`

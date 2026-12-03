@@ -9,7 +9,7 @@ import {
 } from "../../../../lib/mergeQueue";
 import { getRun } from "../../../../lib/orchestrator";
 import { getSettings } from "../../../../lib/settings";
-import { jsonNoStore, readJsonObject } from "../../../../lib/http";
+import { jsonNoStore, optionalStringField, readJsonObject } from "../../../../lib/http";
 import { auditMutation } from "../../../../lib/requestLog";
 
 export const runtime = "nodejs";
@@ -116,8 +116,13 @@ async function postHandler(req: Request) {
   }
 
   // Narrowed against the two literals before it can select a git command, the
-  // same treatment `POST /api/runs/[id]/land` gives it.
-  const raw = body.strategy === undefined ? getSettings().landStrategy : String(body.strategy);
+  // same treatment `POST /api/runs/[id]/land` gives it. Type-checked first:
+  // `String(…)` read `["squash"]` as "squash".
+  const strategyField = optionalStringField(body, "strategy");
+  if (!strategyField.ok) {
+    return NextResponse.json({ error: strategyField.error }, { status: 400 });
+  }
+  const raw = strategyField.value ?? getSettings().landStrategy;
   if (raw !== "merge" && raw !== "squash") {
     return NextResponse.json({ error: `Unknown strategy: ${raw}` }, { status: 400 });
   }

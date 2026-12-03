@@ -87,6 +87,16 @@ process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_err
 before(async () => {
   // `realpathSync`, which `resolveInMount` checks containment against.
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-resolve-budget-")));
+  // What this app commits — a land's squash or merge, a resolution's merge —
+  // carries the operator's own identity and never one it names
+  // (`missingIdentityLine`), so the suite supplies one rather than borrowing
+  // the machine's, which may have none (audit L56).
+  Object.assign(process.env, {
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.com",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.com",
+  });
   process.env.DATA_DIR = path.join(root, "data");
   process.env.CLAUDE_HOME = path.join(root, "claude");
   // `planUsage` looks for an OAuth token here, and a unit test must not send a

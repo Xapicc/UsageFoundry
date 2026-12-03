@@ -12,6 +12,8 @@ import {
   proposalDeps,
   proposalGuards,
   proposalTaskIds,
+  planTemplateEditProposal,
+  proposedTemplateEditOf,
   questionChoices,
   type ChatQuestionRow,
   type ChatRow,
@@ -20,6 +22,7 @@ import {
   currentKnowledge,
   getWorkflow,
   instanceExists,
+  listWorkflows,
   planWorkflowRunProposal,
   proposedWorkflowRunOf,
   summarizeProposedGraph,
@@ -35,8 +38,8 @@ import {
   proposedScheduleOf,
 } from "../../../lib/schedules";
 import { instanceBudgetIsOff, type InstanceBudgetPolicy } from "../../../lib/budget";
-import { getTemplate } from "../../../lib/templates";
-import { getAgent } from "../../../lib/agents";
+import { getTemplate, templateHoldingName } from "../../../lib/templates";
+import { currentAgentKnowledge, getAgent } from "../../../lib/agents";
 import { getTask } from "../../../lib/tasks";
 import { chatGuards, type RunGuards } from "../../../lib/settings";
 import { mountById } from "../../../lib/config";
@@ -48,6 +51,7 @@ import type {
   ChatQuestionDTO,
   ProposedBlockDTO,
   ProposedScheduleDTO,
+  ProposedTemplateEditDTO,
   ProposedWorkflowRunDTO,
 } from "../../../lib/apiTypes";
 
@@ -281,6 +285,7 @@ function proposalDTO(
     blocks: known ? proposedBlocks(p.graph, known, untemplated) : [],
     schedule: p.kind === "schedule" ? proposedSchedule(p, Date.now()) : null,
     workflowRun: p.kind === "workflow-run" ? proposedWorkflowRun(p) : null,
+    templateEdit: p.kind === "template-edit" ? proposedTemplateEdit(p) : null,
     status: p.status,
     runId: p.run_id,
     workflowId: p.workflow_id,
@@ -427,6 +432,46 @@ function proposedWorkflowRun(
         })),
     limitOff:
       p.status === "pending" && workflow !== null && instanceBudgetIsOff(workflow.instanceBudget),
+    refusal: plan && !plan.ok ? plan.reason : null,
+  };
+}
+
+/**
+ * A template-edit proposal as its card draws it, or null where its record
+ * cannot be read.
+ *
+ * The two texts are the row's own and never the template read live: the card
+ * is the diff the operator approves. What is read live is the verdict, through
+ * `planTemplateEditProposal` with the same arguments the click passes it, so a
+ * card whose template was edited or deleted since says so before the press —
+ * and the reach, the saved workflows a block of which names the template,
+ * which is the fact that made this a card rather than a write. Both are read
+ * only while the card is waiting, when they describe a click; afterwards the
+ * row's own `error` is the record.
+ */
+function proposedTemplateEdit(
+  p: ReturnType<typeof listProposals>[number],
+): ProposedTemplateEditDTO | null {
+  const stored = proposedTemplateEditOf(p);
+  if (!stored) return null;
+  const pending = p.status === "pending";
+  const plan = pending
+    ? planTemplateEditProposal(
+        p,
+        getTemplate(stored.templateId),
+        { agents: currentAgentKnowledge() },
+        templateHoldingName(stored.after.name, stored.templateId),
+      )
+    : null;
+  return {
+    templateId: stored.templateId,
+    before: stored.before,
+    after: stored.after,
+    workflowCount: pending
+      ? listWorkflows().filter((w) =>
+          w.graph.nodes.some((n) => n.templateId === stored.templateId),
+        ).length
+      : null,
     refusal: plan && !plan.ok ? plan.reason : null,
   };
 }

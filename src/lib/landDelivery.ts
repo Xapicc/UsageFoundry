@@ -15,7 +15,7 @@ import { ChainMember, DELIVER_REMOTE, DIRT_NAMED, EXIT_WORDS, HELD_WHY, NO_CLOCK
 import { runVerify, type VerifyOutcome } from "./landGate";
 import { openPullRequest, planDelivery, type DeliveryRequest } from "./delivery";
 import path from "node:path";
-import { git, headBranchOf, isSlotDirectory } from "./git";
+import { git, headBranchOf, isSlotDirectory, URL_READ_TOKEN } from "./git";
 import { db } from "./db";
 import { githubTokenFor } from "./config";
 import { certificationRefusal } from "./localCertification";
@@ -805,7 +805,7 @@ async function originPushUrls(folder: string): Promise<string[]> {
   const read = await git(
     folder,
     ["remote", "get-url", "--push", "--all", "--end-of-options", DELIVER_REMOTE],
-    { ...NO_CLOCK, env: githubEnv("placeholder-not-a-credential") },
+    { ...NO_CLOCK, env: githubEnv(URL_READ_TOKEN) },
   );
   return read.ok ? read.stdout.split("\n").filter(Boolean) : [];
 }

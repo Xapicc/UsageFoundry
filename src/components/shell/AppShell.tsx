@@ -59,9 +59,10 @@ const SIDEBAR_DOCKED = "(min-width: 48rem)";
  * page needs: it sticks to the bottom of its scroll container, and padding *on*
  * that container would not have moved it. `--pane-h` in globals.css subtracts
  * the vertical pair. The drawer is a `fixed` dialog, so it is outside this box
- * and pads itself.
+ * and pads itself, and `global-error.tsx` draws with no shell at all and pads
+ * its own `<main>` with this.
  */
-const SAFE_AREA: CSSProperties = {
+export const SAFE_AREA: CSSProperties = {
   paddingTop: "env(safe-area-inset-top, 0px)",
   paddingBottom: "env(safe-area-inset-bottom, 0px)",
   paddingLeft: "env(safe-area-inset-left, 0px)",
@@ -116,7 +117,8 @@ const KEYBOARD_FLOOR_PX = 96;
  * point of it is that it cannot be missed: a server component reads the
  * environment once and every page render says it, with no request to fail and
  * no state to get stale. There is deliberately no dismiss control — the state
- * it reports is that anyone who can reach this port can start a billed agent.
+ * it reports is that anything which reaches this port can start a billed agent,
+ * and the agents this app runs reach it over loopback, bound there or not.
  */
 export function AppShell({
   children,
@@ -369,8 +371,8 @@ function AuthDisabledBanner() {
           prose. Uncapped they ran the width of the monitor. */}
       <div className="max-w-[110ch]">
         <span className="font-semibold text-danger">Authentication is off.</span>{" "}
-        Anyone who can reach this port can start billed agents and write to
-        every mounted repository. Set{" "}
+        Anything that reaches this port, including every agent this app runs,
+        can start billed agents and write to every mounted repository. Set{" "}
         <span className="mono">UF_AUTH_TOKEN</span> in{" "}
         <span className="mono">.env</span> and restart.
       </div>

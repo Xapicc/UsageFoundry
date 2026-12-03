@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { CodexWindows } from "@/components/CodexWindows";
+import { FirstRun } from "@/components/FirstRun";
 import { InstallSpendCard } from "@/components/InstallSpendCard";
 import { LiveTelemetry } from "@/components/LiveTelemetry";
 import { Meter } from "@/components/Meter";
@@ -19,7 +20,7 @@ import {
   type WindowOutlook,
 } from "@/components/windowOutlook";
 import { Badge } from "@/components/ui/Badge";
-import { Card, CardTitle, Stat, StatSub } from "@/components/ui/Card";
+import { Card, Stat, StatSub } from "@/components/ui/Card";
 import { Disclosure } from "@/components/ui/Disclosure";
 import { Notice } from "@/components/ui/Notice";
 import { windowCardNotes } from "@/lib/windowCardNotes";
@@ -196,53 +197,6 @@ function DashboardSkeleton() {
         <div className="mt-3 h-3 w-3/4 rounded-sm bg-inset" />
       </Card>
     </div>
-  );
-}
-
-/**
- * A machine with nothing to measure yet.
- *
- * The meters would all read $0.00 against a hatched bar, which is accurate and
- * useless: it is bit-for-bit what a wrongly-pointed `CLAUDE_HOME` looks like.
- * So say which of the two it is, and what to do about either.
- */
-function FirstRun({
-  transcriptDir,
-  fileCount,
-}: {
-  transcriptDir: string;
-  fileCount: number;
-}) {
-  return (
-    <Card emphasis="primary">
-      <CardTitle>Nothing to measure yet</CardTitle>
-      <p className="max-w-[64ch] text-sm text-ink-muted">
-        {fileCount > 0 ? (
-          <>
-            <span className="tabular-nums">{fileCount.toLocaleString()}</span>{" "}
-            session {fileCount === 1 ? "file" : "files"} were read from{" "}
-            <span className="mono">{transcriptDir}</span>, and none of them
-            contains a billable turn yet.
-          </>
-        ) : (
-          <>
-            No Claude Code session files under{" "}
-            <span className="mono">{transcriptDir}</span>.
-          </>
-        )}
-      </p>
-      <ul className="mt-3 max-w-[64ch] list-disc space-y-1.5 pl-5 text-sm text-ink-muted marker:text-ink-faint">
-        <li>Use Claude Code once in any project.</li>
-        <li>
-          If you have already used it, <span className="mono">CLAUDE_HOME</span>{" "}
-          points somewhere else; changing it means restarting the container.
-        </li>
-        <li>
-          <Link href="/settings">Set a ceiling</Link> for the meters to measure
-          against.
-        </li>
-      </ul>
-    </Card>
   );
 }
 

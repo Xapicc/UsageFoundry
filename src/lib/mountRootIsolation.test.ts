@@ -311,4 +311,34 @@ describe("the folder listing of a mount whose root is a repository", () => {
       [],
     );
   });
+
+  // Audit L65: the form offered "Own branch" on these and the downgrade was a
+  // line in the run's log after it started. The listing carries the probe's
+  // own answer, so it must agree with `probeIsolation` mount for mount.
+  it("says which mounts lose isolation to a store their root does not ignore", async () => {
+    const { mounts } = await scanWorkspace();
+    const unignored = Object.fromEntries(mounts.map((m) => [m.id, m.checkoutStoreUnignored]));
+    assert.deepEqual(unignored, {
+      vault: false,
+      plain: true,
+      global: true,
+      notes: undefined,
+      outer: true,
+      covered: false,
+      above: undefined,
+      broken: false,
+    });
+    for (const [id, folder] of [
+      ["plain", plain],
+      ["vault", vault],
+      ["outer", path.join(outer, "app")],
+      ["covered", path.join(covered, "app")],
+    ] as const) {
+      assert.equal(
+        probeIsolation(folder).mode === "none",
+        unignored[id],
+        `the listing and probeIsolation disagree about ${id}`,
+      );
+    }
+  });
 });

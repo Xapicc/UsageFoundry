@@ -1,6 +1,6 @@
 import v8 from "node:v8";
 import { NextResponse } from "next/server";
-import { scanUsage, transcriptCacheStats } from "@/lib/transcripts";
+import { recordDrift, scanUsage, transcriptCacheStats } from "@/lib/transcripts";
 import {
   agentOriginIndex,
   buildPeriods,
@@ -18,7 +18,6 @@ import { installSpendReport } from "@/lib/installBudget";
 import { PROJECTS_DIR } from "@/lib/config";
 import { loginExpiryProblems } from "@/lib/claudeAuth";
 import { configProblems } from "@/lib/configCheck";
-import { jsonMaybeGzipped } from "@/lib/http";
 import { localTokensByModel } from "@/lib/localProvider";
 
 export const runtime = "nodejs";
@@ -110,15 +109,11 @@ export async function GET(req: Request) {
       ? telemetryWindow(snapshot.session.startsAt)
       : null;
 
-    // Gzipped: 51,984 bytes to 9,785, measured — three granularities of
-    // calendar bucket over the same entries repeat their keys on every one, and
-    // this is the answer `/` and `/usage` both poll. The error branch below is
-    // one sentence and stays plain.
     // `blocks` stays on the snapshot for the orchestrator's
     // `lastSpendingWindowEnd` and goes no further: no page draws it, and it was
     // the largest field on this answer that nothing read.
     const { blocks: _unshipped, ...shippedSnapshot } = snapshot;
-    return jsonMaybeGzipped(req, {
+    return NextResponse.json({
       snapshot: shippedSnapshot,
       periods,
       telemetry,
@@ -143,6 +138,11 @@ export async function GET(req: Request) {
         // this response is a floor while this is non-empty.
         readFailures: scan.readFailures.slice(0, 5),
         readFailureCount: scan.readFailures.length,
+        // Beside the cache's own figures below and for the same reason: the one
+        // way to see that the reader has stopped understanding what it reads.
+        // A notice, never a guard input — `drift` is not on any path a guard
+        // takes, and no figure on this response is adjusted by it.
+        records: { ...scan.records, drift: recordDrift(scan.records) },
         // What this process is holding, and what V8 will let it hold. The
         // transcript cache is the largest thing on this heap by a wide margin
         // and used to grow with every turn ever written, so the two are read

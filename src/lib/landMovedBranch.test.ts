@@ -52,6 +52,11 @@ before(async () => {
   root = fs.realpathSync(
     fs.mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), "uf-land-moved-")),
   );
+  // What this app commits — a land's squash or merge, a resolution's merge —
+  // carries the operator's own identity and never one it names
+  // (`missingIdentityLine`), so the suite supplies one rather than borrowing
+  // the machine's, which may have none (audit L56).
+  Object.assign(process.env, IDENTITY);
   process.env.DATA_DIR = path.join(root, "data");
   process.env.CLAUDE_HOME = path.join(root, "claude");
   process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude");
