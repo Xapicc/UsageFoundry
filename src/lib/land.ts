@@ -37,7 +37,7 @@
  * written — by this app, as `uf/<slot>-<id8>`.
  */
 
-import { BRANCH_IN_OPERATION, BranchInOperation, ChainMember, DIRT_NAMED, LandAsker, LandOutcome, NO_CLOCK, PendingChange, branchChain, branchOwner, chainBlocker, checkoutMoved, checkoutMovedRefusal, isUnmerged, landState, loopRefusal, loopStillRepeating, readIfPresent, repoPathFor, resolutionHolds, seedGlobsOf, seededOnBranch, seededRefusal, short, slotState, taskSubject, verifyCommandOf } from "./landState";
+import { BRANCH_IN_OPERATION, BranchInOperation, ChainMember, DIRT_NAMED, LandAsker, LandOutcome, NO_CLOCK, PendingChange, branchChain, branchOwner, chainBlocker, checkoutMoved, checkoutMovedRefusal, isUnmerged, landState, loopRefusal, missingIdentityLine, loopStillRepeating, readIfPresent, repoPathFor, resolutionHolds, seedGlobsOf, seededOnBranch, seededRefusal, short, slotState, taskSubject, verifyCommandOf } from "./landState";
 import { LAND_SHUTDOWN_REFUSAL, LandStrategy, PASSING_ATTEMPTS, afterPassingRefusal, folderBusyRefusal, mergeIntoCheckout, runWorkingIn } from "./landResolve";
 import { DELIVER_SHUTDOWN_REFUSAL, DELIVER_WITHDRAWN_REFUSAL, ReviewVerifyOutcome, commitToLeave, deliverHoldNow, deliverResolutionRefusal, pushAndOpen, seededForDeliver, verifyRunBranch } from "./landDelivery";
 import { branchInventory, purgeClaimedBranch } from "./landBranches";
@@ -563,7 +563,7 @@ async function commitClaimedSlot(
       ok: false,
       reason:
         movedBeforeCommit() ??
-        `git refused the commit: ${commit.stderr.split("\n")[0] || "unknown error"}. ` +
+        `git refused the commit: ${missingIdentityLine(commit.stderr) ?? (commit.stderr.split("\n")[0] || "unknown error")}. ` +
           `The changes are staged in ${dir}.`,
     };
   }

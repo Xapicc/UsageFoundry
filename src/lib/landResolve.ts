@@ -12,7 +12,7 @@
  * which it would cycle with; `land.ts` re-exports this half's surface.
  */
 
-import { CheckoutState, DIRT_NAMED, LandAsker, LandOutcome, NO_CLOCK, alreadyOnTargetRefusal, askingBeforeEachChild, blankedDriverLine, branchChain, chainBlocker, chainRuns, checkHoldsSlot, checkoutMoved, checkoutMovedRefusal, checkoutMovedSentence, checkoutRefusal, checkoutStateOf, gitFailureLine, isAncestor, isUnmerged, landState, loopRefusal, loopStillRepeating, mergeHeadIn, overBase, parseStatusZ, repoPathFor, repositoryMoved, repositoryMovedSentence, resolutionRowRunning, short, slotMidOperation, squashBase, taskSubject, unsettledBranchRefusal, untrackedAt, untrackedInTheWay, writeMergeTree } from "./landState";
+import { CheckoutState, DIRT_NAMED, LandAsker, LandOutcome, NO_CLOCK, alreadyOnTargetRefusal, askingBeforeEachChild, blankedDriverLine, branchChain, chainBlocker, chainRuns, checkHoldsSlot, checkoutMoved, checkoutMovedRefusal, checkoutMovedSentence, checkoutRefusal, checkoutStateOf, gitFailureLine, isAncestor, isUnmerged, landState, loopRefusal, loopStillRepeating, mergeHeadIn, missingIdentityLine, overBase, parseStatusZ, repoPathFor, repositoryMoved, repositoryMovedSentence, resolutionRowRunning, short, slotMidOperation, squashBase, taskSubject, unsettledBranchRefusal, untrackedAt, untrackedInTheWay, writeMergeTree } from "./landState";
 import fs from "node:fs";
 import { runTrailers, trailerFlags, trailerParagraph, type Trailer } from "./runTrailers";
 import path from "node:path";
@@ -305,7 +305,7 @@ export async function mergeIntoCheckout(job: {
     if (!commit.ok) {
       const unwound = await unwind(folder, strategy, true, hasMoved);
       if (unwound === "moved") return movedAfterMerge();
-      const why = commit.stderr.split("\n")[0] || "unknown error";
+      const why = missingIdentityLine(commit.stderr) ?? (commit.stderr.split("\n")[0] || "unknown error");
       const what = strategy === "squash" ? "squash" : "merge";
       if (unwound !== "restored") {
         return {
@@ -525,7 +525,7 @@ export function mergeRefusal(
   unwound: Unwound,
 ): string {
   const blanked = blankedDriverLine(stderr);
-  const why = blanked ?? (stderr.split("\n")[0] || "unknown error");
+  const why = blanked ?? missingIdentityLine(stderr) ?? (stderr.split("\n")[0] || "unknown error");
   const conflicts = blanked ? [] : unmerged;
   if (unwound !== "restored") {
     if (conflicts.length > 0) {
@@ -1170,7 +1170,8 @@ export function unresolvableMerge(
 ): string | null {
   const blanked = blankedDriverLine(stderr);
   if (!blanked && conflicted.length > 0) return null;
-  return `git could not merge ${target} into ${branch}: ${blanked ?? (stderr.split("\n")[0] || "unknown error")}`;
+  const why = blanked ?? missingIdentityLine(stderr) ?? (stderr.split("\n")[0] || "unknown error");
+  return `git could not merge ${target} into ${branch}: ${why}`;
 }
 
 /**
@@ -1611,7 +1612,7 @@ async function startResolution(
         const rollback = await rollBackResolution(repoRoot, checkout, branch, tipBefore.stdout);
         return {
           status: "failed" as const,
-          error: `The merge could not be committed (${commit.stderr.split("\n")[0] || "unknown error"}). ${rollback.sentence}`,
+          error: `The merge could not be committed (${missingIdentityLine(commit.stderr) ?? (commit.stderr.split("\n")[0] || "unknown error")}). ${rollback.sentence}`,
         };
       }
 
