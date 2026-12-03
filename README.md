@@ -93,7 +93,10 @@ it can authenticate at all. The server runs as a *different* uid from the agents
 so that the app's own secrets — `UF_AUTH_TOKEN`, `ANTHROPIC_ADMIN_KEY` — are out
 of their reach, but your Claude account, every mounted workspace and
 `UF_GITHUB_TOKEN` are inside the trust boundary of anything you run unattended.
-**[docs/security.md](docs/security.md)** sizes all of it.
+So is your own git on the host: a run can leave a command in a repository's
+`.git/config` or `.git/hooks` that your next `git status` in that checkout runs
+as you, outside the container. **[docs/security.md](docs/security.md)** sizes
+all of it.
 
 **A plugin you switch on is inside that boundary too.** It is a directory found
 in one of your mounted workspaces, and enabling it means the container runs
