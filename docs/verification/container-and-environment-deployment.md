@@ -297,3 +297,15 @@
 
   Settle the first with board task `d3c81e18` (operator-only): a multi-cycle
   run with live telemetry on, then its run page and its telemetry card.
+
+- **That a docs-only commit no longer rebuilds the Next layer** (audit L64).
+  `.dockerignore` lists `docs`, `proposals`, `scratch`, `bench` and
+  `scripts/validator-spike` since 2026-12-03, and `deployment.test.ts` pins the
+  list; no image was built against it, because the run that made the change
+  had no Docker. Settle on a host:
+  ```bash
+  docker compose build --progress=plain >/dev/null       # warm the cache
+  echo >> docs/README.md                                  # a docs-only change
+  docker compose build --progress=plain 2>&1 | grep -E 'builder [0-9]/[0-9]\] (COPY \. \.|RUN npm run build)' -A1
+  # expect CACHED beside both; then: git checkout docs/README.md
+  ```

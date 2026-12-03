@@ -424,6 +424,42 @@ describe("the image can back its own database up", () => {
 });
 
 /**
+ * What the builder stage's `COPY . .` is handed.
+ *
+ * That layer is the one `npm run build` sits on, so anything in the context
+ * that changes rebuilds the Next bundle, and the commits that change only
+ * `docs/` or `proposals/` are most of them. Nothing fails when an entry goes
+ * missing: the image comes out the same, minutes later. The second half is the
+ * mirror-image mistake, an entry wide enough to take a file the runner stage
+ * copies by name.
+ */
+describe("the build context leaves out what the image never reads", () => {
+  const ignored = fs
+    .readFileSync(path.join(root, ".dockerignore"), "utf8")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("#"));
+
+  it("ignores prose, measurements and experiments, and nothing the image copies", () => {
+    for (const entry of ["docs", "proposals", "scratch", "bench", "scripts/validator-spike"]) {
+      assert.ok(
+        ignored.includes(entry),
+        `.dockerignore no longer lists ${entry}, so a commit touching only it rebuilds the Next layer`,
+      );
+    }
+    const copied = dockerfile
+      .split("\n")
+      .filter((line) => /^COPY\s/.test(line) && !line.includes("--from="))
+      .flatMap((line) => line.trim().split(/\s+/).slice(1, -1));
+    assert.ok(copied.includes("docker-entrypoint.sh"), "no COPY from the build context was found");
+    for (const source of copied) {
+      const hit = ignored.find((entry) => source === entry || source.startsWith(`${entry}/`));
+      assert.equal(hit, undefined, `the Dockerfile copies ${source}, which .dockerignore entry ${hit} removes`);
+    }
+  });
+});
+
+/**
  * The healthcheck and the route it probes, pinned against each other.
  *
  * Same grounds as the volume pair above: Docker is not available here, so what

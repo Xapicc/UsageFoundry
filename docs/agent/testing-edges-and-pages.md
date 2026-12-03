@@ -121,7 +121,13 @@ Units that are about no test file in the tree:
 | Test file | Also in |
 |---|---|
 | `backupRestore.test.ts` |  |
-| `deployment.test.ts` | [stacks], [token-economizer] |
+| `deployment.test.ts` | [build-context], [stacks], [token-economizer] |
+
+## [The image's build context](testing/image-build-context.md)
+
+| Test file | Also in |
+|---|---|
+| `deployment.test.ts` | [container], [stacks], [token-economizer] |
 
 ## [The knowledge vault reader, vault skill and graph view](testing/knowledge-vault-and-graph.md)
 
@@ -233,6 +239,8 @@ Units that are about no test file in the tree:
 [bodies]: testing/request-bodies-settings-and-run-streams.md
 [edges]: testing/dependency-edges-and-rivals.md
 [token-economizer]: testing/token-economizer.md
+[container]: testing/container-and-deployment.md
+[build-context]: testing/image-build-context.md
 [pricing]: testing/pricing-and-models.md
 [landing]: testing/landing-and-delivery.md
 [sandbox]: testing/sandbox-and-read-guard.md
