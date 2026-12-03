@@ -408,6 +408,16 @@ export function blocksOf(text: string): Block[] {
  *
  * A tag refuses a preceding word character for the same reason (`C#` is a
  * language) and requires a letter somewhere (`#42` is an issue number).
+ *
+ * No bracketed body may contain a `[`, and that is what keeps a line linear.
+ * The scan tries every alternative at every `[`, so a body that could cross
+ * the next `[` rescanned the rest of the line from each one: 60 KB of `[` with
+ * no `]` took 1.4 s to render, and a stuck tab is what a model's runaway line
+ * costs the operator. Stopping at the next `[` means each character is read
+ * from one opener at most. It is also CommonMark's answer to `[a [b](url)` —
+ * the link is `b`, the innermost bracket, where this used to make it `a [b` —
+ * and no link stops rendering: link text holding a balanced `[x]` never was
+ * one, since its body stopped at the first `]` either way.
  */
 const INLINE = new RegExp(
   [
@@ -416,9 +426,9 @@ const INLINE = new RegExp(
     /`[^`\n]+`/,
     /%%[^\n]*?%%/,
     /!?\[\[[^\][\n]+\]\]/,
-    /!\[[^\]\n]*\]\([^\s()]*\)/,
-    /\[\^[^\]\s]+\]/,
-    /\[[^\]\n]+\]\([^\s()]*\)/,
+    /!\[[^\][\n]*\]\([^\s()]*\)/,
+    /\[\^[^\][\s]+\]/,
+    /\[[^\][\n]+\]\([^\s()]*\)/,
     /\*\*\*[^\s*][^*\n]*\*\*\*/,
     /\*\*[^\s*][^*\n]*\*\*/,
     /\*[^\s*][^*\n]*\*/,
@@ -434,7 +444,7 @@ const INLINE = new RegExp(
   "g",
 );
 
-const MD_LINK = /^!?\[([^\]\n]*)\]\(([^\s()]*)\)$/;
+const MD_LINK = /^!?\[([^\][\n]*)\]\(([^\s()]*)\)$/;
 const WIKILINK = /^!?\[\[([^\][\n]+)\]\]$/;
 
 /** A `[[Target#Heading|label]]`, taken apart. */

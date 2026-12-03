@@ -177,6 +177,18 @@ What `npm run smoke-pages` has drawn of the dashboard (`/`) is in
   rendered, and the console was clean. **Caveat:** a 30-day install keeps up to
   48 blocks, so the saving there is larger than this sample's 12 rows show.
 
+- **`Markdown` renders a long line of unclosed brackets in linear time,
+  2026-12-03.** `renderToStaticMarkup(<Markdown text={line} />)` under Node
+  22.23.5, on `4a0707ea` and then with `INLINE`'s bracketed bodies made to stop
+  at the next `[`. Before: 60 KB of `[` took 1,441 ms, of `![` 1,667 ms and of
+  `[^` 1,754 ms, each doubling in length costing four times as long; 100 KB of
+  `[` took 4,036 ms. After: 0.4, 0.3 and 0.3 ms at 60 KB, and under 1.1 ms at
+  120 KB for every one of 23 line shapes swept (each inline marker repeated,
+  bare URLs, prose). **Caveat:** measured in Node, not in a browser tab, and
+  the same sweep found two quadratics this does not touch — 60 KB of spaces
+  mid-line costs 1.4 s in `BLOCK_ID` (and in `CLOSING_HASHES` on a heading),
+  and a URL followed by 120 KB of `)` costs 89 ms in `trimUrlTail`.
+
 ## Not yet verified by hand
 
 - **No after-change payload from the 2026-08-23 pass has been read from a

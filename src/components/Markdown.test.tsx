@@ -161,6 +161,27 @@ test("a link is a link, and an unknown scheme is not", () => {
   assert.match(quoted, /<code[^>]*>https:\/\/example\.com\/x<\/code>/);
 });
 
+test("a long line of unclosed brackets renders in linear time", () => {
+  // Each of these used to rescan the rest of the line from every opener: at
+  // 100 KB that is seconds of a frozen tab per render, and a poll re-renders.
+  // The bound is two orders of magnitude above what the linear scan takes and
+  // an order below what the quadratic one did, so it fails on the regression
+  // and not on a slow machine.
+  for (const opener of ["[", "![", "[^"]) {
+    const line = opener.repeat(Math.ceil(100_000 / opener.length));
+    const started = performance.now();
+    const html = renderToStaticMarkup(<Markdown text={line} />);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 250, `${opener} × ${line.length / opener.length} took ${elapsed.toFixed(0)} ms`);
+    assert.ok(html.includes(line), `the ${opener} line is drawn whole, not cut short`);
+  }
+
+  // The bound's one visible consequence, and CommonMark's reading: the link is
+  // the innermost bracket, and the unmatched one before it is prose.
+  const nested = renderToStaticMarkup(<Markdown text="[a [b](https://example.com/b)" />);
+  assert.match(nested, /\[a <a [^>]*href="https:\/\/example\.com\/b"[^>]*>b<\/a>/);
+});
+
 /* ------------------------------ wikilinks -------------------------------- */
 
 /**
