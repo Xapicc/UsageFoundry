@@ -1,4 +1,4 @@
-# Verification: Security and sandboxing — which browser requests the session cookie authorises
+# Verification: Security and sandboxing — which browser requests the session cookie authorises, and which the gate refuses with no token
 
 [← Verification index](../verification.md)
 
@@ -20,7 +20,30 @@
   bearer read afterwards listed only the own-page task. Caveat: not run through
   `docker compose` or a reverse proxy.
 
+- **With no token the gate refuses a cross-port change and serves the app's
+  own and the operator MCP, against the standalone bundle, 2026-12-03.**
+  Audit M6, on `4a0707ea` plus this change. `npm run build`'s `server.js` ran on
+  `127.0.0.1:3872` with `UF_ALLOW_NO_AUTH=1`, a blank token and a scratch
+  `DATA_DIR`, driven by Node `fetch` with the headers Chromium sent in the entry
+  above. A `no-cors` `text/plain` POST to `/api/runs` and a PUT to
+  `/api/settings` carrying `Origin: http://localhost:5173` and
+  `Sec-Fetch-Site: same-site` were both 403. A same-origin JSON POST to
+  `/api/runs` reached the route (its own 400 for an empty body), and so did a
+  same-origin body-less POST to `/api/models/discovery` (200). An `initialize`
+  to `/api/operator/mcp` with no `Origin` was 200, and `/` carried the new
+  banner. Caveat: headers were set by hand rather than sent by a page in a
+  browser, and the run was not through `docker compose`.
+
 ## Not yet verified by hand
+
+- **The no-token refusal from a real page in a browser, and a DNS-rebinding
+  page.** The 2026-12-03 entry set Chromium's headers by hand. A page that
+  rebinds its hostname to the app's address is expected to pass, since `Origin`
+  and `Host` then agree and plain http carries no `Sec-Fetch-Site`. Settle:
+  repeat the 2026-10-06 two-port Playwright run with `UF_ALLOW_NO_AUTH=1` and no
+  sign-in, expecting 403 on both cross-port POSTs; then map a second name to
+  `127.0.0.1` in `/etc/hosts`, serve a page from it on the app's port through a
+  proxy, and expect its POST to `/api/tasks` to succeed.
 
 - **A reverse proxy at `UF_PUBLIC_URL` that rewrites `Host`, and browsers
   other than Chromium.** No proxy was put in front, and only Chromium ran.

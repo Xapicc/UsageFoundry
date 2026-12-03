@@ -4,6 +4,31 @@
 
 ## Verified
 
+- **The PBKDF2-keyed session cookie, the body caps and the lockout message,
+  against a standalone build, 2026-12-03.** Audit L23, L24 and L25, on
+  `4a0707ea` plus this change. `npm run build`'s `server.js` ran on
+  `127.0.0.1:3871` with a 64-character token, a scratch `DATA_DIR` and a
+  `CLAUDE_BIN` that exits 1, driven by Node `fetch` and global Playwright's
+  Chromium. Sign-in issued a `v2.` cookie, and the edge gate admitted it on
+  `/api/runs` and `/`. The first gated request took 56–60 ms and the next 3–4
+  ms, so the edge sandbox derives the key once and then uses the cache. A `v1`
+  cookie HMAC'd under the bare token, with the same id and expiry, was a 401.
+  A 1 MiB sign-in body carrying the right token was the wrong token's 401 with
+  no cookie. A 1 MiB sign-out body was a 413, and the session it carried still
+  opened `/api/runs`. After 110 concurrent wrong guesses the right token was a
+  429 with `Retry-After: 60`. Typed into `/login` at 390px, it showed "Too many
+  attempts — sign-in is locked for 59 more seconds. Your token was not
+  checked." Caveat: the per-source fifteen-minute lockout, which shows a clock
+  time instead, was not reached, and nothing ran through `docker compose`.
+
+- **600,000 rounds of PBKDF2-HMAC-SHA256 take about 50 ms in Node 22,
+  2026-12-03.** `crypto.subtle.deriveKey` on Node 22.23.5 in the 30-core
+  development container: 100,000 rounds took 11 ms, 210,000 took 18 ms and
+  600,000 took 52 ms, each a single run. That is what `sessionKey` pays once per
+  process and what an offline guess at the token pays every time. Caveat: one
+  machine and one run each; a small ARM host will be several times slower,
+  still once per process.
+
 - **The operator MCP's landing tools against a standalone build, 2026-11-29.** Same setup as the entry below, with two isolated runs on a throwaway repository and a commit made by hand in each worktree, since `CLAUDE_BIN` cannot spawn. `list_branches` and `preview_land` reported each branch one ahead, and the preview said fast-forward. `land_run` with an `action` argument was refused by name. `land_run` merged the first branch into `main`, and `git log` showed its commit there. `delete_branch` then deleted it, and refused the unmerged second branch. `purge_branch` refused a wrong branch name and then purged the second branch, leaving only `main`. `get_merge_queue`, `set_aside` and `clear_set_aside` answered 200. `queue_landings` with no runs, `deliver_run` on a run with no checkout, and `reopen_run` past its cycle limit each passed the route's own refusal through. Every mutation wrote a `request_log` row under its REST path. Caveat: `resolve_conflicts`, `start_review`, `send_back`, `commit_pending`, a successful `deliver_run` and a queue with runs in it were not exercised, because the first three start billed agents and the rest need a remote or real work.
 
 - **The operator MCP endpoint against a standalone build and the real CLI, 2026-11-29.** `npm run build` of the working tree (main 687940b6 plus the `/api/operator/mcp` change; Next 15.5) in `node:22-bookworm`, served from `.next/standalone/server.js` on a throwaway `DATA_DIR` and a `CLAUDE_BIN` that exits 1. With no credential the endpoint answered 401. With the bearer it answered `initialize`, `tools/list` (19 tools) and a notification (202). `create_task`, `comment_on_task` and `start_run` with `taskIds` succeeded. That run's `get_run` listed the task, `get_task` showed it `claimed` by that run, and `update_task` moved it to `done`. Each mutation wrote a `request_log` row under the REST path (`/api/tasks`, `/api/runs`, `/api/tasks/<id>/comments`) with actor `bearer`. Host Claude Code 2.1.332 connected (`claude mcp list`: Connected) both with `--header 'Authorization: Bearer ${UF_AUTH_TOKEN}'` and with a `headersHelper`. With `UF_AUTH_TOKEN` unset, a listener captured the header sent as the literal `Bearer ${UF_AUTH_TOKEN}`, twice per `mcp list`. Caveat: not run under `docker compose`, and no run got as far as a real agent cycle.
