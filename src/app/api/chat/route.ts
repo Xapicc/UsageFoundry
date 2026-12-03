@@ -1,5 +1,5 @@
 import { CHAT_PAGE_MAX, createChat, findChats, latestChat } from "@/lib/chat";
-import { jsonMaybeGzipped, jsonNoStore } from "@/lib/http";
+import { jsonNoStore } from "@/lib/http";
 import { chatDTO, chatListDTO } from "./dto";
 import { auditMutation } from "../../../lib/requestLog";
 
@@ -27,26 +27,17 @@ export async function GET(req: Request) {
       limit: Number(params.get("limit") ?? 30),
       offset: Number(params.get("offset") ?? 0),
     });
-    return jsonMaybeGzipped(
-      req,
+    return jsonNoStore(
       // `total` is what lets the page say "showing 30 of 214" rather than
       // leaving a Load-more button that may or may not do anything.
       { chats: chatListDTO(found.chats), total: found.total, limit: CHAT_PAGE_MAX },
-      { headers: { "Cache-Control": "no-store" } },
     );
   }
 
   const chat = latestChat();
-  // Gzipped: 73,565 bytes to 20,011, measured — a thread is model prose and
-  // this is polled for as long as the page is open. `Cache-Control` written
-  // out rather than taken from `jsonNoStore`, because the directive is what
-  // keeps the composer from freezing on `thinking` and it has to survive the
-  // change of builder: `jsonNoStore`'s docblock is the argument for it.
-  return jsonMaybeGzipped(
-    req,
-    { chats: chatListDTO(), chat: chatDTO(chat) },
-    { headers: { "Cache-Control": "no-store" } },
-  );
+  // `no-store` is what keeps the composer from freezing on `thinking`:
+  // `jsonNoStore`'s docblock is the argument for it.
+  return jsonNoStore({ chats: chatListDTO(), chat: chatDTO(chat) });
 }
 
 /** Start a fresh thread. Nothing is carried over — not even the session id. */
