@@ -177,8 +177,8 @@ What `npm run smoke-pages` has drawn of the dashboard (`/`) is in
   rendered, and the console was clean. **Caveat:** a 30-day install keeps up to
   48 blocks, so the saving there is larger than this sample's 12 rows show.
 
-- **`error.tsx` and `global-error.tsx` in a browser, 2026-12-03**, the bundle
-  and install of the run-page boundary entry in
+- **`error.tsx`, `global-error.tsx` and `not-found.tsx` in a browser,
+  2026-12-03**, the bundle and install of the run-page boundary entry in
   [interface-run-pages.md](interface-run-pages.md). A run row answered with
   `prompt` as an object made `RunDetail` throw React's #31: at 1280 and 390
   "This page could not be drawn" with the source list and toolbar still on
@@ -192,9 +192,14 @@ What `npm run smoke-pages` has drawn of the dashboard (`/`) is in
   the body on the light `--bg` (`rgb(240, 240, 243)`); with `matchMedia`
   restored, Try again redrew the shell (quick open back, the fallback gone)
   still without either attribute, so the recovered shell keeps the operating
-  system's theme and the standard skin until the next full load. Caveat: one
-  engine; `next dev` shows its overlay instead of either file and was not
-  opened.
+  system's theme and the standard skin until the next full load.
+  `/no/such/page-…` answered 404 and drew "Page not found" with the path
+  wrapped, inside the shell, at 390 and 1280 in both skins, 0 sideways scroll
+  on the document and on `main`; the console's only line was Chromium's
+  "Failed to load resource: … 404", which is why the page is not in
+  `npm run smoke-pages`, whose second assertion fails on any console error.
+  Caveat: one engine; `next dev` shows its overlay instead of these files and
+  was not opened.
 
 ## Not yet verified by hand
 
