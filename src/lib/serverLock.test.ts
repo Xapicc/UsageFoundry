@@ -28,12 +28,18 @@ import {
 
 const NOW = 1_700_000_000_000;
 
-const held: ServerLock = {
+/** This container on this boot, as `os.hostname()` and the kernel name them. */
+const HERE = { hostname: "3ebe2d68cb0d", bootId: "c8829d50-9d0c-4165-9a5c-48fa2585ee96" };
+
+/** What the previous version wrote: everything but where the pid was read. */
+const legacy = {
   pid: 7,
   ownerId: "owner-a",
   startedAt: NOW - 60_000,
   heartbeatAt: NOW - 500,
 };
+
+const held: ServerLock = { ...legacy, ...HERE };
 
 describe("parseLock", () => {
   it("reads a well-formed record", () => {
@@ -52,10 +58,20 @@ describe("parseLock", () => {
   it("rejects an empty ownerId, which would make every owner look identical", () => {
     assert.equal(parseLock(JSON.stringify({ ...held, ownerId: "" })), null);
   });
+
+  it("reads the previous version's lock as a lock written somewhere unknown", () => {
+    // Not as no lock: that is `claim` outright, and the one server it would
+    // walk over is an old one still beating on the volume.
+    assert.deepEqual(parseLock(JSON.stringify(legacy)), {
+      ...legacy,
+      hostname: null,
+      bootId: null,
+    });
+  });
 });
 
 describe("lockVerdict", () => {
-  const self = { pid: 7804, now: NOW };
+  const self = { pid: 7804, now: NOW, ...HERE };
 
   it("claims a directory nobody has locked", () => {
     assert.equal(lockVerdict(null, self, false), "claim");
@@ -77,8 +93,57 @@ describe("lockVerdict", () => {
     // namespace, so the lock its predecessor left is fresh and names *us*. A
     // live stranger cannot be holding our pid — pids are unique among live
     // processes — so this is our own lock and reconciling is the whole point
-    // of the boot.
-    assert.equal(lockVerdict(held, { pid: 7, now: NOW }, true), "claim");
+    // of the boot. The container keeps its hostname across the restart and the
+    // kernel its boot id, which is what says the pid was read where ours is.
+    assert.equal(lockVerdict(held, { pid: 7, now: NOW, ...HERE }, true), "claim");
+  });
+
+  it("watches a lock carrying our pid that another container wrote", () => {
+    // Audit M7. Every container from this image starts node under tini at
+    // nearly the same pid, each in its own namespace, so the first server's
+    // live lock names the second's pid. Claiming it ran the boot reconcilers
+    // over live runs. `held` would be wrong the other way: the pid probe finds
+    // *us* at that pid, so it says alive whether or not the writer is, and a
+    // container recreated after a hard kill would be read-only for good. The
+    // heartbeat decides instead.
+    const self7 = { pid: 7, now: NOW, ...HERE };
+    assert.equal(
+      lockVerdict({ ...held, hostname: "9b1e0f4a7c22" }, self7, true),
+      "observe",
+    );
+  });
+
+  it("watches a lock carrying our pid from another boot of the kernel", () => {
+    // Two hosts given one hostname and one volume, or a host that rebooted
+    // inside the stale window.
+    const self7 = { pid: 7, now: NOW, ...HERE };
+    assert.equal(
+      lockVerdict({ ...held, bootId: "0d6f3a8e-2b45-4c1d-9e07-5a3c8b1f6e90" }, self7, true),
+      "observe",
+    );
+  });
+
+  it("watches, and does not refuse, the previous version's lock carrying our pid", () => {
+    // It recorded only the pid, which is the thing no longer trusted alone. An
+    // upgrade stopped the server that wrote it, so the file does not move and
+    // the observation claims four seconds later; `held` would strand the
+    // upgrade read-only.
+    const fromBefore = { ...legacy, hostname: null, bootId: null };
+    assert.equal(lockVerdict(fromBefore, { pid: 7, now: NOW, ...HERE }, true), "observe");
+    assert.equal(
+      lockVerdict({ ...fromBefore, heartbeatAt: NOW - STALE_MS - 1 }, { pid: 7, now: NOW, ...HERE }, true),
+      "claim",
+    );
+  });
+
+  it("does not match two unknowns", () => {
+    // A process with no boot id to read (no /proc) cannot say where its own
+    // pid was read, so it cannot say the lock's was read there too.
+    const unknown = { hostname: HERE.hostname, bootId: null };
+    assert.equal(
+      lockVerdict({ ...held, ...unknown }, { pid: 7, now: NOW, ...unknown }, true),
+      "observe",
+    );
   });
 
   it("watches a fresh lock whose pid has gone", () => {

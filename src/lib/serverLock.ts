@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -38,14 +39,25 @@ export interface ServerLock {
   /**
    * The writer's pid *as it saw itself*, which is only meaningful to a reader
    * in the same PID namespace. That is exactly the case this guards: the
-   * second server was a grandchild of the first.
+   * second server was a grandchild of the first. `hostname` and `bootId` are
+   * how a reader tells whether the pid was read somewhere it means the same.
    */
   pid: number;
   /** Random per process. What makes a lock changing hands observable. */
   ownerId: string;
   startedAt: number;
   heartbeatAt: number;
+  /**
+   * The writer's container, as `os.hostname()` names it. `null` on a lock
+   * written before this was recorded — see `lockVerdict` for what that means.
+   */
+  hostname: string | null;
+  /** The writer's kernel boot. `null` as above, or where there is none to read. */
+  bootId: string | null;
 }
+
+/** The two fields of a lock that say where its pid was read. */
+export type LockHost = Pick<ServerLock, "hostname" | "bootId">;
 
 /** How often the owner restamps the file. */
 export const HEARTBEAT_MS = 1_000;
@@ -82,10 +94,11 @@ export const HEARTBEAT_MS = 1_000;
  * settles within a beat either way. Lengthening the window makes that case four
  * seconds slower and never wrong, since past the window it is `observe` again
  * and still ends in a claim. A missing lock is claimed outright, and so is one
- * carrying our own pid — the container restart, where the server reliably lands
- * where its predecessor was. What the longer window does cost is an owner that
- * died and whose pid a live process has since taken, which then holds the
- * directory for up to this long. Bounded, rare, and the cheaper mistake.
+ * carrying our own pid that was written on this host — the container restart,
+ * where the server reliably lands where its predecessor was and keeps its
+ * hostname. What the longer window does cost is an owner that died and whose
+ * pid a live process has since taken, which then holds the directory for up to
+ * this long. Bounded, rare, and the cheaper mistake.
  *
  * It is no longer the only defence either, which is the other half of why the
  * exact figure matters less than it did: `heartbeatVerdict` means an owner that
@@ -95,7 +108,11 @@ export const HEARTBEAT_MS = 1_000;
  */
 export const STALE_MS = GIT_SYNC_TIMEOUT_MS * 6;
 
-/** How long a fresh lock with no live pid behind it is watched before claiming. */
+/**
+ * How long an undecided fresh lock is watched before claiming: one whose pid is
+ * gone, or one carrying our pid that was written where our pid means something
+ * else.
+ */
 export const OBSERVE_MS = 4_000;
 
 /**
@@ -108,6 +125,11 @@ export type LockVerdict = "claim" | "held" | "observe";
  * Tolerant of anything: a truncated write, a file from a future version, an
  * empty file left by a full disk. An unreadable lock is not evidence of an
  * owner, and treating it as one would strand runs for ever.
+ *
+ * A lock with no `hostname` or `bootId` is still a lock, not an unreadable one:
+ * it is what the previous version wrote, and reading it as absent would let a
+ * new server claim outright over a live old one. Those two fields come back
+ * `null` instead, which `lockVerdict` reads as "written somewhere else".
  */
 export function parseLock(raw: string): ServerLock | null {
   let value: unknown;
@@ -132,7 +154,13 @@ export function parseLock(raw: string): ServerLock | null {
     ownerId: v.ownerId,
     startedAt: v.startedAt,
     heartbeatAt: v.heartbeatAt,
+    hostname: identityField(v.hostname),
+    bootId: identityField(v.bootId),
   };
+}
+
+function identityField(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
 }
 
 /**
@@ -145,25 +173,66 @@ export function parseLock(raw: string): ServerLock | null {
  * never run, so a crashed run holds its folder for ever and every later run
  * queues behind a directory nothing is in.
  *
- * `lock.pid === self.pid` reads as ours rather than a stranger's, and that is a
- * fact about PID namespaces rather than a guess: pids are unique among live
- * processes in one namespace, so a *live* stranger cannot be holding ours. What
- * it does match is our own predecessor across a container restart, where the
- * server reliably lands on the same pid — which is the common case this must
- * not refuse.
+ * `lock.pid === self.pid` reads as ours rather than a stranger's only when the
+ * lock was written on this host — same hostname, same kernel boot — because
+ * the pid rule is a fact about one PID namespace and about nothing wider: pids
+ * are unique among live processes in one namespace, so a *live* stranger there
+ * cannot be holding ours. What it does match is our own predecessor across a
+ * container restart, where the server reliably lands on the same pid in a
+ * container that keeps its hostname — which is the common case this must not
+ * refuse. Across containers the pid is no evidence at all: each has its own
+ * namespace and every one from this image starts node under tini at nearly the
+ * same pid, so a second container on a live volume read the first server's lock
+ * as its own, claimed at once and ran the boot reconcilers over that server's
+ * live runs (audit M7).
  *
- * A fresh lock whose pid is gone is the ambiguous one, and it is left to the
- * caller to watch rather than decided here.
+ * Our pid written elsewhere is `observe`, not the `ownerAlive` branch below,
+ * because that probe finds *us* at that pid and answers "alive" whoever wrote
+ * the lock. `held` there would leave a container recreated after a hard kill —
+ * `docker compose up --build` gives it a new hostname — read-only until somebody
+ * restarted it. The heartbeat is the one reading that means the same in every
+ * namespace: a live server moves it every second and a dead one does not.
+ *
+ * Unknown on either side is not a match. A lock with no identity was written by
+ * the previous version, which recorded only the pid — the one thing this no
+ * longer trusts on its own — and it cannot strand an upgrade: the upgrade
+ * stopped the server that wrote it, so the file does not move and the
+ * observation ends in a claim four seconds later, or at once if the lock is
+ * already stale. What it does refuse is an old server still beating on the
+ * volume, which is the one case claiming outright would make the incident. A
+ * process with no boot id to read (macOS) likewise never matches, and pays the
+ * same four seconds in the rare case its pid comes round again.
+ *
+ * The line is the container, not the namespace, and two things fall inside it
+ * that this rule does not separate: two containers handed one hostname on one
+ * host (`network_mode: host`, `uts: host`, or one explicit `hostname:`), and a
+ * nested PID namespace inside this container, which every sandboxed Bash call
+ * here gets. In the container the second cannot reach the lock anyway —
+ * `DATA_DIR` is withheld from children and the directory is the server's at
+ * 0700.
+ *
+ * A fresh lock whose pid is gone is the other ambiguous one, and it too is left
+ * to the caller to watch rather than decided here.
  */
 export function lockVerdict(
   lock: ServerLock | null,
-  self: { pid: number; now: number },
+  self: LockHost & { pid: number; now: number },
   ownerAlive: boolean,
 ): LockVerdict {
   if (!lock) return "claim";
   if (self.now - lock.heartbeatAt > STALE_MS) return "claim";
-  if (lock.pid === self.pid) return "claim";
+  if (lock.pid === self.pid) return sameHost(lock, self) ? "claim" : "observe";
   return ownerAlive ? "held" : "observe";
+}
+
+/** Was the lock's pid read where ours is? Unknown on either side is no. */
+function sameHost(lock: LockHost, self: LockHost): boolean {
+  return (
+    lock.hostname !== null &&
+    lock.bootId !== null &&
+    lock.hostname === self.hostname &&
+    lock.bootId === self.bootId
+  );
 }
 
 /**
@@ -254,6 +323,34 @@ function lockPath(): string {
   return path.join(DATA_DIR, "server.lock");
 }
 
+/**
+ * Read once: a kernel's boot id cannot change under a running process. `null`
+ * where the file does not exist, which is every machine that is not Linux and
+ * is the answer `sameHost` reads as unknown rather than as a match.
+ */
+const BOOT_ID = ((): string | null => {
+  try {
+    return fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+})();
+
+/**
+ * Where this process's pid means anything: this container, on this boot.
+ *
+ * `os.hostname()` and never `$HOSTNAME`, which the image sets to `0.0.0.0` —
+ * Next's bind address, identical in every container, so reading it would hand
+ * all of them one identity and reopen exactly the claim this exists to stop.
+ * Docker names a container's hostname after its id, so it survives a restart of
+ * that container and differs between two. The kernel's boot id is the other
+ * half: regenerated every boot and shared by every container on one, it is what
+ * separates two hosts that were given one hostname and mount one volume.
+ */
+function thisHost(): LockHost {
+  return { hostname: os.hostname() || null, bootId: BOOT_ID };
+}
+
 function readLock(): ServerLock | null {
   try {
     return parseLock(fs.readFileSync(lockPath(), "utf8"));
@@ -273,6 +370,7 @@ function writeLock(now: number): void {
     ownerId: state.ownerId,
     startedAt: state.startedAt,
     heartbeatAt: now,
+    ...thisHost(),
   };
   const tmp = `${lockPath()}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(lock));
@@ -315,7 +413,7 @@ export function heldByAnotherProcess(): boolean {
   return (
     lockVerdict(
       lock,
-      { pid: process.pid, now: Date.now() },
+      { pid: process.pid, now: Date.now(), ...thisHost() },
       ownerAlive(lock.pid),
     ) === "held"
   );
@@ -348,7 +446,7 @@ export async function claimDataDir(): Promise<boolean> {
   const lock = readLock();
   let verdict = lockVerdict(
     lock,
-    { pid: process.pid, now: Date.now() },
+    { pid: process.pid, now: Date.now(), ...thisHost() },
     lock !== null && ownerAlive(lock.pid),
   );
 

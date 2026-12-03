@@ -89,6 +89,14 @@ after(() => {
 
 const lockPath = () => path.join(config.DATA_DIR, "server.lock");
 
+const kernelBootId = (): string | null => {
+  try {
+    return fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  } catch {
+    return null;
+  }
+};
+
 /** Let a started run's loop reach its terminal state before the row is read. */
 const settle = async () => {
   for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
@@ -171,6 +179,14 @@ describe("a process that does not own the data directory", () => {
     fs.rmSync(lockPath(), { force: true });
     assert.equal(await claimDataDir(), true);
     assert.equal(ownsDataDir(), true);
+
+    // What `lockVerdict` compares an equal pid against, so the restart case
+    // and the second container are told apart by what was actually written.
+    // `os.hostname()` and not `$HOSTNAME`, which the image sets to 0.0.0.0 in
+    // every container: reading it would give them all one identity.
+    const written = parseLock(fs.readFileSync(lockPath(), "utf8"));
+    assert.equal(written?.hostname, os.hostname());
+    assert.equal(written?.bootId, kernelBootId());
 
     const run = createRun(task);
     assert.equal(getRun(run.id)?.id, run.id, "the run must exist after an owned admission");

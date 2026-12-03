@@ -8,7 +8,7 @@ Read before adding or editing tests of `serverLock.ts`'s data-directory claim, `
 
 What it pins is the wiring rather than a value — `lockVerdict` was always right and nothing asked it, so a second replica served traffic, admitted runs and spawned billed agents having correctly reported that it owned nothing, and the collision that follows is silent in every table.
 
-Its control is half of it, for `haltedMembers.test.ts`'s reason: the same call, with the lock removed and the directory claimed, must still come back with a run, or a refusal that fired for every caller would pass this test and break the app.
+Its control is half of it, for `haltedMembers.test.ts`'s reason: the same call, with the lock removed and the directory claimed, must still come back with a run, or a refusal that fired for every caller would pass this test and break the app. The control also reads back the lock the claim wrote and pins its `hostname` to `os.hostname()` and its `bootId` to the kernel's, because `lockVerdict`'s equal-pid rule is only as good as what was written: `$HOSTNAME`, which the image sets to `0.0.0.0` in every container, would type-check, pass every pure case in `serverLock.test.ts` and hand every container one identity.
 
 Its second case is the other ending — the directory taken while this server is up — and it drives the real `heartbeat`, because the fault is that the beat *wrote* rather than that it decided wrongly: the assertions are that the stranger's `ownerId` is still in the file afterwards and that the writer gates have flipped, neither of which any pure function can be asked about.
 

@@ -207,6 +207,19 @@
   `landRun` should still say it "could not be rolled back" — read from the
   code, not driven through `landRun`, and filed rather than fixed.
 
+- **A lock carrying our own pid is claimed outright only from this host,
+  2026-12-03**, on `4a0707ea` plus the change. Against the unfixed module the
+  new `serverLock.test.ts` and `dataDirClaim.test.ts` cases failed 7 of 33,
+  the cross-container verdict answering `claim` where `observe` is wanted; with
+  the fix 33 of 33 pass, and the same-container restart case passes both
+  ways. In this container `$HOSTNAME` read `0.0.0.0` and `os.hostname()` the
+  container's id, `3ebe2d68cb0d`, and `/proc/sys/kernel/random/boot_id` was
+  readable. The container's own server was pid 6, `next-server (v15.5.24)`.
+  A sandboxed Bash call here was pid 2 in its own namespace, with `/proc/1`
+  the container's tini, so that nested namespace shares both fields.
+  Caveat: that a restarted container keeps its hostname is Docker's documented
+  behaviour, not something run here.
+
 ## Not yet verified by hand
 
 - **The `chat_proposals` rebuild on a real upgraded volume**, in a running
@@ -263,3 +276,18 @@
   `git status` there clean and no `.git/MERGE_HEAD`; remove the file, press
   Land again, and it should land. A lock left by a merge cut off at shutdown,
   the open item above, would now be named by the same refusal.
+
+- **Two containers from the image on one live volume (2026-12-03).** The
+  verdicts are unit-tested and the identity a claim writes is pinned, but no
+  second container has been started against a live one, so whether their
+  servers really share a pid, and what the second then does, has not been
+  seen. Settle: with `docker compose up -d` running, start a second container
+  on the same volume with `docker compose run -d --rm --name uf-m7-second
+  usagefoundry`, wait for it to boot, then `docker exec uf-m7-second curl -s
+  -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/health` should print
+  503. `docker compose exec usagefoundry cat /data/server.lock` should still
+  show the first container's `hostname` and `ownerId`, and `docker compose logs
+  usagefoundry | grep 'Lost this data directory'` should print nothing. The
+  case only exercises the equal-pid rule if the lock's `pid` equals the second
+  server's own, read with `docker exec uf-m7-second sh -c 'grep -l
+  ^next-server /proc/[0-9]*/cmdline'`. Then `docker stop uf-m7-second`.

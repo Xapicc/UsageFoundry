@@ -538,9 +538,9 @@ describe("shutting down without owning the data directory", () => {
       .get("owners-live-run");
     const eventsBefore = runEvents("owners-live-run").events.length;
 
-    // `process.ppid` because it is alive and can never be our own pid — which
-    // `lockVerdict` reads as this server's predecessor across a restart and
-    // claims outright.
+    // `process.ppid` because it is alive and can never be our own pid, which
+    // `lockVerdict` never reads as a live owner: it claims it as this server's
+    // predecessor, or watches it and then claims.
     fs.writeFileSync(
       lockFile,
       JSON.stringify({
