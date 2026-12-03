@@ -7129,6 +7129,86 @@ export function signalTree(
 }
 
 /**
+ * Whether anything is still in the process group `pgid` leads.
+ *
+ * Asked of the group rather than of the leader, because the leader is the one
+ * member whose death says nothing: a CLI that exits on `SIGINT` leaves behind
+ * every build, server or backgrounded shell that ignored it, and those are what
+ * write in the working tree. `EPERM` is a member this process may not signal,
+ * which is still a member. False for no group at all — `killProcessGroup` off,
+ * or Windows — where `-pgid` names nothing and the leader is all there is.
+ */
+function groupAlive(pgid: number | undefined): boolean {
+  if (pgid === undefined || process.platform === "win32") return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** How long each rung of `sweepProcessGroup` waits for the group to empty. */
+const GROUP_SWEEP_GRACE_MS = 2_000;
+
+/**
+ * End whatever is left in a finished cycle's process group, and say whether
+ * anything was and whether it outlived a `SIGKILL`.
+ *
+ * `SIGTERM` first, so a dev server or test runner the agent backgrounded gets
+ * to remove its own lock and pid files from the tree, then `SIGKILL`. Each rung
+ * polls rather than sleeping its whole grace, so a group that is already empty
+ * — every ordinary cycle — costs one `kill(0)`. Bounded, because the caller
+ * holds the run's folder until this returns, and a process in uninterruptible
+ * sleep outlives every signal there is: that case is reported, not waited out.
+ */
+async function sweepProcessGroup(
+  pgid: number,
+): Promise<{ found: boolean; survived: boolean }> {
+  const goneWithin = async (ms: number): Promise<boolean> => {
+    for (const until = Date.now() + ms; Date.now() < until; ) {
+      if (!groupAlive(pgid)) return true;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return !groupAlive(pgid);
+  };
+  const signal = (sig: NodeJS.Signals) => {
+    try {
+      process.kill(-pgid, sig);
+    } catch {
+      /* emptied between the test and the signal */
+    }
+  };
+  if (!groupAlive(pgid)) return { found: false, survived: false };
+  signal("SIGTERM");
+  if (await goneWithin(GROUP_SWEEP_GRACE_MS)) return { found: true, survived: false };
+  signal("SIGKILL");
+  return { found: true, survived: !(await goneWithin(GROUP_SWEEP_GRACE_MS)) };
+}
+
+/**
+ * Say, on the run's log, that a line of a cycle's stdout could not be read.
+ *
+ * The line is skipped and the rest of the stream is still read. Never silent,
+ * since a skipped `result` is a cycle that reports no cost. If the log itself
+ * is what threw (`emit` writes a row and calls every subscriber), the server's
+ * own output gets the sentence instead.
+ */
+function reportUnreadLine(runId: string, line: string, err: unknown): void {
+  const message =
+    "A line of this work cycle's output could not be read and was skipped " +
+    `(${err instanceof Error ? err.message : String(err)}); the lines after it were still read.`;
+  try {
+    log(runId, message, { unreadLine: line.slice(0, 2_000) });
+  } catch (logErr) {
+    console.error(
+      `[run ${runId}] ${message} Writing that to the run's log failed too: ` +
+        `${logErr instanceof Error ? logErr.message : String(logErr)}`,
+    );
+  }
+}
+
+/**
  * Every directory this argv grants the child beyond its working one.
  *
  * Read off the argv rather than passed in, so that a flag added to
@@ -7555,6 +7635,7 @@ export function runIteration(
       },
       adapter === PI_ADAPTER ? (piDeniedEnv ?? []) : null,
     );
+    const ownGroup = getSettings().killProcessGroup && process.platform !== "win32";
     const child: AgentProcess = spawn(launcher.command, [...launcher.args, ...args], {
       cwd,
       env,
@@ -7568,7 +7649,7 @@ export function runIteration(
       // tree; a signal aimed at the CLI alone leaves them running and writing
       // into a directory this run is about to resume into or hand off. Windows
       // has no process groups to signal, and `process.kill(-pid)` throws there.
-      detached: getSettings().killProcessGroup && process.platform !== "win32",
+      detached: ownGroup,
     });
 
     // The largest child this container starts, and the one whose death costs
@@ -7612,18 +7693,30 @@ export function runIteration(
 
     let stdoutBuf = "";
 
+    // One line, read by the adapter's parser, and a throw is that line's alone:
+    // `reportUnreadLine` says so on the log, and the lines after it are read.
+    // Without the catch a throw left the `data` handler with the rest of its
+    // chunk unread and escaped into the process.
+    const readLine = (raw: string) => {
+      const line = raw.trim();
+      if (!line) return;
+      result.stdoutLines += 1;
+      try {
+        adapter.parseLine(runId, line, result, onSession);
+      } catch (err) {
+        reportUnreadLine(runId, line, err);
+      }
+    };
+
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       lastOutputAt = Date.now();
       stdoutBuf += chunk;
       let nl: number;
       while ((nl = stdoutBuf.indexOf("\n")) !== -1) {
-        const line = stdoutBuf.slice(0, nl).trim();
+        const line = stdoutBuf.slice(0, nl);
         stdoutBuf = stdoutBuf.slice(nl + 1);
-        if (line) {
-          result.stdoutLines += 1;
-          adapter.parseLine(runId, line, result, onSession);
-        }
+        readLine(line);
       }
     });
 
@@ -7663,11 +7756,17 @@ export function runIteration(
       // not there is still a child to signal, so a watchdog that fired after
       // the cycle had returned would stop a run whose cycle finished normally.
       if (silenceTimer) clearTimeout(silenceTimer);
-      procs.delete(runId);
-      if (stdoutBuf.trim()) {
-        result.stdoutLines += 1;
-        adapter.parseLine(runId, stdoutBuf.trim(), result, onSession);
-      }
+      // Whatever still holds the pipes is not the CLI, which has exited: it is
+      // a process the cycle left behind. Nothing it prints is this cycle's
+      // report, and read on past here it would land in `result` while the run
+      // loop is reading it, and in the log of whatever cycle comes next.
+      child.stdout.destroy();
+      child.stderr.destroy();
+      // Split rather than read whole: it is one line after a well-formed
+      // stream, but whatever is left here is read line by line all the same,
+      // since a buffer read as one line loses every event in it.
+      for (const line of stdoutBuf.split("\n")) readLine(line);
+      stdoutBuf = "";
       // Whatever the child was inside, it is not inside it any more. A cycle
       // killed mid-call never sends the result that would have cleared it, so
       // without this the run page would keep counting up against a tool whose
@@ -7684,6 +7783,12 @@ export function runIteration(
       // ladder reaches one. Started here and awaited where this function
       // settles, because the run's folder is handed on the moment it does.
       const piSweep = piMark === null ? null : killPiCycleLeftovers(piMark);
+      // The same for every adapter, by the group the cycle was spawned into:
+      // the CLI exiting, on its own or on a Stop's `SIGINT`, ends nothing it
+      // started, and the run's folder and slot are handed on when this
+      // settles. Awaited there for the Pi sweep's reason. No group, no sweep:
+      // with `killProcessGroup` off the cycle shares the server's.
+      const groupSweep = ownGroup && child.pid !== undefined ? sweepProcessGroup(child.pid) : null;
       result.exitCode = code ?? -1;
       // The last message the CLI wrote, for a CLI that was asked to write one.
       // It outranks whatever the stream reported for the same reason `buildArgs`
@@ -7726,28 +7831,42 @@ export function runIteration(
       for (const problem of swept.problems) {
         log(runId, `Could not remove a file the sandbox left behind: ${problem}`);
       }
-      if (piSweep === null) {
-        resolve(result);
-        return;
-      }
-      const settleAfterSweep = async () => {
-        const sweep = await piSweep;
-        if (sweep.killed.length > 0) {
-          log(
-            runId,
-            `Stopped ${sweep.killed.length} process${sweep.killed.length === 1 ? "" : "es"} this work cycle's commands left running after Pi exited, so nothing of the cycle is still writing in ${cwd}.`,
-            { piCycleLeftovers: sweep.killed },
-          );
+      const settleAfterSweeps = async () => {
+        try {
+          const group = groupSweep === null ? null : await groupSweep;
+          if (group?.found) {
+            log(
+              runId,
+              group.survived
+                ? `Something this work cycle started was still running after its CLI exited and is still running after a SIGKILL to its process group (${child.pid}), so it may still be writing in ${cwd}.`
+                : `Stopped what this work cycle left running in its process group (${child.pid}) after its CLI exited, so nothing of the cycle is still writing in ${cwd}.`,
+            );
+          }
+          if (piSweep === null) return;
+          const sweep = await piSweep;
+          if (sweep.killed.length > 0) {
+            log(
+              runId,
+              `Stopped ${sweep.killed.length} process${sweep.killed.length === 1 ? "" : "es"} this work cycle's commands left running after Pi exited, so nothing of the cycle is still writing in ${cwd}.`,
+              { piCycleLeftovers: sweep.killed },
+            );
+          }
+          if (sweep.problem !== null) {
+            log(
+              runId,
+              `Could not look for processes this work cycle left running (${sweep.problem}), so a command it started may still be writing in ${cwd}.`,
+            );
+          }
+        } finally {
+          // Unregistered only now, so a Stop, a guard or the shutdown's last
+          // sweep landing while the group is being emptied still finds this
+          // cycle and signals what is left of it. In a `finally` so a log
+          // write that throws cannot leave the cycle unsettled for ever.
+          procs.delete(runId);
+          resolve(result);
         }
-        if (sweep.problem !== null) {
-          log(
-            runId,
-            `Could not look for processes this work cycle left running (${sweep.problem}), so a command it started may still be writing in ${cwd}.`,
-          );
-        }
-        resolve(result);
       };
-      void settleAfterSweep();
+      void settleAfterSweeps();
     };
 
     // `close` is preferred because it means stdout has been fully drained, but
@@ -7755,7 +7874,8 @@ export function runIteration(
     // hold those. A killed agent that leaves a grandchild behind would never
     // close, and the run would hold its folder until the next restart. `exit`
     // is the guarantee; the grace period is only there to let a normal exit
-    // flush its last line through `close`.
+    // flush its last line through `close`. `finish` then ends the grandchild
+    // with the rest of the group, and closes the pipes it was holding.
     child.on("exit", (code) => {
       setTimeout(() => finish(code), 2_000).unref?.();
     });
@@ -11356,15 +11476,20 @@ function interruptRun(id: string, it: Interrupt): "signalled" | "cancelled" {
   // unhandled SIGINT terminates by default, so trying it costs only the three
   // seconds before the ladder escalates.
   //
-  // Each step tests whether the child is still registered — `finish` removes it
-  // — and deliberately not `child.killed`, which only records that a signal was
+  // Each later step asks whether anything of the cycle is left: its process
+  // group, or the child while it is registered, which is all there is to ask
+  // of when `killProcessGroup` is off. Not the CLI alone, which is what a
+  // registration that ended at the CLI's exit used to answer — a CLI that
+  // exits on the SIGINT leaves whatever ignored it running in the tree. And
+  // deliberately not `child.killed`, which only records that a signal was
   // *sent* and is already true, so including it meant SIGKILL was never reached.
+  const left = () => procs.get(id) === child || groupAlive(child.pid);
   signalTree(child, "SIGINT");
   setTimeout(() => {
-    if (procs.get(id) === child) signalTree(child, "SIGTERM");
+    if (left()) signalTree(child, "SIGTERM");
   }, 3_000).unref?.();
   setTimeout(() => {
-    if (procs.get(id) === child) signalTree(child, "SIGKILL");
+    if (left()) signalTree(child, "SIGKILL");
   }, 8_000).unref?.();
   return "signalled";
 }
@@ -13289,7 +13414,7 @@ export async function shutdownRuns(
   //
   // Which of the two each row was is recorded here, before the signal, because
   // nothing after it can tell: both end `stopped` with the same reason, and the
-  // child is gone from `procs` the moment it closes. `cycleCutByRestart` reads
+  // child is gone from `procs` the moment its cycle settles. `cycleCutByRestart` reads
   // it to decide whether a pick-up is told its last cycle was cut off.
   //
   // `restart_closed` is deliberately not written here. Interrupting a row does
