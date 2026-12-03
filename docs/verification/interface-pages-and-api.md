@@ -177,6 +177,19 @@ What `npm run smoke-pages` has drawn of the dashboard (`/`) is in
   rendered, and the console was clean. **Caveat:** a 30-day install keeps up to
   48 blocks, so the saving there is larger than this sample's 12 rows show.
 
+- **The Settings page's own Save passes the type-checked `PUT /api/settings`,
+  2026-12-03** (branch `uf/usagefoundry-721638d11c0b-29-fa797266`, commit
+  "Type-check PUT /api/settings and refuse unknown keys"). The standalone build
+  was served against a throwaway `DATA_DIR` and a `CLAUDE_BIN` that cannot
+  spawn. In headless Chromium, `/settings` was loaded, its *Include sidechains*
+  and *Telemetry for runs* switches were clicked through the DOM, and Save was
+  pressed. The page's PUT carried 67 keys and answered 200, a later `GET`
+  showed both switches flipped (true→false, false→true), and the console was
+  clean. **Caveat:** one Save on a fresh install, two switches pressed; no text,
+  number, list or guard-set control was edited by hand. Those types, and a
+  stored blob holding a removed key, are covered only by
+  `src/app/api/settings/route.test.ts`.
+
 ## Not yet verified by hand
 
 - **No after-change payload from the 2026-08-23 pass has been read from a
