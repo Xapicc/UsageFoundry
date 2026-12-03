@@ -282,7 +282,7 @@ Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its ow
 
 | Test file | Also in |
 |---|---|
-| `src/app/api/mcp/route.test.ts` | [projects], [bodies], [harnesses] |
+| `src/app/api/mcp/route.test.ts` | [projects], [bodies], [harnesses], [refusals] |
 | `taskComments.test.ts` |  |
 | `taskDepGraph.test.ts` |  |
 | `taskDeps.test.ts` |  |

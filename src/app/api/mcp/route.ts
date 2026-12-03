@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import {
   listProposals,
   proposalDeps,
+  proposedTemplateEditOf,
   subjectForCapability,
   type CapabilitySubject,
 } from "../../../lib/chat";
@@ -900,6 +901,10 @@ async function callTool(
             // `list_past_proposals`' own terms: the chat that proposed a start
             // is the one asked how it went.
             ...(p.kind === "workflow-run" ? { workflowRun: proposedWorkflowRunOf(p) } : {}),
+            // A proposed rewrite of a template: which one, and the text before
+            // and after, whole for `workflowRun`'s reason — a model correcting
+            // the card with supersedes needs what it sent.
+            ...(p.kind === "template-edit" ? { templateEdit: proposedTemplateEditOf(p) } : {}),
             ...proposedStartOutcome(p),
             dependsOn: proposalDeps(p).map((d) => `${d.specId} (${d.edge})`),
             // By proposalId in both directions, never by label: a replacement
