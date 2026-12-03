@@ -1,4 +1,4 @@
-# Verification: Security and sandboxing — which browser requests the session cookie authorises
+# Verification: Security and sandboxing — which browser requests the session cookie authorises, and which images a page may load
 
 [← Verification index](../verification.md)
 
@@ -20,6 +20,26 @@
   bearer read afterwards listed only the own-page task. Caveat: not run through
   `docker compose` or a reverse proxy.
 
+- **A model-written remote image is a link and fetches nothing, and
+  `img-src 'self' data:` breaks no page, in Chromium against the standalone
+  bundle, 2026-12-03.** The commit adding `imageSource` and the header, on
+  `4a0707ea`; `npm run build`'s `server.js` on `127.0.0.1:39517` with a scratch
+  `DATA_DIR` and a token, global Playwright's Chromium sending it as a bearer.
+  Every response carried `frame-ancestors 'none'; img-src 'self' data:`.
+  Images created on `/chat` by script: `/icon.svg` and a `data:image/gif`
+  loaded, and `https://example.com/p.png?d=secret` was refused with a
+  `securitypolicyviolation` event and a console error, so a policy too tight
+  for something a page draws shows up in `npm run smoke-pages`, which fails on
+  one. `/knowledge` with its note route answered by a fixture whose body held
+  a same-origin, a `data:` and two remote `![](…)`: the first two were drawn
+  and loaded — the same-origin one only after hydration, as designed — the
+  remote two were their alt text and a link, and the page requested nothing
+  off its origin. `npm run smoke-pages` then passed 144 of 144 loads.
+  **Caveat:** signed out, `/icon.svg` is a 307 to `http://localhost:…/login`,
+  another origin when the page is on `127.0.0.1`, so the policy refuses that
+  redirect where before it fetched a login page as an image; `/login` logged no
+  console error over either host.
+
 ## Not yet verified by hand
 
 - **A reverse proxy at `UF_PUBLIC_URL` that rewrites `Host`, and browsers
@@ -31,3 +51,12 @@
   name so no `Sec-Fetch-Site` is sent. Set `UF_PUBLIC_URL` to that URL, sign in
   through it and save Settings, then repeat with `UF_PUBLIC_URL` blank and
   expect a 403 on the save.
+
+- **A remote image in a real chat turn or work-cycle report, and
+  `img-src` in browsers other than Chromium.** The renderer was seen on the
+  knowledge page through a fixture; the chat and run pages render the same
+  component and were reached only by `Markdown.test.tsx`. Settle: ask the
+  chat to reply with `![x](https://example.com/x.png?d=1)` in Firefox and
+  Safari, and expect the alt text and a link, no request to `example.com` in
+  the network panel, and the policy's violation in the console if the
+  renderer is bypassed.
