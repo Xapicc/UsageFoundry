@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, afterEach, before, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { runLoopsEnded } from "../../../../../lib/runLoopsEnded";
 import type { ProposalInput } from "../../../../../lib/chat";
 import type { BudgetPolicy } from "../../../../../lib/budget";
@@ -146,6 +146,52 @@ after(async () => {
   await runLoopsEnded();
   delete process.env.WORKSPACE_ROOTS;
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe("POST /api/chat/[id]/proposals — a local model the server does not serve", () => {
+  const realFetch = globalThis.fetch;
+  let asked: string[];
+
+  before(async () => {
+    const { saveLocalSignIn } = await import("../../../../../lib/localProvider");
+    saveLocalSignIn({ baseUrl: "http://local.invalid:1", token: null, model: "old-weights", contextTokens: null });
+  });
+  beforeEach(() => {
+    asked = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      asked.push(String(url));
+      return new Response(JSON.stringify({ data: [{ id: "new-weights" }] }), { status: 200 });
+    }) as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  it("refuses a pending local run with the ids the server serves, and leaves it pending", async () => {
+    const { chatId, id } = propose({ provider: "local" });
+    const answer = await approve(chatId, [id]);
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+    assert.equal(answer.status, 400, reason);
+    assert.match(String(answer.body.error), /does not serve old-weights; it serves: new-weights/, reason);
+    assert.equal(statusOf(id), "pending", reason);
+    assert.equal(runsFor(id), 0, reason);
+  });
+
+  it("asks the server nothing for a click with no local run in it", async () => {
+    const { chatId, id } = propose();
+    const answer = await approve(chatId, [id]);
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.deepEqual(asked, []);
+  });
+
+  it("asks the server nothing about a local proposal that was already decided", async () => {
+    const { chatId, id } = propose({ provider: "local" });
+    const { db } = await import("../../../../../lib/db");
+    db().prepare("UPDATE chat_proposals SET status = 'approved' WHERE id = ?").run(id);
+    const answer = await approve(chatId, [id]);
+    assert.deepEqual(asked, [], `answered ${answer.status} ${JSON.stringify(answer.body)}`);
+    assert.doesNotMatch(String(answer.body.error ?? ""), /does not serve/);
+  });
 });
 
 describe("POST /api/chat/[id]/proposals — a fraction guard with nothing to read", () => {

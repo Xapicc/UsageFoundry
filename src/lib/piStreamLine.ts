@@ -97,10 +97,11 @@ function handlePiStreamLine(
       if (message.role !== "assistant") return;
       const usage = (message.usage ?? {}) as Record<string, unknown>;
       const n = (v: unknown) => (typeof v === "number" ? v : 0);
-      // The four fields a request is billed in, as the Claude parser sums them.
-      // `reasoning` is already inside `output` (Pi's message-types.md), and
-      // `totalTokens` is these four, so neither is added.
-      acc.tokens += n(usage.input) + n(usage.output) + n(usage.cacheRead) + n(usage.cacheWrite);
+      // Tokens placed, each counted once: `cacheRead` is the same token read
+      // again and was about 95% of this sum, which made `maxRunTokens` useless
+      // for a local run (metering/attribution.md, "tokens placed"). `reasoning`
+      // is already inside `output` (Pi's message-types.md), so it is not added.
+      acc.tokens += n(usage.input) + n(usage.output) + n(usage.cacheWrite);
       // The resident window of this turn, last one wins: `startsFresh` asks what
       // resuming would cost, which is the state the last turn left.
       const window = n(usage.input) + n(usage.cacheRead) + n(usage.cacheWrite);

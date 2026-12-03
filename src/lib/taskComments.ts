@@ -375,6 +375,36 @@ export function listTaskComments(taskId: string, limit: number): TaskCommentThre
 }
 
 /**
+ * The newest `limit` notes on one task that the operator wrote or one of
+ * `runIds` did, oldest first.
+ *
+ * The filter is in the query, ahead of the limit, because the review's board
+ * record wants the operator's decision and the chain's own words: taking the
+ * newest fifty of the whole thread and filtering afterwards loses a decision
+ * that fifty later notes from other runs have pushed past the cap, and the
+ * reviewer is then told the board holds none.
+ */
+export function listOperatorAndRunComments(
+  taskId: string,
+  runIds: readonly string[],
+  limit: number,
+): TaskComment[] {
+  const capped = Math.max(0, Math.floor(limit) || 0);
+  if (capped === 0) return [];
+  const marks = runIds.map(() => "?").join(", ");
+  const rows = db()
+    .prepare(
+      `SELECT ${COLUMNS} FROM task_comments
+        WHERE task_id = ?
+          AND (author = 'operator'${runIds.length > 0 ? ` OR author_run_id IN (${marks})` : ""})
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT ?`,
+    )
+    .all(taskId, ...runIds, capped) as TaskCommentRow[];
+  return rows.reverse().map(rowToTaskComment);
+}
+
+/**
  * How many notes each of these tasks carries, in one query rather than one each.
  *
  * `runLinksForTasks`' shape and its reason: a board request answers up to

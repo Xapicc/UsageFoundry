@@ -219,7 +219,8 @@ const TOOLS: readonly OperatorTool[] = [
     description:
       "Start a run: a headless, billed agent working in a mounted folder. It is admitted or queued at once and works on in the background; poll get_run. " +
       "Limits left out of budget take the install's defaults; one with neither maxIterations (work cycles) nor maxDurationMinutes is refused. " +
-      "Runs default to the install's permission mode, which writes files.",
+      "Runs default to the install's permission mode, which writes files. " +
+      "A local run reads its own tasks with get_my_task; it has no get_task.",
     inputSchema: schema(
       {
         prompt: { type: "string", description: "The task the agent is given." },

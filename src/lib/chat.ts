@@ -391,6 +391,7 @@ export {
   answerMessage,
   approveProposal,
   approveRunBatch,
+  localModelRefusal,
   approvalGuardWindows,
   chatOwnsRun,
   composeTask,

@@ -23,7 +23,7 @@ import { chatGuards, narrowGuards, type RunGuards } from "./settings";
 import { dataDirRefusal } from "./serverLock";
 import { installBudgetRefusal } from "./installBudget";
 import { isJsonObject } from "./http";
-import { getLocalSignIn } from "./localProvider";
+import { checkLocalModelServed, getLocalSignIn } from "./localProvider";
 import { getTemplate, type RunTemplate } from "./templates";
 import type { RunProviderDTO } from "./apiTypes";
 import {
@@ -1683,6 +1683,33 @@ export function approvalGuardWindows(
     }
   }
   return [...needed];
+}
+
+/**
+ * Why a click that starts a local run is refused: the server no longer serves
+ * the sign-in's model, or cannot be reached. A server that is up but slow to
+ * list is not refused (`checkLocalModelServed`).
+ *
+ * Asked by the route ahead of `approveRunBatch`, for `approvalGuardWindows`'
+ * reason — `approveProposal` awaits nothing. Refused whole and the proposals
+ * left pending, as a signed-out click is, because restarting the server or
+ * signing in again clears it. Signed out is not this function's to say.
+ */
+export async function localModelRefusal(
+  chatId: string,
+  ids: readonly string[],
+): Promise<string | null> {
+  const wanted = new Set(ids);
+  // Pending only: a proposal already decided is answered by the route's own
+  // "already decided" note, and asking the server about it would refuse a click
+  // that does nothing, after up to the list's whole timeout.
+  const wantsLocal = pendingProposals(chatId).some((proposal) => {
+    if (!wanted.has(proposal.id) || proposal.kind !== "run") return false;
+    const plan = planFor(proposal);
+    return plan.ok && plan.input.provider === "local";
+  });
+  const signIn = wantsLocal ? getLocalSignIn() : null;
+  return signIn ? checkLocalModelServed(signIn, signIn.model) : null;
 }
 
 /**

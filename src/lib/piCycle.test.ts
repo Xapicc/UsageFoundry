@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { before, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 
 /**
  * A local cycle's Pi, everything this app builds around it. Every function here
@@ -146,6 +146,31 @@ describe("piInstructions", () => {
     const skipped = mod.piInstructions(null, rules, ["python.md"]);
     assert.doesNotMatch(skipped, /Use uv|python\.md/);
     assert.match(skipped, /Be brief\./);
+  });
+});
+
+describe("piInstructions and HTML comments", () => {
+  it("drops an installer's comment from a rule, keeps the text around it, and keeps its own marker", () => {
+    const text = mod.piInstructions(null, [
+      { name: "ui.md", text: "Before.\n\n<!-- Copied into:\n  a/CLAUDE.md\n  b/CLAUDE.md\n-->\nAfter. <!-- inline --> Tail." },
+    ]);
+    assert.deepEqual(text.match(/<!--.*?-->/gs), ["<!-- rules/ui.md -->"]);
+    assert.doesNotMatch(text, /Copied into|inline/);
+    assert.match(text, /Before\.\n\n\nAfter\.\s+Tail\./);
+    assert.equal(mod.piInstructions(null, [{ name: "only.md", text: "<!-- all provenance -->" }]), "");
+  });
+
+  it("keeps a comment a rule shows in a fenced block or an inline code span", () => {
+    const text = mod.piInstructions(null, [
+      {
+        name: "html.md",
+        text: "Write `<!-- TODO -->` for notes.\n\n```html\n<!-- keep me -->\n<p>x</p>\n```\n<!-- drop me -->\nAfter.",
+      },
+    ]);
+    assert.match(text, /`<!-- TODO -->`/);
+    assert.match(text, /```html\n<!-- keep me -->\n<p>x<\/p>\n```/);
+    assert.doesNotMatch(text, /drop me/);
+    assert.match(text, /After\./);
   });
 });
 
@@ -296,6 +321,81 @@ describe("keeping a command's output", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the closest match of a failed edit", () => {
+  const hintFor = (oldText: string, fileText: string) =>
+    (new Function(`${mod.PI_EDIT_HINT_SOURCE}\nreturn editHint;`)() as (o: string, f: string, label: string) => string | null)(
+      oldText, fileText, "src/a.ts",
+    );
+  const file = "function a() {\n  const x = 1;\n  return x;\n}\n\nfunction b() {\n  return 2;\n}\n";
+
+  it("shows the real lines and the first difference when only the indentation was wrong", () => {
+    const hint = hintFor("function b() {\n    return 2;\n}", file)!;
+    assert.match(hint, /^Closest match in src\/a\.ts lines 6-8 \(actual file text\):\n6: function b\(\) \{\n7:   return 2;\n8: \}/);
+    assert.match(hint, /oldText: "    return 2;"\n  file:    "  return 2;"/);
+  });
+
+  it("finds a line with a typo in it", () => {
+    const hint = hintFor("  const x = 12;", file)!;
+    assert.match(hint, /lines 2-2/);
+    assert.match(hint, /oldText: "  const x = 12;"\n  file:    "  const x = 1;"/);
+  });
+
+  it("anchors on the first line when the rest of the block has changed", () => {
+    const block = "function b() {\n  one();\n  two();\n}\n";
+    assert.match(hintFor("function b() {\n  zzzzzzzzzz();\n  qqqqqqqqqqq();\n  wwwwwwwww();", block)!, /lines 1-4 /);
+  });
+
+  it("says nothing when no region is alike, and caps what it shows", () => {
+    assert.equal(hintFor("zzzz\nqqqq", file), null);
+    const long = Array.from({ length: 30 }, (_, i) => "line number " + i).join("\n");
+    const hint = hintFor(long.replace("line number 3", "line number 33"), long)!;
+    assert.equal(hint.split("\n").filter((l) => /^\d+: /.test(l)).length, 12);
+  });
+
+  describe("in the gate extension", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "uf-edit-hint-"));
+    after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    type Result = { content: { type: string; text: string }[] } | undefined;
+    const handlers: ((event: unknown) => Result)[] = [];
+    before(() => {
+      const source = mod.piGateExtensionSource([], null).replace("export default function (pi)", "return function (pi)");
+      (new Function(source)() as (pi: unknown) => void)({
+        on: (name: string, handler: (event: unknown) => Result) => {
+          if (name === "tool_result") handlers.push(handler);
+        },
+      });
+    });
+    const run = (event: Record<string, unknown>) => {
+      for (const handler of handlers) {
+        const result = handler(event);
+        if (result) return result;
+      }
+      return undefined;
+    };
+    const failed = (input: Record<string, unknown>, message = "Could not find edits[0] in a.ts.") => ({
+      toolName: "edit", isError: true, toolCallId: "c1", input, content: [{ type: "text", text: message }],
+    });
+
+    it("appends the hint to the original error, for a file and for either input shape", () => {
+      fs.writeFileSync(path.join(dir, "a.ts"), "alpha();\n  beta();\ngamma();\n");
+      const a = path.join(dir, "a.ts");
+      const many = run(failed({ path: a, edits: [{ oldText: "x" }, { oldText: "beta();" }] }, "Could not find edits[1] in a.ts."))!;
+      assert.equal(many.content[0].text, "Could not find edits[1] in a.ts.");
+      assert.match(many.content[1].text, /lines 2-2/);
+      const single = run(failed({ path: a, oldText: "beta()" }, "Could not find the exact text in a.ts."))!;
+      assert.match(single.content[1].text, /2:   beta\(\);/);
+    });
+
+    it("leaves a result alone when the file is missing, nothing is alike, or it is not a failed edit", () => {
+      assert.equal(run(failed({ path: path.join(dir, "missing.ts"), edits: [{ oldText: "beta();" }] })), undefined);
+      assert.equal(run(failed({ path: path.join(dir, "a.ts"), edits: [{ oldText: "zzzzzz" }] })), undefined);
+      assert.equal(run({ ...failed({ path: path.join(dir, "a.ts"), edits: [{ oldText: "beta();" }] }), isError: false }), undefined);
+      assert.equal(run({ ...failed({ path: path.join(dir, "a.ts"), edits: [{ oldText: "beta();" }] }), toolName: "write" }), undefined);
+      assert.equal(run(failed({ path: path.join(dir, "a.ts"), edits: [{ oldText: "beta();" }] }, "Permission denied")), undefined);
+    });
   });
 });
 
@@ -476,8 +576,14 @@ describe("piCycleEnv", () => {
       },
       ["AWS_SECRET"],
     );
-    assert.deepEqual(Object.keys(env).sort(), ["GH_TOKEN", "NODE_ENV", "PATH", "PI_OFFLINE"]);
+    assert.deepEqual(Object.keys(env).sort(), ["GH_TOKEN", "NODE_ENV", "PATH", "PI_OFFLINE", "npm_config_include"]);
     assert.equal(env.PI_OFFLINE, "1");
+  });
+
+  it("makes a plain npm install bring devDependencies without changing NODE_ENV", () => {
+    const env = mod.piCycleEnv({ NODE_ENV: "production" });
+    assert.equal(env.npm_config_include, "dev");
+    assert.equal(env.NODE_ENV, "production");
   });
 
   it("keeps the mark the cycle's leftovers are found by", () => {

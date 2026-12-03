@@ -10488,7 +10488,7 @@ describe("handlePiStreamLine", () => {
     assert.deepEqual(sessions, [header.id]);
   });
 
-  it("sums the four billed fields of every assistant turn and keeps the last turn's window", () => {
+  it("counts what was placed in every assistant turn, never a cache read, and keeps the last turn's window", () => {
     const { acc } = run([
       header,
       { type: "message_end", message: { role: "user", content: "hi" } },
@@ -10496,8 +10496,14 @@ describe("handlePiStreamLine", () => {
       assistant("one", usage(1000, 50, 8000)),
       assistant("two", usage(300, 20, 2000)),
     ]);
-    assert.equal(acc.tokens, 1000 + 50 + 8000 + 300 + 20 + 2000);
+    assert.equal(acc.tokens, 1000 + 50 + 300 + 20);
     assert.equal(acc.contextTokens, 2300);
+  });
+
+  it("meters a mostly cached turn by its uncached input and output, with the window still whole", () => {
+    const { acc } = run([header, assistant("x", usage(1000, 500, 90_000))]);
+    assert.equal(acc.tokens, 1500);
+    assert.equal(acc.contextTokens, 91_000);
   });
 
   it("writes each completed text once, and no row per streamed delta", () => {

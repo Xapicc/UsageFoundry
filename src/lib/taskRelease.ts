@@ -27,12 +27,17 @@ import { getTask, updateTask, type Task, type TaskWriteResult } from "./tasks";
  * note on any open task.
  */
 
-/** What the note says before the run's own words, so the thread can be read at a glance. */
-const RELEASED = "Released — this run could not finish the task and put it back as open.";
+/**
+ * What every release note opens with. `runGaveTasksBack` reads the thread by
+ * it, so this prefix is the contract: a run-authored note that begins with it
+ * is read as a release, and no other column marks one.
+ */
+export const RELEASE_NOTE_PREFIX = "Released";
+const RELEASED = `${RELEASE_NOTE_PREFIX} — this run could not finish the task and put it back as open.`;
 const RELEASED_FOR_OPERATOR =
-  "Released and marked operator-only — this needs something no run in this container has.";
+  `${RELEASE_NOTE_PREFIX} and marked operator-only — this needs something no run in this container has.`;
 const RELEASED_FOR_FRONTIER =
-  "Released and marked needs-frontier — a local model could not finish this.";
+  `${RELEASE_NOTE_PREFIX} and marked needs-frontier — a local model could not finish this.`;
 
 /**
  * Characters of a reason: whatever keeps the note it becomes inside
@@ -60,6 +65,46 @@ function releaseHeading(request: ReleaseRequest): string {
   if (request.operatorOnly) return RELEASED_FOR_OPERATOR;
   if (request.needsFrontier) return RELEASED_FOR_FRONTIER;
   return RELEASED;
+}
+
+/**
+ * Whether the run was started for tasks, holds none of them now, and gave at
+ * least one back itself.
+ *
+ * Read from the record rather than from what the agent said, for the reason
+ * `stackWaitOf` is: the orchestrator ends a cycle on a token, and a run that
+ * gave its only task back and said neither token was otherwise continued to
+ * the cycle cap. "Holds none" is any `claimed_by_run_id` naming the run, a
+ * completed-and-held task included, so a run that finished one task and
+ * released another is not matched. The note must be the run's own, so an
+ * operator's release of a task from the run does not count.
+ *
+ * Only notes written in the run's current segment count. A pick-up
+ * (`reopenRun`) keeps the run id, its links and its notes but clears
+ * `started_at` and stamps `reopened_at`, so a release from before it would
+ * otherwise end the picked-up run at its first cycle that names no token. The
+ * floor is the later of the two, which is the pick-up for a run waiting to
+ * start again and the new start once it has one.
+ */
+export function runGaveTasksBack(runId: string): boolean {
+  const row = db()
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM run_tasks WHERE run_id = ?) AS linked,
+         (SELECT COUNT(*) FROM tasks WHERE claimed_by_run_id = ?) AS held,
+         (SELECT COUNT(*) FROM task_comments c
+            JOIN run_tasks rt ON rt.task_id = c.task_id AND rt.run_id = ?
+           WHERE c.author_run_id = ?
+             AND substr(c.body, 1, ?) = ?
+             AND c.created_at >= (SELECT MAX(COALESCE(reopened_at, 0), COALESCE(started_at, 0))
+                                    FROM runs WHERE id = ?)) AS released`,
+    )
+    .get(runId, runId, runId, runId, RELEASE_NOTE_PREFIX.length, RELEASE_NOTE_PREFIX, runId) as {
+    linked: number;
+    held: number;
+    released: number;
+  };
+  return row.linked > 0 && row.held === 0 && row.released > 0;
 }
 
 export type TaskReleaseResult =

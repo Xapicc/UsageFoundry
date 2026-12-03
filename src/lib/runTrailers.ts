@@ -346,3 +346,72 @@ export async function stampBranchCommits(opts: {
   }
   return { ok: true, stamped };
 }
+
+/** Hashes of this many characters or more, as a run quotes them in prose. */
+const QUOTED_HASH = /\b[0-9a-f]{7,40}\b/g;
+
+/** Distinct tokens looked up per report, so a report full of hex is not a loop of git children. */
+const REHASH_MAX_TOKENS = 20;
+
+/** The first distinct hash-shaped tokens of a report, at most `REHASH_MAX_TOKENS`. */
+export function quotedHashes(report: string): string[] {
+  return [...new Set(report.match(QUOTED_HASH) ?? [])].slice(0, REHASH_MAX_TOKENS);
+}
+
+/**
+ * The report with a note after each hash `resolve` knows a new value for.
+ *
+ * Added after the token, never in place of it, so the reviewer still reads what
+ * the run claimed. The stamp at a cycle's end gives every commit a new hash
+ * (see `stampBranchCommits`), so a hash a run quoted from its own `git log`
+ * is one the branch no longer has, and a reviewer told nothing calls the
+ * mismatch a defect.
+ */
+export function translateQuotedHashes(report: string, resolve: (token: string) => string | null): string {
+  const looked = new Set(quotedHashes(report));
+  return report.replace(QUOTED_HASH, (token) => {
+    const now = looked.has(token) ? resolve(token) : null;
+    return now ? `${token} [now ${now.slice(0, 7)}: the app re-hashed it when it added the UF-Run trailer]` : token;
+  });
+}
+
+const COMMIT_FACTS = "--format=%H%x1f%T%x1f%at%x1f%s";
+
+function commitFacts(line: string): { sha: string; tree: string; authored: string; subject: string } | null {
+  const [sha, tree, authored, ...subject] = line.split("\x1f");
+  return sha && tree && authored ? { sha, tree, authored, subject: subject.join("\x1f") } : null;
+}
+
+/**
+ * For each commit a report quotes that the stamp has since replaced, the commit
+ * on the branch that took its place: same tree, same author time, same subject.
+ *
+ * The stamp changes only a commit's message, so those three survive it and a
+ * match is not a guess. Anything that does not resolve — an object git has
+ * pruned, an ambiguous prefix, a hash that is a number — is left out, which
+ * leaves the report as the run wrote it.
+ */
+export async function rehashedCommits(
+  cwd: string,
+  report: string,
+  range: { base: string; tip: string },
+): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  const tokens = quotedHashes(report);
+  if (tokens.length === 0) return found;
+  const listed = await git(cwd, ["log", COMMIT_FACTS, "-n", String(STAMP_MAX_COMMITS), range.tip, "--not", range.base]);
+  if (!listed.ok) return found;
+  const onBranch = listed.stdout.split("\n").map(commitFacts).filter((c) => c !== null);
+  const bySha = new Set(onBranch.map((c) => c.sha));
+  for (const token of tokens) {
+    const known = await git(cwd, ["rev-parse", "--verify", "--quiet", `${token}^{commit}`]);
+    if (!known.ok || !known.stdout || bySha.has(known.stdout)) continue;
+    const ancestor = await git(cwd, ["merge-base", "--is-ancestor", known.stdout, range.tip]);
+    if (ancestor.code === 0) continue;
+    const old = await git(cwd, ["log", "-1", COMMIT_FACTS, known.stdout]);
+    const was = old.ok ? commitFacts(old.stdout) : null;
+    const now = was && onBranch.find((c) => c.tree === was.tree && c.authored === was.authored && c.subject === was.subject);
+    if (now) found.set(token, now.sha);
+  }
+  return found;
+}

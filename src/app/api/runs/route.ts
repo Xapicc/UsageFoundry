@@ -41,7 +41,7 @@ import {
 } from "../../../lib/settings";
 import { modelRefusal } from "../../../lib/modelCatalogue";
 import { codexGuardSnapshot } from "../../../lib/codexAccount";
-import { getLocalSignIn, parseLocalSignIn } from "../../../lib/localProvider";
+import { checkLocalModelServed, getLocalSignIn, parseLocalSignIn } from "../../../lib/localProvider";
 import { resolveAgentForRun, runAgentDTO } from "../../../lib/agents";
 import {
   ENFORCEMENT_MODES,
@@ -339,11 +339,18 @@ async function postHandler(req: Request) {
     // local server's models — but held
     // to the sign-in's own argv rule, and frozen onto the row so the run keeps
     // its model when the sign-in later names another.
+    const namedOnForm = model !== null;
     if (model) {
       const checked = parseLocalSignIn({ baseUrl: signIn.baseUrl, model });
       if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
     }
     model ??= signIn.model;
+    // Asked of the server at the door only: a run admitted for an id it no
+    // longer serves ends on a 404 in every cycle. Not asked in the orchestrator,
+    // where a refusal would fail review-fix and scheduled runs instead of
+    // letting them wait.
+    const notServed = await checkLocalModelServed(signIn, model, fetch, namedOnForm ? "form" : "sign-in");
+    if (notServed) return NextResponse.json({ error: notServed }, { status: 400 });
   } else if (provider === "codex") {
     const refusal = modelRefusal(getSettings().codexModelCatalogue, model, "codex");
     if (refusal) return NextResponse.json({ error: refusal }, { status: 400 });

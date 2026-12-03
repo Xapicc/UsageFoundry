@@ -40,6 +40,7 @@ import {
   createRun,
   currentSnapshot,
   dependencyCycle,
+  REVIEW_FIX_PRIORITY,
   describeFolder,
   edgeSatisfied,
   notNeededReason,
@@ -7274,6 +7275,7 @@ async function driveReviewItem(
         origin: instance.origin ?? "workflow",
         originRef: instance.originRef ?? instanceId,
         taskIds: handOver.map((h) => h.taskId),
+        priority: REVIEW_FIX_PRIORITY,
       });
     } catch (err) {
       restoreClaims(handOver);

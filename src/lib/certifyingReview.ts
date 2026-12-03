@@ -19,6 +19,7 @@ import {
   emitRunEvent,
   getRun,
   isShuttingDown,
+  REVIEW_FIX_PRIORITY,
   TERMINAL_STATUSES,
   type RunRow,
 } from "./orchestrator";
@@ -355,6 +356,7 @@ export async function sendBack(
       origin: SEND_BACK_ORIGIN,
       originRef: review.id,
       taskIds: handOver.map((h) => h.taskId),
+      priority: REVIEW_FIX_PRIORITY,
     });
   } catch (err) {
     restoreClaims(handOver);

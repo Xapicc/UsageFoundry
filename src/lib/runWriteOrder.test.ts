@@ -405,4 +405,13 @@ describe("a fleet pick-up reopens a batch written in one millisecond in write or
     );
     assert.deepEqual(pickedUp, ids);
   });
+
+  it("stores a priority given at creation, clamped, and leaves the default at 0", () => {
+    const plain = create("prio", "no priority");
+    const fix = create("prio", "fix round", { priority: orch.REVIEW_FIX_PRIORITY });
+    const wild = create("prio", "out of band", { priority: 10_000 });
+    assert.equal(orch.getRun(plain.id)!.priority, 0);
+    assert.equal(orch.getRun(fix.id)!.priority, orch.REVIEW_FIX_PRIORITY);
+    assert.equal(orch.getRun(wild.id)!.priority, orch.PRIORITY_MAX);
+  });
 });

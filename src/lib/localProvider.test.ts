@@ -141,6 +141,80 @@ describe("probeLocalEndpoint", () => {
   });
 });
 
+describe("checkLocalModelServed", () => {
+  const signIn = { baseUrl: "http://h:1234", token: null };
+  const listing = (ids: string[]) => JSON.stringify({ data: ids.map((id) => ({ id })) });
+  const answering = (status: number, body: string, seen?: { url?: string; auth?: string | null }) =>
+    (async (url: string | URL | Request, init?: RequestInit) => {
+      if (seen) {
+        seen.url = String(url);
+        seen.auth = new Headers(init?.headers).get("authorization");
+      }
+      return new Response(body, { status });
+    }) as typeof fetch;
+
+  it("passes a model the server lists, asked with the placeholder bearer", async () => {
+    const seen: { url?: string; auth?: string | null } = {};
+    assert.equal(await mod.checkLocalModelServed(signIn, "a", answering(200, listing(["a", "b"]), seen)), null);
+    assert.equal(seen.url, "http://h:1234/v1/models");
+    assert.equal(seen.auth, `Bearer ${mod.LOCAL_TOKEN_PLACEHOLDER}`);
+  });
+
+  it("names the ids the server does serve when the model is not among them", async () => {
+    const res = await mod.checkLocalModelServed(signIn, "old", answering(200, listing(["new-a", "new-b"])));
+    assert.match(res ?? "", /does not serve old; it serves: new-a, new-b\./);
+  });
+
+  it("says it serves no models for an empty list, and words the advice for where the model was named", async () => {
+    const empty = await mod.checkLocalModelServed(signIn, "a", answering(200, listing([])));
+    assert.match(empty ?? "", /does not serve a; it serves no models\. Sign in again under Settings/);
+    assert.doesNotMatch(empty ?? "", /serves: \./);
+    const form = await mod.checkLocalModelServed(signIn, "a", answering(200, listing(["b"])), "form");
+    assert.match(form ?? "", /it serves: b\. Pick one of the models it serves/);
+    assert.doesNotMatch(form ?? "", /Sign in again/);
+  });
+
+  it("names the network error when nothing answers", async () => {
+    const unreachable = (async () => {
+      throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    }) as typeof fetch;
+    assert.match((await mod.checkLocalModelServed(signIn, "a", unreachable)) ?? "", /Could not reach http:\/\/h:1234: ECONNREFUSED/);
+  });
+
+  it("does not refuse when the list does not arrive in time, and says so once", async () => {
+    const timedOut = (async () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    }) as typeof fetch;
+    const logged: string[] = [];
+    const error = console.error;
+    console.error = (message: string) => logged.push(message);
+    try {
+      assert.equal(await mod.checkLocalModelServed(signIn, "a", timedOut), null);
+    } finally {
+      console.error = error;
+    }
+    assert.equal(logged.length, 1);
+    assert.match(logged[0], /did not answer in 3000 ms; not checking that it serves a/);
+  });
+
+  it("reports a 502 from the proxy with its body", async () => {
+    const res = await mod.checkLocalModelServed(signIn, "a", answering(502, '{"error":{"type":"llcal_error"}}'));
+    assert.match(res ?? "", /answered 502: .*llcal_error/);
+  });
+
+  it("does not block a server that does not answer the list in the OpenAI shape", async () => {
+    const error = console.error;
+    console.error = () => {};
+    try {
+      assert.equal(await mod.checkLocalModelServed(signIn, "a", answering(200, "{}")), null);
+      assert.equal(await mod.checkLocalModelServed(signIn, "a", answering(200, "<html>")), null);
+      assert.equal(await mod.checkLocalModelServed(signIn, "a", answering(404, "nope")), null);
+    } finally {
+      console.error = error;
+    }
+  });
+});
+
 describe("cycleEffort", () => {
   const settings = { runEffort: "xhigh", localRunEffort: "medium" } as const;
 

@@ -8,6 +8,7 @@ import {
   approvalGuardWindows,
   approveRunBatch,
   decisionNote,
+  localModelRefusal,
   getChat,
   getProposal,
   pendingProposals,
@@ -99,6 +100,8 @@ async function postHandler(req: Request, ctx: Ctx) {
     const windows = approvalGuardWindows(id, wanted);
     if (windows.includes("claude")) snapshots.claude = await currentSnapshot();
     if (windows.includes("codex")) snapshots.codex = await codexGuardSnapshot();
+    const notServed = await localModelRefusal(id, wanted);
+    if (notServed) return NextResponse.json({ error: notServed }, { status: 400 });
   }
 
   const eligible = new Set(pendingProposals(id).map((p) => p.id));

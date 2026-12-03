@@ -118,6 +118,7 @@ import {
   unaskedTaskClaims,
   updateTask,
 } from "./tasks";
+import { runGaveTasksBack } from "./taskRelease";
 import { piMgvault } from "./piMgvault";
 import { enabledPluginDirs, pluginDirArgs } from "./plugins";
 import {
@@ -4743,6 +4744,12 @@ export interface CreateRunInput {
    */
   taskIds?: readonly string[];
   /**
+   * Where the run queues, as `setRunPriority` takes it, and clamped the same way.
+   * Absent is 0, the column's default. Through the door so no promotion can read
+   * the row before the value is on it.
+   */
+  priority?: number;
+  /**
    * `"none"` starts the run without the knowledge this install hands runs —
    * Claude Code's auto-memory, the vault's project note and the vault pointer —
    * so one task can be run with and without it and compared.
@@ -5602,6 +5609,9 @@ export function createRun(input: CreateRunInput): RunRow {
       );
     if (input.knowledge === "none") {
       db().prepare("UPDATE runs SET knowledge = 'none' WHERE id = ?").run(id);
+    }
+    if (input.priority !== undefined) {
+      db().prepare("UPDATE runs SET priority = ? WHERE id = ?").run(clampPriority(input.priority), id);
     }
 
     // In the same transaction as the row it belongs to, because `promoteQueued`
@@ -11020,6 +11030,13 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
   // here, so the branch below and the test that pins it cannot disagree.
   const ending = cycleEnding(res.finalText);
 
+  // A cycle that ended on neither token after the run gave back every task it
+  // was started for has nothing left to work on, and continuing it ran six
+  // empty cycles to the operator's stop (7190c129). It takes the
+  // needs-review rung below, asked of the record, and only when no token was
+  // said: an explicit DONE keeps the meaning it has always had.
+  const gaveEverythingBack = ending === null && runGaveTasksBack(id);
+
   // Below every test above it, and that placement is the whole decision.
   // Everything above is a statement about the *machine* — a person stopping
   // the run, a limit the CLI enforced, the provider refusing, the child
@@ -11030,7 +11047,7 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
   // sentinel and then exits non-zero is `failed` for the same reason: the
   // exit code is the CLI's own verdict that the cycle did not complete, and
   // the text may be a partial stream finalised after a truncation.
-  if (ending === "needs-review") {
+  if (ending === "needs-review" || gaveEverythingBack) {
     // Cleared explicitly, and this is the trap. `reportedDone` is hydrated
     // from the row rather than being a fresh local, so a branch that breaks
     // out without touching it writes a stale 1 for a run picked up after an
@@ -11038,8 +11055,9 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
     // never said it was finished.
     state.reportedDone = false;
     state.needsReviewReason = clipReason(res.finalText);
-    state.stopReason =
-      "Agent reported that it could not complete the task. What it said is on this run's page.";
+    state.stopReason = gaveEverythingBack
+      ? "Agent gave its task back with release_task and ended the cycle without DONE or NEEDS_REVIEW. What it said is on this run's page."
+      : "Agent reported that it could not complete the task. What it said is on this run's page.";
     // `error_max_budget_usd`'s rule: every other way a run ends puts a
     // sentence in the stream the operator is watching, and one that only
     // changed status reads there like a cycle that stopped for no reason.
@@ -13584,6 +13602,17 @@ export const PRIORITY_MIN = -100;
 export const PRIORITY_MAX = 100;
 
 /**
+ * Where a review fix round queues. Above a form run's 0 so a fix does not wait
+ * behind a batch the rejected branch was part of, and well below the clamp so an
+ * operator can still put something ahead of it. Reorders waiting runs only.
+ */
+export const REVIEW_FIX_PRIORITY = 10;
+
+function clampPriority(priority: number): number {
+  return Math.max(PRIORITY_MIN, Math.min(PRIORITY_MAX, Math.trunc(priority)));
+}
+
+/**
  * Move a queued run up or down the queue without losing it.
  *
  * Clamped rather than free: an unbounded integer invites `Number.MAX_SAFE_INTEGER`
@@ -13606,7 +13635,7 @@ export function setRunPriority(
   if (!Number.isFinite(priority)) {
     return { ok: false, reason: "A priority has to be a number." };
   }
-  const clamped = Math.max(PRIORITY_MIN, Math.min(PRIORITY_MAX, Math.trunc(priority)));
+  const clamped = clampPriority(priority);
   db().prepare("UPDATE runs SET priority = ? WHERE id = ?").run(clamped, id);
   log(
     id,

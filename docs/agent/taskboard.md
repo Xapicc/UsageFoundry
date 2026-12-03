@@ -39,6 +39,7 @@ The paragraphs themselves live in `docs/agent/taskboard/`, one topic file per he
 - A loop's board count leaves operator-only tasks out.
 - A run gives back a task it cannot finish with `release_task`, and the move and the reason commit together or not at all.
 - Needs-frontier is operator-only's shape one lane over: a flag, not a status, saying a local model may not do the work.
+- A run that gave back everything it was started for ends `needs-review` when a cycle ends with no token.
 
 ## [Task comments](taskboard/comments.md)
 
@@ -96,6 +97,7 @@ The paragraphs themselves live in `docs/agent/taskboard/`, one topic file per he
 - The board is read whole to answer "is this id there", and the runs behind a page are read in one query.
 - A run whose task has been deleted still names it, and that is a third answer rather than a missing one.
 - `POST /api/runs` takes `taskIds` and `relatedTaskIds`, and reads them only when the body names one.
+- A run whose every linked task was given back ends `needs-review` at a cycle that names no token.
 
 ## [The board page](taskboard/board-page.md)
 

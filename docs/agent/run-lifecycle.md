@@ -14,6 +14,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - `runs.origin` has been rewritten exactly once, and `migrate()` in `db.ts` is the only place that does it.
 - What the queue is allowed to consider besides age.
 - Every mutating request leaves a line, and the line is a shape rather than a dump.
+- Review fix rounds are created at `REVIEW_FIX_PRIORITY` (10), through `CreateRunInput.priority`.
 
 ## [The fleet stop, the new-work hold and set-aside](run-lifecycle/fleet-stop-hold-and-set-aside.md)
 
@@ -95,6 +96,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - A cycle boundary can now be held open by a verdict, and where that test sits in the ending ladder is the whole of its safety.
 - An operator's Stop also reaches the validation, and the task it leaves is claimed by the stopped run.
 - The cycle a verdict buys carries the evidence, not a scolding, and `nextPrompt` ranks it above both standing prompts and below the operator's own words.
+- The needs-review rung also takes a cycle that named no token after the run gave back everything it was started for.
 
 ## [How a run ended, as a code: `runs.ending_code`](run-lifecycle/ending-code.md)
 

@@ -91,6 +91,7 @@ export const CERTIFICATION_PROMPT_LINES: readonly string[] = [
   "or it leaves open a choice the work cannot make on its own. Name that decision",
   "under Risks. Anything else short of an approval is REJECT, with the reason",
   "under Risks; the work may be sent back to be fixed with your review as its brief.",
+  "ESCALATE only if the board shows no operator decision.",
 ];
 
 /**

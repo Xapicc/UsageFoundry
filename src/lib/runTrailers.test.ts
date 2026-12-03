@@ -10,9 +10,12 @@ import {
   identityEnv,
   nightOf,
   parseCommitObject,
+  quotedHashes,
+  rehashedCommits,
   stampBranchCommits,
   trailerFlags,
   trailerParagraph,
+  translateQuotedHashes,
   trailersFor,
 } from "./runTrailers";
 
@@ -297,5 +300,77 @@ describe("stampBranchCommits stamps the run's commits and nothing else", () => {
     const { repo } = scene("gone-tip");
     commit(repo, "one.txt", "one");
     assert.deepEqual(await stamp(repo, ["0".repeat(40)]), { ok: true, stamped: 1 });
+  });
+});
+
+describe("translateQuotedHashes annotates a hash the stamp replaced and leaves the claim readable", () => {
+  it("appends the new value after the token and touches nothing else", () => {
+    const report = "Committed abcdef1 and 1234567; also 9999999.";
+    const got = translateQuotedHashes(report, (token) => (token === "abcdef1" ? "fedcba9876" : null));
+    assert.equal(
+      got,
+      "Committed abcdef1 [now fedcba9: the app re-hashed it when it added the UF-Run trailer] and 1234567; also 9999999.",
+    );
+  });
+
+  it("looks up at most twenty distinct tokens", () => {
+    const report = Array.from({ length: 25 }, (_, i) => (1_000_000 + i).toString(16).padStart(7, "a")).join(" ");
+    assert.equal(quotedHashes(report).length, 20);
+    assert.equal(quotedHashes("abcdef1 abcdef1").length, 1);
+    assert.deepEqual(quotedHashes("ABCDEF1 and 123456"), []);
+  });
+});
+
+describe("rehashedCommits finds the stamped commit a run's quoted hash became", () => {
+  let root: string;
+  const sh = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_SYSTEM: "/dev/null",
+        GIT_AUTHOR_NAME: "Agent",
+        GIT_AUTHOR_EMAIL: "agent@example.org",
+        GIT_COMMITTER_NAME: "Agent",
+        GIT_COMMITTER_EMAIL: "agent@example.org",
+      },
+    }).trim();
+
+  before(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-rehash-")));
+  });
+  after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it("maps the hash a run quoted before the stamp to the commit that replaced it, and skips the rest", async () => {
+    const repo = path.join(root, "repo");
+    fs.mkdirSync(repo);
+    sh(repo, "init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(repo, "a.txt"), "base\n");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "base");
+    const base = sh(repo, "rev-parse", "HEAD");
+    sh(repo, "checkout", "-q", "-b", "uf/work");
+    fs.writeFileSync(path.join(repo, "one.txt"), "one\n");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "one");
+    const before = sh(repo, "rev-parse", "HEAD");
+
+    const outcome = await stampBranchCommits({
+      cwd: repo,
+      branch: "uf/work",
+      target: "main",
+      landedTips: [],
+      trailers: trailersFor({ runId: "run-7", taskIds: [], model: null, night: null }),
+      refuseWrite: () => null,
+    });
+    assert.deepEqual(outcome, { ok: true, stamped: 1 });
+    const tip = sh(repo, "rev-parse", "HEAD");
+    assert.notEqual(tip, before);
+
+    const report = `Committed ${before.slice(0, 8)}; the base ${base.slice(0, 8)} and the tip ${tip.slice(0, 8)} and 12345678.`;
+    const found = await rehashedCommits(repo, report, { base, tip });
+    assert.deepEqual([...found], [[before.slice(0, 8), tip]]);
   });
 });

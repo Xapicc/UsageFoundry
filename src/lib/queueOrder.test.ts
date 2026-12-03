@@ -276,3 +276,26 @@ describe("queuePositions is queuePosition for every queued run, over one read", 
     );
   });
 });
+
+/**
+ * A review fix round queues ahead of the form runs that were waiting before it
+ * was written, under a cap that holds them all. Priority reorders waiting runs
+ * only; `createRun` storing it is asserted in `runWriteOrder.test.ts`.
+ */
+describe("a review fix round is promoted ahead of older form runs", () => {
+  it("takes the one free slot at REVIEW_FIX_PRIORITY though it was created last", () => {
+    type Row = import("./orchestrator").ActiveRunRow;
+    const dir = (name: string) => path.join(workspace, name);
+    const queued = (id: string, folder: string, created_at: number, priority: number) =>
+      ({ id, seq: created_at, status: "queued", folder, work_dir: folder, created_at, priority }) as Row;
+    const runs = [
+      queued("form-1", dir("a"), 1, 0),
+      queued("form-2", dir("c"), 2, 0),
+      queued("form-3", dir("d"), 3, 0),
+      queued("fix", dir("a/b"), 4, orch.REVIEW_FIX_PRIORITY),
+    ];
+    // Cap of one, nothing running: exactly one run is promoted.
+    const { promote } = orch.walkQueue(queueOrder(runs) as Row[], 1);
+    assert.deepEqual(promote, ["fix"]);
+  });
+});

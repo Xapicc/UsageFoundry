@@ -92,9 +92,10 @@ const {
 } = require("./tasks") as typeof import("./tasks");
 const { MAX_TASK_RUN_LINKS } = require("./apiTypes") as typeof import("./apiTypes");
 const { db } = require("./db") as typeof import("./db");
-const { releaseTask, MAX_RELEASE_REASON } =
+const { releaseTask, runGaveTasksBack, MAX_RELEASE_REASON } =
   require("./taskRelease") as typeof import("./taskRelease");
-const { listTaskComments } = require("./taskComments") as typeof import("./taskComments");
+const { addTaskComment, listTaskComments } =
+  require("./taskComments") as typeof import("./taskComments");
 const { claimTasksForRun } = require("./orchestrator") as typeof import("./orchestrator");
 const { MOUNT_ROOT_FOLDER, taskProjectDraft, taskProjectPayload } =
   require("./format") as typeof import("./format");
@@ -2147,4 +2148,83 @@ test("an install from before the flag reads every old row as agent work", () => 
   // And the column is back as the new build writes it, not merely readable.
   const marked = updateTask("pre-flag-row", { operatorOnly: true }, { kind: "operator" });
   assert.equal(marked.ok && marked.task.operatorOnly, true);
+});
+
+/* ------------------------------------------------------------------ */
+/* runGaveTasksBack: the record the cycle ladder reads                 */
+/* ------------------------------------------------------------------ */
+
+// A run that gave its only task back and said neither token was continued to
+// the cycle cap; the orchestrator reads this and nothing the agent said.
+test("runGaveTasksBack: true only when the run released and holds nothing it was started for", () => {
+  const give = (run: string, task: Task) =>
+    assert.equal(releaseTask(task.id, run, { reason: "blocked", operatorOnly: false }).ok, true);
+
+  // One linked task, released by the run.
+  const alone = seedRun(randomUUID());
+  const only = claimedBy(alone);
+  recordRunTasks(alone, [only.id]);
+  assert.equal(runGaveTasksBack(alone), false, "still held");
+  give(alone, only);
+  assert.equal(runGaveTasksBack(alone), true);
+
+  // A second linked task still held: not everything was given back.
+  const two = seedRun(randomUUID());
+  const first = claimedBy(two);
+  const second = claimedBy(two);
+  recordRunTasks(two, [first.id, second.id]);
+  give(two, first);
+  assert.equal(runGaveTasksBack(two), false);
+
+  // A completed task is still held by the run that finished it.
+  const mixed = seedRun(randomUUID());
+  const finished = claimedBy(mixed);
+  const gaveBack = claimedBy(mixed);
+  recordRunTasks(mixed, [finished.id, gaveBack.id]);
+  assert.equal(updateTask(finished.id, { status: "done" }, { kind: "run", runId: mixed }).ok, true);
+  give(mixed, gaveBack);
+  assert.equal(runGaveTasksBack(mixed), false);
+
+  // The operator's release of a task from the run is not the run's own.
+  const byOperator = seedRun(randomUUID());
+  const taken = claimedBy(byOperator);
+  recordRunTasks(byOperator, [taken.id]);
+  assert.equal(updateTask(taken.id, { status: "open" }, { kind: "operator" }).ok, true);
+  assert.equal(
+    addTaskComment(taken.id, { body: "Released by me." }, { kind: "operator" }).ok,
+    true,
+  );
+  assert.equal(runGaveTasksBack(byOperator), false);
+
+  // Linked to nothing: a run that never came off a task.
+  const unlinked = seedRun(randomUUID());
+  assert.equal(runGaveTasksBack(unlinked), false);
+});
+
+// A pick-up keeps the run id, its links and its notes, so a release from the
+// segment before it must not end the picked-up run at its first empty cycle.
+test("runGaveTasksBack: a release from before a pick-up does not count until the run releases again", () => {
+  const run = seedRun(randomUUID());
+  const task = claimedBy(run);
+  recordRunTasks(run, [task.id]);
+  assert.equal(releaseTask(task.id, run, { reason: "blocked", operatorOnly: false }).ok, true);
+  assert.equal(runGaveTasksBack(run), true, "released in this segment");
+
+  // The run ended, and a person picked it up: reopenRun stamps reopened_at and
+  // clears started_at, and the operator's follow-up is about other work.
+  const later = Date.now() + 10_000;
+  db().prepare("UPDATE runs SET reopened_at = ?, started_at = NULL WHERE id = ?").run(later, run);
+  assert.equal(runGaveTasksBack(run), false, "the release belongs to the segment before");
+
+  // The new segment starts, and the task is claimed and released once more.
+  db().prepare("UPDATE runs SET started_at = ? WHERE id = ?").run(later + 1_000, run);
+  assert.equal(runGaveTasksBack(run), false, "started again, nothing released yet");
+  assert.equal(updateTask(task.id, { status: "claimed" }, { kind: "run", runId: run }).ok, true);
+  const again = releaseTask(task.id, run, { reason: "blocked again", operatorOnly: false });
+  assert.equal(again.ok, true);
+  db().prepare("UPDATE task_comments SET created_at = ? WHERE id = ?").run(
+    later + 2_000,
+    again.ok ? again.comment.id : "",
+  );
+  assert.equal(runGaveTasksBack(run), true);
 });

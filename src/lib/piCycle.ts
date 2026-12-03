@@ -301,6 +301,20 @@ export function piSkippedRules(rules: readonly PiRuleFile[], files: readonly str
 }
 
 /**
+ * Fenced code, then an inline code span, then an HTML comment: one pass, so
+ * whichever starts first in the text wins and a comment inside code is never
+ * reached as a comment. A fence left open runs to the end of the text, as
+ * Markdown reads it.
+ */
+const CODE_OR_COMMENT =
+  /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\1[`~]*[ \t]*(?=\n|(?![\s\S]))|(?![\s\S]))|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)|<!--[\s\S]*?-->/gm;
+
+/** A rule body without its HTML comments, keeping the ones a rule shows as code. */
+function stripHtmlComments(body: string): string {
+  return body.replace(CODE_OR_COMMENT, (match) => (match.startsWith("<!--") ? "" : match));
+}
+
+/**
  * The operator's own instructions as one text: their `CLAUDE.md`, then each
  * rule file in name order under its own heading, without its frontmatter and
  * without the ones `skipped` names. Pi has no `rules/` concept, and the rules
@@ -317,7 +331,11 @@ export function piInstructions(
   if (claudeMd?.trim()) parts.push(claudeMd.trim());
   for (const rule of [...rules].sort((a, b) => a.name.localeCompare(b.name))) {
     if (skipped.includes(rule.name)) continue;
-    const body = piRuleScope(rule.text).body.trim();
+    // HTML comments are the installer's provenance ("Copied into …"), about 520
+    // tokens a cycle that no instruction rides on. Stripped before the marker
+    // below is added, which is itself a comment. Not inside code: a rule that
+    // documents an HTML comment would otherwise lose the example silently.
+    const body = stripHtmlComments(piRuleScope(rule.text).body).trim();
     if (body) parts.push(`<!-- rules/${rule.name} -->\n${body}`);
   }
   return parts.length ? `${parts.join("\n\n")}\n` : "";
@@ -562,6 +580,70 @@ export const PI_KEEP_OUTPUT_SOURCE = String.raw`function keptOutputCommand(comma
   return null;
 }`;
 
+/**
+ * What a failed `edit` is answered with besides Pi's own error: the lines of
+ * the file that `oldText` was most likely meant to be. A model that gets only
+ * "Could not find" re-reads the file to see what differs, which costs a turn;
+ * most of these are an indentation or a one-character slip. Nothing is applied
+ * from it, because an edit that fails whole is what makes a failed call safe.
+ *
+ * A window of `oldText`'s length is scored by how alike its lines are once
+ * whitespace is collapsed (shared start and end over the longer line), not by
+ * equality, so a one-line typo still finds its line. Below half, no hint: a
+ * wrong one points the model at a block it was not editing. When the whole
+ * window scores low, `oldText`'s first non-blank line anchors it instead.
+ */
+export const PI_EDIT_HINT_SOURCE = String.raw`function editHint(oldText, fileText, label) {
+  const squash = (s) => s.replace(/\r/g, "").trim().replace(/\s+/g, " ");
+  const alike = (a, b) => {
+    if (a === b) return 1;
+    const limit = Math.min(a.length, b.length);
+    let start = 0;
+    while (start < limit && a[start] === b[start]) start++;
+    let end = 0;
+    while (end < limit - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+    return (start + end) / Math.max(a.length, b.length);
+  };
+  const wanted = String(oldText).split("\n");
+  while (wanted.length && !wanted[wanted.length - 1].trim()) wanted.pop();
+  while (wanted.length && !wanted[0].trim()) wanted.shift();
+  const actual = String(fileText).split("\n");
+  if (!wanted.length || wanted.length > actual.length) return null;
+  const wantedSquashed = wanted.map(squash);
+  const actualSquashed = actual.map(squash);
+  let best = -1;
+  let bestStart = 0;
+  for (let s = 0; s + wanted.length <= actual.length; s++) {
+    let sum = 0;
+    for (let i = 0; i < wanted.length; i++) sum += alike(wantedSquashed[i], actualSquashed[s + i]);
+    if (sum / wanted.length > best) { best = sum / wanted.length; bestStart = s; }
+  }
+  if (best < 0.5) {
+    const anchor = wantedSquashed.findIndex((line) => line !== "");
+    let anchorBest = 0;
+    for (let n = 0; n < actual.length; n++) {
+      const score = alike(wantedSquashed[anchor], actualSquashed[n]);
+      const s = n - anchor;
+      if (score > anchorBest && s >= 0 && s + wanted.length <= actual.length) { anchorBest = score; bestStart = s; }
+    }
+    if (anchorBest < 0.5) return null;
+  }
+  const shown = [];
+  let size = 0;
+  for (let i = 0; i < wanted.length && shown.length < 12; i++) {
+    const line = (bestStart + i + 1) + ": " + actual[bestStart + i].replace(/\r$/, "");
+    if (size + line.length > 1500) break;
+    size += line.length + 1;
+    shown.push(line);
+  }
+  let out = "Closest match in " + label + " lines " + (bestStart + 1) + "-" + (bestStart + wanted.length) + " (actual file text):\n" + shown.join("\n");
+  const differs = wanted.findIndex((line, i) => line !== actual[bestStart + i]);
+  if (differs >= 0) {
+    out += "\nFirst difference, line " + (bestStart + differs + 1) + ":\n  oldText: " + JSON.stringify(wanted[differs]) + "\n  file:    " + JSON.stringify(actual[bestStart + differs]);
+  }
+  return out;
+}`;
+
 /** Below this a kept output is deleted unmentioned: re-running a command that quick costs less than reading about it. */
 export const PI_KEEP_OUTPUT_MIN_MS = 3_000;
 
@@ -588,6 +670,7 @@ export function piGateExtensionSource(rules: readonly PiGateRule[], boardToolPre
     `const BOARD_TOOL_PREFIX = ${JSON.stringify(boardToolPrefix)};`,
     PI_GATE_MATCHER_SOURCE,
     PI_KEEP_OUTPUT_SOURCE,
+    PI_EDIT_HINT_SOURCE,
     `const KEEP_MIN_MS = ${PI_KEEP_OUTPUT_MIN_MS};`,
     "export default function (pi) {",
     '  const { existsSync, readFileSync, unlinkSync } = process.getBuiltinModule("node:fs");',
@@ -624,6 +707,28 @@ export function piGateExtensionSource(rules: readonly PiGateRule[], boardToolPre
     '      return { content: [...(event.content ?? []), { type: "text", text: note }] };',
     "    } catch (error) {",
     '      console.error("UsageFoundry: could not report the kept output in " + entry.logPath + ": " + (error?.message ?? error));',
+    "      return undefined;",
+    "    }",
+    "  });",
+    // A second handler, so the kept-output one above stays as it was.
+    '  pi.on("tool_result", (event) => {',
+    '    if (event.toolName !== "edit" || !event.isError) return undefined;',
+    "    try {",
+    '      const message = (event.content ?? []).map((part) => (part?.type === "text" ? part.text : "")).join("\\n");',
+    "      const found = /Could not find (?:edits\\[(\\d+)\\]|the exact text)/.exec(message);",
+    "      if (!found) return undefined;",
+    "      const oldText = found[1] === undefined ? event.input?.oldText : event.input?.edits?.[Number(found[1])]?.oldText;",
+    "      const target = event.input?.path ?? event.input?.file_path;",
+    '      if (typeof oldText !== "string" || typeof target !== "string") return undefined;',
+    '      const { statSync } = process.getBuiltinModule("node:fs");',
+    '      const { resolve } = process.getBuiltinModule("node:path");',
+    "      const full = resolve(process.cwd(), target);",
+    "      if (statSync(full).size > 1048576) return undefined;",
+    '      const hint = editHint(oldText, readFileSync(full, "utf8"), target);',
+    "      if (!hint) return undefined;",
+    '      return { content: [...(event.content ?? []), { type: "text", text: hint }] };',
+    "    } catch (error) {",
+    '      console.error("UsageFoundry: could not look for the closest match of a failed edit: " + (error?.message ?? error));',
     "      return undefined;",
     "    }",
     "  });",
@@ -914,6 +1019,10 @@ export function piCycleEnv(base: NodeJS.ProcessEnv, denied: readonly string[] = 
   // Version checks and model-catalogue refreshes to pi.dev. A run the operator
   // pointed at their own machine has no business there.
   env.PI_OFFLINE = "1";
+  // The image sets NODE_ENV=production, which makes a plain `npm ci` skip
+  // devDependencies, so a worktree got no tsc or vitest (sessions 28fe57af,
+  // 6ebe9414). NODE_ENV itself stays, so tests see what the verify command sees.
+  env.npm_config_include = "dev";
   return env;
 }
 

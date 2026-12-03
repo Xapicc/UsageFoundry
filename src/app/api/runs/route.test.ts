@@ -131,6 +131,43 @@ describe("POST /api/runs — a budget number", () => {
   });
 });
 
+describe("POST /api/runs — a local model the server does not serve", () => {
+  it("is refused with the ids the server does serve, and starts no run", async () => {
+    const { saveLocalSignIn } = await import("../../../lib/localProvider");
+    saveLocalSignIn({ baseUrl: "http://local.invalid:1", token: null, model: "old-weights", contextTokens: null });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ data: [{ id: "new-weights" }] }), { status: 200 })) as typeof fetch;
+    try {
+      const before = runCount();
+      const answer = await post({ ...formBody({ maxIterations: 1 }), provider: "local" });
+      assert.equal(answer.status, 400, JSON.stringify(answer.body));
+      assert.match(String(answer.body.error), /does not serve old-weights; it serves: new-weights/);
+      assert.equal(runCount(), before);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("POST /api/runs — a local model named on the form", () => {
+  it("is told to pick another model, not to sign in again", async () => {
+    const { saveLocalSignIn } = await import("../../../lib/localProvider");
+    saveLocalSignIn({ baseUrl: "http://local.invalid:1", token: null, model: "signed-in", contextTokens: null });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ data: [{ id: "other" }] }), { status: 200 })) as typeof fetch;
+    try {
+      const answer = await post({ ...formBody({ maxIterations: 1 }), provider: "local", model: "typed-on-form" });
+      assert.equal(answer.status, 400, JSON.stringify(answer.body));
+      assert.match(String(answer.body.error), /does not serve typed-on-form; it serves: other\. Pick one/);
+      assert.doesNotMatch(String(answer.body.error), /Sign in again/);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
 describe("POST /api/runs — a fraction guard with nothing to read", () => {
   // No weekly ceiling, no 5-hour ceiling, `planUsageFromApi` off and an empty
   // CLAUDE_HOME: nothing for either window to be measured against. The value is

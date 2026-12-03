@@ -20,6 +20,7 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - A command that pipes its merged output somewhere keeps the whole of it, and its result says where.
 - A session is resumed by its file, never by an id Pi could read as a new one.
 - The parser reads Pi's own words for an ending, which are not its exit code.
+- A failed `edit` is answered with the file's closest lines.
 - A prompt that opens with `@` would be a file include.
 
 ## [mgvault in a local cycle](local-provider/mgvault.md)
@@ -52,6 +53,7 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 
 - The sign-in is a probe and a row.
 - The model is frozen at the door and the endpoint is read per cycle.
+- The model is also checked against the server's list at the door.
 - The chat can propose a local run, on the same terms as the form.
 
 ## [Certifying a local branch: the review, the verify command and Send back](local-provider/certification-and-review.md)
@@ -68,3 +70,4 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - An approval certifies nothing while changed lines the prompt left out went unread.
 - The reviewer is given the run's last message, as a claim.
 - What this does not stop.
+- A fix round queues at `REVIEW_FIX_PRIORITY` (10), from Send back and from the review block alike.

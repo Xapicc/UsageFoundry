@@ -265,6 +265,77 @@ export async function probeLocalEndpoint(
   return null;
 }
 
+/**
+ * How long the door waits for the model list. Short, because a person is at the
+ * door; a server that cannot list in this time is treated as unreachable.
+ */
+const MODEL_LIST_TIMEOUT_MS = 3_000;
+
+/**
+ * Ask the endpoint which models it serves, so a run is not admitted for an id
+ * the server has stopped answering to (a weights swap renames it, and every
+ * cycle then ends on a 404). Null when the model is listed, or when the server
+ * does not answer the list in the OpenAI shape — it is then not possible to
+ * tell, and refusing would block servers that never implemented it. A list that
+ * does not arrive in `MODEL_LIST_TIMEOUT_MS` is the same case: a server busy
+ * generating answers slowly, and a short wait says nothing about whether it
+ * serves the model. Matched on id only, and never rewritten: the id on
+ * `runs.model` is what names the weights a review compares.
+ *
+ * `namedBy` picks the advice: the sign-in's own model is fixed under Settings,
+ * while one typed on a form is picked again there.
+ */
+export async function checkLocalModelServed(
+  signIn: { baseUrl: string; token: string | null },
+  model: string,
+  fetchImpl: typeof fetch = fetch,
+  namedBy: "sign-in" | "form" = "sign-in",
+): Promise<string | null> {
+  let res: Response;
+  try {
+    res = await fetchImpl(`${signIn.baseUrl}/v1/models`, {
+      headers: { authorization: `Bearer ${signIn.token ?? LOCAL_TOKEN_PLACEHOLDER}` },
+      signal: AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS),
+    });
+  } catch (err) {
+    if ((err as Error).name === "TimeoutError") {
+      console.error(`${signIn.baseUrl}/v1/models did not answer in ${MODEL_LIST_TIMEOUT_MS} ms; not checking that it serves ${model}`);
+      return null;
+    }
+    const cause = (err as { cause?: { code?: string } }).cause?.code;
+    const reason = cause ?? (err as Error).message;
+    return `Could not reach ${signIn.baseUrl}: ${reason}. Start llcal and Splash, or fix the sign-in.`;
+  }
+  const body = await res.text().catch(() => "");
+  if (res.status === 502) {
+    return `${signIn.baseUrl} answered 502: ${body.slice(0, 300) || res.statusText}`;
+  }
+  if (res.status !== 200) {
+    console.error(`${signIn.baseUrl}/v1/models answered ${res.status}; not checking that it serves ${model}`);
+    return null;
+  }
+  let data: unknown;
+  try {
+    data = (JSON.parse(body) as { data?: unknown } | null)?.data;
+  } catch {
+    data = undefined;
+  }
+  if (!Array.isArray(data)) {
+    console.error(`${signIn.baseUrl}/v1/models answered 200 without a data array; not checking that it serves ${model}`);
+    return null;
+  }
+  const ids = data
+    .map((entry) => (entry as { id?: unknown } | null)?.id)
+    .filter((id): id is string => typeof id === "string");
+  if (ids.includes(model)) return null;
+  const serves = ids.length > 0 ? `it serves: ${ids.join(", ")}` : "it serves no models";
+  const advice =
+    namedBy === "form"
+      ? "Pick one of the models it serves, once it serves one."
+      : "Sign in again under Settings with one of the models it serves.";
+  return `${signIn.baseUrl} does not serve ${model}; ${serves}. ${advice}`;
+}
+
 /* ------------------------------------------------------------------ */
 /* The child                                                           */
 /* ------------------------------------------------------------------ */
