@@ -111,7 +111,7 @@ holds, above. `updateTask` asks the rule whenever a patch carries a status and
 applies a move's effects only when the status actually differs, which is what
 keeps a patch from applying them when nothing moved. A run's `complete_task`
 and `release_task` never reach this no-op for a task the run does not hold:
-the MCP door refuses those first (`notHeldByRun`, `mcp-surface.md`), so it
+the MCP door refuses those first (`notHeldByRun`, `run-token.md`), so it
 cannot answer a run as though it had closed somebody else's work.
 
 **A write that changes nothing is not written, so `updated_at` does not move.**

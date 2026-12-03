@@ -69,7 +69,7 @@ The paragraphs themselves live in `docs/agent/taskboard/`, one topic file per he
 - An edge moves nothing, `updated_at` included.
 - `task_deps` did not bump `SCHEMA_VERSION`, and the reason is that constant's own docblock rather than an omission: it is bumped for a migration that is something other than an added column or an…
 
-## [The board's MCP tools, subjects and the per-run token](taskboard/mcp-surface.md)
+## [The board's MCP tools and subjects](taskboard/mcp-surface.md)
 
 - Which subject may do what to the board, and the one thing none of them may do.
 - The gate is one membership test against the list the same function published, and that shape is load-bearing rather than tidy.
@@ -79,6 +79,9 @@ The paragraphs themselves live in `docs/agent/taskboard/`, one topic file per he
 - `get_my_task` is the whole-brief door onto exactly those rows, and its scope is the list's and never wider.
 - An id that is not shaped like one is refused for its shape, before any lookup, in every board tool that takes one — and no refusal names a tool the caller does not have.
 - A block's `emit_runs` records setAside and workComplete on its own row and writes nothing to the board.
+
+## [The per-run token: what authorises a work cycle's board tools](taskboard/run-token.md)
+
 - The run id comes from the token and never from the call, and that sentence is the entire authorisation of this surface.
 - The token is minted per run, lives as long as the run's loop and is revoked outright, with no grace.
 - A run's MCP config is deliberately not strict, and the claim is not the config.
