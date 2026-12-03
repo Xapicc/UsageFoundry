@@ -1376,7 +1376,8 @@ export type GitDirCommandClassDTO =
   | "interactive"
   | "gc"
   | "alias"
-  | "include";
+  | "include"
+  | "http";
 
 export type GitDirChangeDTO = "added" | "removed" | "changed";
 
