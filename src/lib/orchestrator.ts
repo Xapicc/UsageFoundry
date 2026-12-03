@@ -9450,12 +9450,83 @@ interface CycleBuild {
 }
 
 /**
+ * What a cycle has taken from the run between its increment and its spawn, for
+ * `buildCycle` to give back when the build throws in between.
+ */
+interface CycleCharge {
+  charged: boolean;
+  handed: HandedMessage | null;
+  taskboard: RunTaskboardDelivery | null;
+  piDir: PiCycleDir | null;
+}
+
+/**
+ * Charge the cycle and build it, or give back what the charge took when the
+ * build throws after it.
+ *
+ * The refusals meant to stop a cycle before its child are above the increment,
+ * or below it in `spawnCycle`, which gives the cycle back before it throws.
+ * Anything that threw below it here — a Pi check that needs the write set, a
+ * database write, a directory the read boundary lists, the argv — ended the
+ * run with the cycle charged, the operator's note cleared from the row and the
+ * board's config file, which names a live token, left on disk; on the default
+ * cap of one, the pick-up its stop reason asks for was then refused as having
+ * used its cycle. So the refund is the one `spawnCycle`'s refusals take,
+ * `iterations -= 1` and `handBack`, and the files go as its `finally` removes
+ * them.
+ * No refund counter moves: the run ends `failed` here and nothing picks it up
+ * unasked, which is the terms `spawnCycle`'s refusals are refunded on, and no
+ * child existed to spend, so `worked_refunds` stays out of it.
+ */
+async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards): Promise<CycleBuild | null> {
+  const charge: CycleCharge = { charged: false, handed: null, taskboard: null, piDir: null };
+  try {
+    return await chargeAndBuildCycle(state, segment, guards, charge);
+  } catch (err) {
+    if (charge.charged) {
+      try {
+        giveBackUnbuiltCycle(state, charge);
+      } catch (refundErr) {
+        // Said beside the error that is still the run's ending, never instead
+        // of it: the build's own throw is what the operator has to act on.
+        opsLog("error", "run.cycle_refund_failed", {
+          runId: state.id,
+          message: refundErr instanceof Error ? refundErr.message : String(refundErr),
+        });
+      }
+    }
+    throw err;
+  }
+}
+
+/** `buildCycle`'s refund: the count, the message and the cycle's files. */
+function giveBackUnbuiltCycle(state: RunState, charge: CycleCharge) {
+  state.iterations -= 1;
+  const { taskboard, piDir } = charge;
+  if (taskboard?.kind === "ready") removeMcpConfig(taskboard.mcpConfigPath);
+  if (taskboard?.kind === "headers") removeMcpConfig(taskboard.headersPath);
+  if (piDir) {
+    const left = releasePiCycleDir(piDir.dir);
+    if (left) opsLog("warn", "run.cycle_files_left", { runId: state.id, message: left });
+  }
+  // Last, because it is the one step that writes to the database, which may be
+  // what threw.
+  if (charge.handed) handBack(state, charge.handed);
+}
+
+/**
  * Charge the cycle and build it: the pre-spawn refusals, the increment, the fresh-
  * start decision, the prompt, the row, and the capabilities — plugins, the vault
  * skill, the guards, the economy, the board, the sandbox, the argv. Returns null
- * when a Stop landed at the re-check.
+ * when a Stop landed at the re-check. Records what it took in `charge` as it
+ * takes it.
  */
-async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards): Promise<CycleBuild | null> {
+async function chargeAndBuildCycle(
+  state: RunState,
+  segment: Segment,
+  guards: CycleGuards,
+  charge: CycleCharge,
+): Promise<CycleBuild | null> {
   const { id, run } = state;
   const { settings, policy, priorReads, vaultPointer, projectNote, repoRoot, repoPathFor, permissionMode, piSkippedRuleNames } = segment;
   const { cycleHeadroom } = guards;
@@ -9616,6 +9687,7 @@ async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards
   // is a first attempt or a restart on top of existing work.
   const priorCycles = state.iterations;
   state.iterations += 1;
+  charge.charged = true;
 
   // Drop the resume when the conversation this cycle would inherit is
   // already past what the operator is willing to pay for on every turn of
@@ -9670,6 +9742,7 @@ async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards
     justRetriggered: state.justRetriggered,
     backgroundNotice,
   };
+  charge.handed = handed;
   const prompt = nextPrompt({
     sessionId: state.sessionId,
     followUp: state.followUp,
@@ -9966,6 +10039,7 @@ async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards
   // below removes; a per-run file would be a live capability sitting on disk
   // across every park and resume the run takes.
   const taskboard = prepareRunTaskboard(id, run.provider);
+  charge.taskboard = taskboard;
   if (taskboard.kind === "unavailable") {
     log(
       id,
@@ -10179,6 +10253,7 @@ async function buildCycle(state: RunState, segment: Segment, guards: CycleGuards
       skippedRules: piSkippedRuleNames,
       mgvault: mgvault.kind === "ready" ? { baseUrl: mgvault.baseUrl, resumed: sessionFile !== null } : null,
     });
+    charge.piDir = piDir;
     argOptions.pi = piCycleArgs({
       piDir,
       sessionFile,
