@@ -21,6 +21,18 @@
   checked." Caveat: the per-source fifteen-minute lockout, which shows a clock
   time instead, was not reached, and nothing ran through `docker compose`.
 
+- **Next reads a body past the routes' caps up to 10 MB before any route
+  sees it, 2026-12-03.** Same build and setup as the entry above. A 30 MiB
+  JSON body posted to `/api/login` was answered 401, and the server logged
+  "Request body exceeded 10MB for /api/login. Only the first 10MB will be
+  available unless configured." That is Next 15.5.24's middleware body clone
+  (`getCloneableBody`, `experimental.middlewareClientMaxBodySize`, default 10
+  MB), which runs because `middleware.ts` exists and buffers the body before
+  the handler's 64 KiB `readCappedBody` refuses it. So the route caps bound the
+  parse and the route's own copy, and Next's figure bounds the read. Caveat:
+  memory was not measured, because the sandbox hides the server's `/proc`
+  entry.
+
 - **600,000 rounds of PBKDF2-HMAC-SHA256 take about 50 ms in Node 22,
   2026-12-03.** `crypto.subtle.deriveKey` on Node 22.23.5 in the 30-core
   development container: 100,000 rounds took 11 ms, 210,000 took 18 ms and

@@ -160,6 +160,14 @@ export type CappedBody = { ok: true; text: string } | { ok: false };
  * The limit is the caller's, because it is a statement about one route: how
  * much this process — which also runs every agent, the run loop and SQLite —
  * will hold for that route's caller. Each one names its number where it calls.
+ *
+ * It bounds the route and nothing upstream of it. Because `middleware.ts`
+ * exists, Next tees every request body for it and buffers up to its
+ * `middlewareClientMaxBodySize`, 10 MB by default, before a handler reads a
+ * byte, and logs a warning past that: measured on the standalone build
+ * (2026-12-03). So a body this refuses at 64 KiB has still been read to 10 MB
+ * by the time it is refused; what this saves is the parse and the route's own
+ * copy, not that.
  */
 export async function readCappedBody(req: Request, maxBytes: number): Promise<CappedBody> {
   if (!req.body) return { ok: true, text: "" };
