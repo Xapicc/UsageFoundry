@@ -246,8 +246,10 @@
   door. `installWindowDoors.test.ts` drives a press of Run and a chat approval
   against a fabricated snapshot with `guardFraction` over the limit: the press is
   refused with the Claude block named and creates no run and no instance, a
-  `local` block in the same graph starts, the click of both cards leaves every
-  card `pending`, and a click of only the local card approves. `budget.test.ts`
+  `local` block in the same graph starts, a `local` **orchestrator** block is
+  refused too (its deciding turn is a Claude child whatever its emitted runs'
+  provider is), the click of both cards leaves every card `pending`, and a click
+  of only the local card approves. `budget.test.ts`
   holds `installWindowDoorRefusal`'s provider gate, its refusal of a window it
   cannot read and the sentence's two claims. Not measured: any of it against a
   real reading, that the percentages `/` draws are the figures the doors
