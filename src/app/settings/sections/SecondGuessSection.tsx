@@ -34,7 +34,7 @@ export function SecondGuessSection({ effective, patch, isEdited, movedCount, ope
           <>
             Each switch buys one extra work cycle on that provider&rsquo;s runs
             after the agent reports done &mdash; at most once per run, and never
-            on a run set to keep going after <span className="mono">DONE</span>
+            on a run set to carry on after <span className="mono">DONE</span>
           </>
         }
       >
@@ -60,7 +60,7 @@ export function SecondGuessSection({ effective, patch, isEdited, movedCount, ope
           htmlFor="sgcodex"
           edited={isEdited("secondGuessCodex")}
           label="Second guess on Codex runs"
-          description="A Codex cycle reports no cost this app can price, so the extra cycle is unbilled here"
+          description="A Codex cycle is billed on the operator&rsquo;s Codex plan and this app cannot price it, so the extra cycle&rsquo;s cost is unknown here rather than zero"
         >
           <Switch
             id="sgcodex"
@@ -85,7 +85,7 @@ export function SecondGuessSection({ effective, patch, isEdited, movedCount, ope
 
       {/* Beside the toggles and not in PromptsSection, for the reason this card
           exists. `donePushbackPrompt` is its near neighbour — both are sent
-          after a DONE, and a run set to keep going after DONE takes that one
+          after a DONE, and a run set to carry on after DONE takes that one
           instead of this — so the hint says which is which. */}
       <PromptFold
         label="Second-guess prompt"

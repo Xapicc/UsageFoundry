@@ -739,10 +739,13 @@ export interface Settings {
    * cap the operator set by one.
    *
    * Three switches rather than one because they are three providers with three
-   * bills. `secondGuessCodex` is the cheapest of the three to want (a Codex
-   * cycle reports no cost this app can price) and `secondGuessClaude` the most
-   * expensive, so a single flag would make an operator who will not pay for one
-   * on Claude pay for it there too.
+   * bills, and this app can only price one of them. `secondGuessClaude` is the
+   * one whose extra cycle shows a number; a Codex cycle is billed on the
+   * operator's Codex plan and a local one is kept out of every meter, so those
+   * two are unknown rather than free — `unmeasuredSpendNotice`'s rule, and the
+   * reason the switches are not ordered by what they seem to cost. A single
+   * flag would still make an operator who will not pay for one on Claude pay
+   * for it there too, which is the half of this that the pricing cannot settle.
    *
    * Read as `=== true`, `continueAfterDone`'s rule: a string `"false"` off the
    * wire has to fail safe. It is read per cycle off `getSettings()`, like every
