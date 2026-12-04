@@ -199,9 +199,17 @@ export async function middleware(req: NextRequest) {
     // accident, and it is judged against the four kinds of name this install is
     // reached by rather than against anything else in the request.
     //
-    // Every method, preflights included: a page cannot add `x-forwarded-host`
-    // to a request without one, and refusing the preflight is what makes that
-    // true rather than merely unlikely.
+    // Every method, and not only a state change: the read half is the same hole.
+    //
+    // `x-forwarded-host` is in the list because a proxy's real destination is,
+    // but it is **not** a signal worth one name passing on: a rebinding page is
+    // same-origin by definition, a same-origin `fetch` never preflights, and
+    // `X-Forwarded-Host` is not on the Fetch spec's forbidden-header list, so
+    // the page sets it itself — and Next does not overwrite a client's value
+    // (`base-server.js` uses `req.headers['x-forwarded-host'] ??= ...`). So the
+    // judgement below is `every`: one named destination the install does not
+    // serve is enough to refuse, and an attacker's extra header cannot lift a
+    // request that `Host` already refuses.
     const named = [
       req.headers.get("host"),
       req.headers.get("x-forwarded-host")?.split(",")[0].trim(),
@@ -210,7 +218,7 @@ export async function middleware(req: NextRequest) {
     // stands in for it and is the server's own address in production — an IP
     // literal, which is allowed — so this line decides nothing real either way.
     const judged = named.length > 0 ? named : [req.nextUrl.host];
-    if (!judged.some(hostServedByThisInstall)) return hostRefusal(judged.join(", "));
+    if (!judged.every(hostServedByThisInstall)) return hostRefusal(judged.join(", "));
 
     if (changesState(req) && requestSource(req) === "elsewhere") return crossOriginRefusal(req);
     return NextResponse.next();

@@ -524,7 +524,9 @@ on may do nothing whatever. `docs/verification.md` carries what would settle it.
   another page, such as an agent's dev server on another `localhost` port, is
   refused — and the `Host` allowlist under it: a request that arrived at a name
   this install does not serve is turned away, so a page that rebinds its own
-  hostname to this machine's address has no name to rebind to. Reaching a
+  hostname to this machine's address has no name to rebind to, and adding
+  `x-forwarded-host` to its request — which such a page can do, being
+  same-origin — does not give it one. Reaching a
   no-token install by a hostname of your own therefore means setting
   `UF_PUBLIC_URL` to it. A
   token shorter than 32 characters starts, with a warning at every boot and

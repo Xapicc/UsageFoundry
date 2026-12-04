@@ -61,7 +61,10 @@
   refuses by `Host` as well as by origin (`hostServedByThisInstall`,
   `src/middleware.ts`; the rule is in
   `docs/agent/security/no-token-installs.md`), and `src/middleware.test.ts`
-  pins that decision — but with headers set by hand at the edge gate, so no
+  pins that decision — including a rebinding request that adds
+  `x-forwarded-host: 127.0.0.1` to itself, which the whole-branch run measured
+  to fail against a check that let *any* named destination pass and to pass
+  against the one that refuses when any is unserved — but with headers set by hand at the edge gate, so no
   browser, no container and no proxy has run against it and the behaviour below
   is expected rather than measured. A page that rebinds its hostname to the
   app's address is now expected to be refused, because its `Host` is its own

@@ -240,6 +240,21 @@ test("with no token, a request that arrived by a hostname this install does not 
     assert.equal(read.passed, false, "a rebinding GET passed with auth off");
     assert.equal(read.status, 403);
 
+    // The header a rebinding page can set for itself. It is same-origin by
+    // definition, so its `fetch` never preflights, `X-Forwarded-Host` is not a
+    // forbidden header and Next does not overwrite a client's value — so the
+    // page adds an allowed name of its own choosing. One unserved destination is
+    // enough to refuse, or that header alone would reopen the hole.
+    for (const method of ["POST", "GET"]) {
+      const spoofed = await gate(
+        "/api/runs",
+        { ...rebound, "x-forwarded-host": "127.0.0.1:3000", origin: "http://evil.example:3000" },
+        { ...lan, method },
+      );
+      assert.equal(spoofed.passed, false, `a rebinding ${method} spoofing x-forwarded-host passed`);
+      assert.equal(spoofed.status, 403);
+    }
+
     // And the refusal has to say what an operator can do about it, or the
     // first person to reach a no-token install by a hostname gets a dead end.
     const refusal = await middleware.middleware(
