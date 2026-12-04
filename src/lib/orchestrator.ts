@@ -263,6 +263,8 @@ import {
   cycleEnvPins,
   nextPrompt,
   priorReadsNotice,
+  secondGuessEnabledFor,
+  shouldSecondGuess,
   startsFresh,
   refusedWithoutApiCall,
   startupFailureSentence,
@@ -475,6 +477,26 @@ export interface RunRow {
    * restart meets the limit it was already under.
    */
   validation_cycles: number;
+  /**
+   * Whether this run has already had its Second Guessing cycle, 0 or 1.
+   *
+   * A flag rather than a count, because it is once per run and the row is the
+   * only thing that carries that past an ending: `runs.second_guess` is written
+   * before the cycle it pays for opens, so a restart or a pick-up cannot grant
+   * it again. Counted into the cycle cap wherever `validation_cycles` is.
+   */
+  second_guess: number;
+  /**
+   * The prompt for the cycle `second_guess` bought, and null once that cycle
+   * has been handed it.
+   *
+   * On the row rather than in the loop's frame like `pendingPushback`, and the
+   * difference is that a *park* is not a restart: the grant is written at the
+   * boundary and the cycle it pays for is the next pass, so a guard can park the
+   * run in between — and the frame that held the prompt goes with the loop.
+   * `follow_up`'s rule, then: an owed message outlives the segment that owes it.
+   */
+  second_guess_prompt: string | null;
   /**
    * The start of the earliest work cycle whose boundary never read the task
    * checks' verdicts, because the loop left above it — a park or a guard. The
@@ -7169,6 +7191,8 @@ export {
   nextPrompt,
   priorReadsNotice,
   promptArgs,
+  secondGuessEnabledFor,
+  shouldSecondGuess,
   startsFresh,
 } from "./cycleInvocation";
 export type { CycleAdapter, CycleEnding } from "./cycleInvocation";
@@ -8485,6 +8509,8 @@ interface HandedMessage {
   /** `runs.follow_up_is_note` for it, written back with it. */
   followUpIsNote: number;
   pendingPushback: string | null;
+  /** The second-guess prompt a cycle the boundary bought carries. */
+  pendingSecondGuess: string | null;
   justRetriggered: boolean;
   backgroundNotice: string | null;
 }
@@ -8521,6 +8547,24 @@ interface RunState {
   workedRefunds: number;
   followUp: string | null;
   pendingPushback: string | null;
+  /**
+   * `settings.secondGuessPrompt`, for the cycle Second Guessing just bought.
+   *
+   * `pendingPushback`'s terms for everything but where it lives: mirrored onto
+   * `runs.second_guess_prompt`, because a park is not a restart and the frame
+   * does not survive one. One field apart from `pendingPushback` because the two
+   * can never both be pending: a held boundary never buys a second guess.
+   */
+  pendingSecondGuess: string | null;
+  /**
+   * Whether the cycle Second Guessing bought actually opened.
+   *
+   * Set where that cycle is charged and nowhere before, and read by `closeRun`
+   * alone: the grant is a promise and this is its keeping, and an ending that
+   * says a run looked its own work over when a guard ended it first is the one
+   * sentence this app must not write about its own feature.
+   */
+  secondGuessRan: boolean;
   verdictsUnreadSince: number | null;
   stopReason: string;
   finalStatus: RunStatus;
@@ -8684,6 +8728,29 @@ function hydrateRunState(id: string): RunState | null {
    */
   let pendingPushback: string | null = null;
   /**
+   * The cycle Second Guessing bought. `pendingPushback`'s terms for everything
+   * but where it is held: on the row, in `second_guess_prompt`, because the one
+   * thing `pendingPushback` survives by *not* surviving does not apply here.
+   * A park is not a restart — the run comes back to the same conversation with
+   * the same session — so an owed message has to outlive the frame that owes
+   * it, `follow_up`'s rule. A grant written here and a prompt dropped here is
+   * the worst of the two: the once-per-run look is spent, the cap is widened by
+   * one, and the cycle it bought is sent the plain continuation instead.
+   */
+  let pendingSecondGuess: string | null = run.second_guess_prompt ?? null;
+  // Seeded from the row rather than from nothing, so a run that parks after its
+  // second guess and resumes still ends saying one ran: the fact is about the
+  // run, and the row is where that fact lives.
+  //
+  // Both halves of it, because `second_guess` alone says the look was *granted*
+  // and that is not the claim `closeRun` makes. A guard can end the run in the
+  // pass between the grant and the cycle it pays for, and "this run was given
+  // one extra work cycle to look its own work over" over a run that never
+  // looked is a sentence about a feature this app invented. The prompt is
+  // cleared where that cycle is charged, so its absence is what says it opened.
+  let secondGuessRan =
+    (run.second_guess ?? 0) !== 0 && run.second_guess_prompt === null;
+  /**
    * Where the next boundary starts reading verdicts from: the start of the
    * earliest cycle no boundary has read for, or null when the last one did.
    *
@@ -8774,6 +8841,8 @@ function hydrateRunState(id: string): RunState | null {
     workedRefunds,
     followUp,
     pendingPushback,
+    pendingSecondGuess,
+    secondGuessRan,
     verdictsUnreadSince,
     stopReason,
     finalStatus,
@@ -8857,9 +8926,9 @@ function returnToSession(state: RunState, sid: string | null, costUSD: number | 
  *
  * The clear at the spawn rests on the cycle having had its message delivered,
  * and a `--resume` the CLI refuses with no turn has not: the measured refusal
- * writes no transcript, so neither the operator's note, the DONE pushback nor
- * the stopped-tasks note reached any model. The retry used to be sent the
- * continuation instead — the note dropped in silence, and a run that had said
+ * writes no transcript, so neither the operator's note, the DONE pushback, the
+ * second guess nor the stopped-tasks note reached any model. The retry used to
+ * be sent the continuation instead — the note dropped in silence, and a run that had said
  * DONE billed a cycle that said it again. On the row because a park before
  * the retry's spawn starts a segment from it. The stopped-tasks note stays in
  * this frame, `pendingPushback`'s way: read again, its boundary would be the
@@ -8869,8 +8938,20 @@ function handBack(state: RunState, m: HandedMessage) {
   const { id } = state;
   state.followUp = m.followUp;
   state.pendingPushback = m.pendingPushback;
+  state.pendingSecondGuess = m.pendingSecondGuess;
   state.justRetriggered = m.justRetriggered;
   state.handedBack = m;
+  // The second guess goes back on the row beside the frame, for the same reason
+  // `follow_up` does: the cycle that took it did no work, so a park before the
+  // retry's spawn would otherwise resume with the look spent and nothing to show
+  // for it. `secondGuessRan` comes back with it: the claim is about a cycle that
+  // ran, and this one did not.
+  if (m.pendingSecondGuess !== null) {
+    state.secondGuessRan = false;
+    db()
+      .prepare("UPDATE runs SET second_guess_prompt = ? WHERE id = ?")
+      .run(m.pendingSecondGuess, id);
+  }
   if (m.followUp !== null) {
     db()
       .prepare("UPDATE runs SET follow_up = ?, follow_up_is_note = ? WHERE id = ?")
@@ -9217,7 +9298,12 @@ async function passCycleGuards(state: RunState, segment: Segment): Promise<Cycle
   // run was already under. Held for the pass: the post-cycle cap check and
   // the live guard judge this cycle against the same figure that admitted
   // it, and nothing writes the column between here and that check.
-  const grantedCycles = getRun(id)?.validation_cycles ?? 0;
+  //
+  // Both grants in one figure, because the cap is one number: what a check on
+  // the task bought (`validation_cycles`) and the cycle Second Guessing pays
+  // for (`second_guess`, once per run).
+  const row = getRun(id);
+  const grantedCycles = (row?.validation_cycles ?? 0) + (row?.second_guess ?? 0);
 
   const verdict: BudgetVerdict = evaluateBudget(
     policy,
@@ -9769,6 +9855,11 @@ async function chargeAndBuildCycle(
       ["The continued-work prompt", settings.continuedWorkPrompt],
       ["The continuation prompt", settings.continuationPrompt],
       ["The done-pushback prompt", settings.donePushbackPrompt],
+      // The owed text and never `settings.secondGuessPrompt`: the cycle is sent
+      // `state.pendingSecondGuess`, copied onto the row when the look was
+      // granted, and an edit to the setting in between makes the two differ. A
+      // check on the setting would test text this cycle does not carry.
+      ["The second-guess prompt", state.pendingSecondGuess],
     ] as const
   ).find(([, text]) => text?.includes("\0"));
   if (nulText) {
@@ -9835,6 +9926,7 @@ async function chargeAndBuildCycle(
     followUp: state.followUp,
     followUpIsNote: run.follow_up_is_note,
     pendingPushback: state.pendingPushback,
+    pendingSecondGuess: state.pendingSecondGuess,
     justRetriggered: state.justRetriggered,
     backgroundNotice,
   };
@@ -9875,6 +9967,10 @@ async function chargeAndBuildCycle(
     // buys one cycle and says its piece into that cycle, and a run that
     // parks or crashes after this point has already had it delivered.
     validation: state.pendingPushback,
+    // Consumed and cleared beside it, for the same reason and with the same
+    // one exception: the boundary bought this cycle a look over its own work,
+    // and a run that parks or crashes from here has been told.
+    secondGuess: state.pendingSecondGuess,
     backgroundNotice,
     // Read off the same policy the loop's own exits read, so the promise
     // the opening prompt makes and the rule that ends the run cannot drift:
@@ -9891,7 +9987,31 @@ async function chargeAndBuildCycle(
   // the next pick-up would say the same thing twice into a conversation
   // that has already acted on it. Except a cycle that did no work, which
   // delivered nothing and gives `handed` back to its replacement.
+  //
+  // The second guess beside it, and with one thing added: what makes the look
+  // *spent* is that this cycle carried it, which `nextPrompt` does not always
+  // do. On a resumed conversation it returns the operator's note alone when
+  // `followUp` is set, and the validator's `validation` outranks the second
+  // guess, so a look owed across a park — a pick-up that came with a note is
+  // exactly that — is carried by a later cycle instead. Spending it here would
+  // drop the owed prompt, send the note into the cycle the look widened the cap
+  // for, and end the run saying a look had happened that never did. Between the
+  // grant at the boundary and here a guard can also end the run outright, and
+  // the same sentence would be false of it.
+  //
+  // Above both clears, because the two it reads are the values `nextPrompt` was
+  // handed and are what it decided from.
+  const secondGuessCarried =
+    state.pendingSecondGuess !== null &&
+    (state.sessionId === null ||
+      (state.followUp === null && state.pendingPushback === null));
+
   state.pendingPushback = null;
+  if (secondGuessCarried) {
+    state.pendingSecondGuess = null;
+    state.secondGuessRan = true;
+    db().prepare("UPDATE runs SET second_guess_prompt = NULL WHERE id = ?").run(id);
+  }
   if (state.followUp !== null) {
     state.followUp = null;
     db()
@@ -11276,7 +11396,13 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
   // sentinel and then exits non-zero is `failed` for the same reason: the
   // exit code is the CLI's own verdict that the cycle did not complete, and
   // the text may be a partial stream finalised after a truncation.
-  if (ending === "needs-review" || gaveEverythingBack) {
+  // Named rather than written out again below, because Second Guessing's test
+  // takes it as an input: the rung it would otherwise occupy is the one that
+  // ends the run with the agent asking for a person, and that has to be a fact
+  // the decision can be asked about rather than something inferred from the
+  // control flow that already returned.
+  const askedForAPerson = ending === "needs-review" || gaveEverythingBack;
+  if (askedForAPerson) {
     // Cleared explicitly, and this is the trap. `reportedDone` is hydrated
     // from the row rather than being a fresh local, so a branch that breaks
     // out without touching it writes a stale 1 for a run picked up after an
@@ -11348,13 +11474,59 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
   // A guard cannot be written here at all, since it watches a cycle and
   // its watch went with this one's `finally`.
   const stoppedDuringWait = interrupts.get(id);
-  if (stoppedDuringWait?.kind === "operator") {
+  const stoppedByOperator = stoppedDuringWait?.kind === "operator";
+  if (stoppedByOperator) {
     applyInterrupt(state, stoppedDuringWait);
     return false;
   }
 
-  if (state.reportedDone && !heldBack) {
-    if (!policy.continueAfterDone) {
+  // Second Guessing, and it occupies the one boundary where a `DONE` would end
+  // the run `completed`. `shouldSecondGuess` holds every skip case, including
+  // the two this ladder has already returned on, so the rule is readable and
+  // testable in one place rather than inferred from the control flow above.
+  //
+  // The cap it widens is read below off `grantedCycles`, which is this pass's
+  // figure and so cannot know about a grant made here; the widening is added
+  // to it rather than re-read, for that figure's reason beside it.
+  const secondGuess =
+    state.reportedDone &&
+    !heldBack &&
+    shouldSecondGuess({
+      provider: run.provider,
+      settings: segment.settings,
+      reportedDone: state.reportedDone,
+      needsReview: askedForAPerson,
+      stoppedByOperator,
+      heldBack: heldBack !== null,
+      continueAfterDone: policy.continueAfterDone,
+      // Off the row and never off `state.run`, which is this segment's
+      // hydration: the second-guess cycle ends and the ladder runs again on
+      // what it said, and a stale zero there would buy the same run a second
+      // look — the one shape the once-per-run rule exists to refuse.
+      secondGuessUsed: (getRun(id)?.second_guess ?? 0) !== 0,
+    });
+
+  if (state.reportedDone && !heldBack && !policy.continueAfterDone) {
+    if (secondGuess) {
+      // Both in one statement, because they are one fact split in two: the
+      // flag is what the cap and the once-per-run rule read, and the prompt is
+      // what the cycle it pays for is sent. Written together before that cycle
+      // opens, `recordValidationCycle`'s rule: a run picked up after a restart
+      // has to meet the limit it was already under, or the bound resets every
+      // time the container does. The once-per-run half of the rule is this row,
+      // not the loop's frame — and so is the prompt, for the park's sake.
+      db()
+        .prepare("UPDATE runs SET second_guess = 1, second_guess_prompt = ? WHERE id = ?")
+        .run(segment.settings.secondGuessPrompt, id);
+      state.pendingSecondGuess = segment.settings.secondGuessPrompt;
+      // `secondGuessRan` is deliberately not set here, and this is the case it
+      // exists for: every other guard still reads before that cycle opens, and
+      // one of them can end the run first.
+      log(
+        id,
+        `Agent reported the task complete, and this run is set to take one more work cycle to look its own work over before it ends — Second Guessing is on for this run's provider (${run.provider ?? "claude"}). Every other guard still reads before that cycle opens.`,
+      );
+    } else {
       state.stopReason =
         state.doneRetriggers > 0
           ? `Agent reported the task complete after ${state.doneRetriggers} further work ${
@@ -11365,6 +11537,7 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
       state.endingCode = "done";
       return false;
     }
+  } else if (state.reportedDone && !heldBack) {
     // The operator asked for the budget to be spent rather than for the
     // agent's own judgement to end the run. Fall through to the cap check
     // below, so "keep going" still cannot mean "keep going forever".
@@ -11376,20 +11549,24 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
     );
   }
 
-  // The one guard a verdict may extend, and it extends only this one.
-  // `evaluateBudget` at the top of the next pass still reads duration, run
+  // The cap a verdict or Second Guessing may extend, and it extends only this
+  // one. `evaluateBudget` at the top of the next pass still reads duration, run
   // spend, both window fractions and the install's own limit exactly as it
   // did, so a granted cycle is permission to *ask* for another cycle rather
   // than permission to have one. `validation.ts` carries why the grant has
   // to be counted on the row and capped: `maxIterations` and
   // `maxDurationMinutes` are the only two monotone termini, and one that can
   // be extended without bound is a run nothing ends.
+  // `grantedCycles` is this pass's figure — the one that admitted the cycle
+  // just cut — plus the second guess granted above, which widens the same
+  // number by one and cannot be read back from where this pass took it.
+  const capGrant = grantedCycles + (secondGuess ? 1 : 0);
   if (
     !heldBack &&
     policy.maxIterations !== null &&
-    state.iterations >= policy.maxIterations + grantedCycles
+    state.iterations >= policy.maxIterations + capGrant
   ) {
-    state.stopReason = cycleCapReason(policy.maxIterations, grantedCycles);
+    state.stopReason = cycleCapReason(policy.maxIterations, capGrant);
     state.finalStatus = "completed";
     state.endingCode = "cycle_cap";
     return false;
@@ -11439,6 +11616,19 @@ async function closeRun(state: RunState): Promise<void> {
   // A cycle that threw between making its `CODEX_HOME` and spawning left it.
   const codexHomeLeft = await releaseCodexCycleHome(id);
   if (codexHomeLeft) log(id, `At the end of this run: ${codexHomeLeft}`);
+
+  // Said on the ending rather than left to the log line the grant wrote: the
+  // run's cap grew by one because of this app, and a run that used a cycle past
+  // the limit the operator set with no word about why reads as a guard that
+  // miscounted. `cycleCapReason`'s rule, and `error_max_budget_usd`'s.
+  if (state.secondGuessRan) {
+    state.stopReason = [
+      state.stopReason,
+      "This run was given one extra work cycle to look its own work over after the agent reported the task complete (Second Guessing).",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
 
   // Spend is only ever read from the CLI's `result` event, so a cycle killed
   // before that event lands contributes $0 to `spent_usd`. Say what was
@@ -12537,10 +12727,11 @@ export async function sweepPaused(): Promise<void> {
           // waiting to resume — which is the whole shape this accumulator
           // exists to stop.
           pausedMs: pausedMsAt(run, now),
-          // A run can park at the pre-cycle guard of a cycle a task check
-          // granted, and this is that guard's re-reading: without the grant it
-          // ends on the cap the loop had just widened, instead of resuming.
-          grantedCycles: run.validation_cycles,
+          // A run can park at the pre-cycle guard of a cycle a task check or a
+          // second guess granted, and this is that guard's re-reading: without
+          // the grant it ends on the cap the loop had just widened, instead of
+          // resuming.
+          grantedCycles: run.validation_cycles + (run.second_guess ?? 0),
         },
         now,
       );
@@ -13264,14 +13455,15 @@ export function reopenRun(
         "would ever end it. Give it one of the two.",
     };
   }
-  // The cap every guard site reads, widened by what task checks have granted,
-  // and the door has to read it too or the two disagree in both directions: a
-  // pick-up the guard would admit is refused here, and a limit typed as a total
-  // buys the old grants over again on top. Carried rather than zeroed, because
-  // `reopenRestartClosed` picks a restart's runs up through this door on their
-  // own stored budgets, and the column is on the row so that a restart does not
-  // hand a run back its whole `maxValidationCycles` allowance.
-  const grantedCycles = run.validation_cycles;
+  // The cap every guard site reads, widened by what task checks and Second
+  // Guessing have granted, and the door has to read it too or the two disagree
+  // in both directions: a pick-up the guard would admit is refused here, and a
+  // limit typed as a total buys the old grants over again on top. Carried
+  // rather than zeroed, because `reopenRestartClosed` picks a restart's runs up
+  // through this door on their own stored budgets, and the columns are on the
+  // row so that a restart does not hand a run back its whole
+  // `maxValidationCycles` allowance — or its one second guess.
+  const grantedCycles = run.validation_cycles + (run.second_guess ?? 0);
   if (
     policy.maxIterations !== null &&
     run.iterations >= policy.maxIterations + grantedCycles
@@ -13280,7 +13472,7 @@ export function reopenRun(
       ok: false,
       reason:
         grantedCycles > 0
-          ? `This run has already used ${run.iterations} work cycles, and the check on its task granted ${grantedCycles} of them on top of its limit. Raise the cycle limit above ${
+          ? `This run has already used ${run.iterations} work cycles, and a task check or a second look on it granted ${grantedCycles} of them on top of its limit. Raise the cycle limit above ${
               run.iterations - grantedCycles
             } to carry on.`
           : `This run has already used ${run.iterations} work ${
@@ -13385,6 +13577,13 @@ export function reopenRun(
       // pick-up of the operator who came to answer it. A pick-up stays the
       // fresh segment it has always been, and `reopened_at` is what keeps it
       // one: a check the ending did not wait for began before it.
+      //
+      // `second_guess_prompt` is **not** cleared here, unlike everything else in
+      // this statement. It is not a park's carry that a fresh segment would be
+      // reading stale: it is a promise the run was given and never spent, and
+      // `secondGuessRan`'s hydration reads its absence as "that cycle opened".
+      // Nulling it here would leave `second_guess` set with nothing owed and tell
+      // every later ending of this run that a look happened which never did.
       `UPDATE runs SET status=?, queued_at=?, budget=?, max_iterations=?, follow_up=?,
          follow_up_is_note=?, reopened_at=?,
          started_at=NULL, finished_at=NULL, exit_code=NULL, stop_reason=NULL,

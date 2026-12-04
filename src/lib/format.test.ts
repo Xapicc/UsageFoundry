@@ -131,6 +131,20 @@ test("the cycle a task check granted is counted against the widened cap", () => 
     fmtCycleInFlight({ ...RUNNING, validation_cycles: 0 }),
     "cycle 1 of 2 in flight",
   );
+  // A Second Guessing cycle widens the same cap by one and is a different door
+  // to it, so a figure reading `validation_cycles` alone would put this run over
+  // a limit it has not reached. Both columns at once, because a run can have
+  // had both kinds.
+  assert.equal(
+    fmtCycleInFlight({
+      status: "running",
+      max_iterations: 1,
+      active_iteration: 3,
+      validation_cycles: 1,
+      second_guess: 1,
+    }),
+    "cycle 3 of 3 in flight",
+  );
 });
 
 /**
@@ -1010,18 +1024,29 @@ test("a clipped thread with none of this run's notes reads as it did before", ()
  */
 const liveRun = (
   over: Partial<
-    Pick<RunDTO, "iterations" | "active_iteration" | "max_iterations" | "validation_cycles">
+    Pick<
+      RunDTO,
+      "iterations" | "active_iteration" | "max_iterations" | "validation_cycles" | "second_guess"
+    >
   > = {},
 ) => ({
   iterations: 3,
   active_iteration: 4,
   max_iterations: 3,
   validation_cycles: 0,
+  second_guess: 0,
   ...over,
 });
 
 test("a tile counts granted cycles into the cap and says so", () => {
   assert.equal(fmtLiveCycle(liveRun({ validation_cycles: 2 })), "work cycle 4 of 5 (2 granted)");
+  // The other door to the same cap. One figure has to add both columns or the
+  // tile reads "work cycle 4 of 3" on a run Second Guessing had just extended.
+  assert.equal(fmtLiveCycle(liveRun({ second_guess: 1 })), "work cycle 4 of 4 (1 granted)");
+  assert.equal(
+    fmtLiveCycle(liveRun({ validation_cycles: 1, second_guess: 1 })),
+    "work cycle 4 of 5 (2 granted)",
+  );
 });
 
 test("a tile with no grant names the cycle against the plain cap", () => {
@@ -1033,6 +1058,7 @@ test("a grant cannot widen a run with no cap", () => {
     fmtLiveCycle(liveRun({ max_iterations: 0, validation_cycles: 2 })),
     "work cycle 4",
   );
+  assert.equal(fmtLiveCycle(liveRun({ max_iterations: 0, second_guess: 1 })), "work cycle 4");
 });
 
 /**

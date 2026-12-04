@@ -1229,6 +1229,12 @@ export interface RunDTO {
    */
   validation_cycles?: number;
   /**
+   * Whether Second Guessing bought this run one more work cycle past
+   * `max_iterations`, 0 or 1 — once per run, so a flag rather than a count.
+   * Added into the cap exactly as `validation_cycles` is; see `grantedCycles`.
+   */
+  second_guess?: number;
+  /**
    * The work cycle open right now, or null when no child is running. Read
    * through `fmtCycleInFlight`, which also refuses to trust it on a row that is
    * no longer running.
@@ -1615,6 +1621,8 @@ export interface LiveRunDTO {
   active_iteration: number | null;
   max_iterations: number;
   validation_cycles: number;
+  /** `RunDTO.second_guess`: 0 or 1, and added into the cap beside it. */
+  second_guess: number;
   /** Finished cycles only, as the CLI's `result` events reported them. */
   spent_usd: number;
   /** Finished cycles' tokens — the only spend a Codex tile can show. */
@@ -2724,6 +2732,8 @@ export interface WorkflowInstanceNodeDTO {
     maxIterations: number;
     /** `RunDTO.validation_cycles`: the cap drawn here is the sum of the two. */
     validationCycles: number;
+    /** `RunDTO.second_guess`, and in the same sum. */
+    secondGuess: number;
     /** The cycle open right now. See `fmtCycleInFlight` — never added to the count. */
     activeIteration: number | null;
     startedAt: number | null;
@@ -4387,6 +4397,47 @@ export interface CodexModelDiscoveryCheckDTO {
   codexModelCatalogue: ModelCatalogueEntryDTO[];
 }
 
+/**
+ * The text a second-guessing cycle is sent when the install never replaced it.
+ *
+ * Here rather than beside the other five shipped prompts in `settings.ts`, and
+ * for the reason `MAX_LIST_PROMPT` and `TOKENECONOMIZER_*` are here: the
+ * settings page offers a way back to it, and a client component cannot import
+ * `settings.ts` — that pulls `node:fs` in through `./db`. One definition, two
+ * importers, so the button and the run loop cannot disagree about what the
+ * shipped text is.
+ *
+ * A second look rather than a pushback, and it has to say so. The agent is told
+ * it reported the task complete, because a cycle that arrives out of nowhere
+ * with "check your work" reads as a correction and invites the agent to redo
+ * what it did. What it is — this app spending one more cycle on purpose — is the
+ * fact that keeps it from doing that.
+ *
+ * Biased the same way `DEFAULT_DONE_PUSHBACK_PROMPT` is, for the same reason: an
+ * agent told to look for problems in finished work will otherwise invent
+ * features, refactor working code and churn dependencies, and on a run that is
+ * not isolated that lands in the operator's own checkout. The prohibition is
+ * therefore stated rather than assumed.
+ *
+ * The diff is named against the base branch because that is the only thing that
+ * distinguishes *this run's* work from the branch's history, and a run in the
+ * operator's own folder has no such boundary — hence both shapes in one sentence
+ * rather than a generated one, which would put a fact about isolation into a
+ * prompt the three providers share verbatim.
+ */
+export const DEFAULT_SECOND_GUESS_PROMPT =
+  "You reported the task complete. This is a deliberate second look: this run " +
+  "has one more work cycle, spent checking your own work before it ends. " +
+  "Re-read the original task, then read the diff of what you changed — the " +
+  "diff against the base branch your work started from, for a run in its own " +
+  "worktree; otherwise your own commits and the working tree. " +
+  "Look specifically for bugs, wrong edge cases, unhandled errors, tests that " +
+  "are broken or missing, type errors, and documentation your change made " +
+  "wrong. Where this project has a typecheck or a test suite, run them. Fix " +
+  "what you find and commit it. Do not start new features and do not refactor " +
+  "working code for its own sake. If you find nothing wrong, say so, make no " +
+  "changes, and reply with exactly DONE.";
+
 export interface SettingsDTO {
   sessionCostLimit: number | null;
   weeklyCostLimit: number | null;
@@ -4504,6 +4555,15 @@ export interface SettingsDTO {
   /** How many cycles an unfinished verdict may buy one run. Never null. */
   maxValidationCycles: number;
   donePushbackPrompt: string;
+  /**
+   * One more work cycle to look the run's own work over after a `DONE`, per
+   * provider. All three off by default. See `settings.secondGuessClaude`.
+   */
+  secondGuessClaude: boolean;
+  secondGuessCodex: boolean;
+  secondGuessLocal: boolean;
+  /** What that cycle is told. `DEFAULT_SECOND_GUESS_PROMPT` when never edited. */
+  secondGuessPrompt: string;
   liveGuardIntervalSeconds: number;
   /** How long a work cycle may print nothing before it is ended. Never null. */
   maxCycleSilenceMinutes: number;

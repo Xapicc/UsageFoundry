@@ -12,6 +12,8 @@ import { useEffect, useState } from "react";
  * typed once, if ever. Token use sits with them and for the same reason, one
  * step further out: both of its switches are experiments an operator turns on
  * deliberately, and neither is something a working install ever needs to visit.
+ * Second guessing sits with the unattended settings rather than by the prompts,
+ * because what an operator reaches for there is the switch and not the text.
  */
 const SECTIONS = [
   { id: "limits", label: "Subscription limits" },
@@ -20,6 +22,7 @@ const SECTIONS = [
   // reads as a section that is missing and one that arrived unannounced.
   { id: "guards", label: "Default guard set" },
   { id: "unattended", label: "Unattended runs" },
+  { id: "secondguess", label: "Second guessing" },
   { id: "tokens", label: "Token use" },
   { id: "plugins", label: "Plugins" },
   { id: "pi-extensions", label: "Pi extensions" },
@@ -221,6 +224,10 @@ const EDITABLE_PATHS = [
   "resolutionBudgetUSD",
   "continuationPrompt",
   "donePushbackPrompt",
+  "secondGuessClaude",
+  "secondGuessCodex",
+  "secondGuessLocal",
+  "secondGuessPrompt",
   "isolationPreamble",
   "continuedWorkPrompt",
   "liveGuardIntervalSeconds",

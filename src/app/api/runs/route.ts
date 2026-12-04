@@ -152,12 +152,19 @@ export async function GET(req: Request) {
     //
     // The two git-directory columns are the run page's alone, which is sent
     // them parsed as `gitDir`.
+    //
+    // `second_guess_prompt` is the loop's, not anybody's reading: the prompt a
+    // boundary owes the run's next cycle, held on the row so a park cannot drop
+    // it. Shipped it would be the prompt's whole text on a four-second poll of a
+    // hundred rows to draw nothing. The flag beside it stays — it is one bit and
+    // `grantedCycles` draws the cap with it.
     const {
       budget: _budget,
       agent: _agent,
       needs_review_reason: _needsReviewReason,
       git_dir_baseline: _gitDirBaseline,
       git_dir_report: _gitDirReport,
+      second_guess_prompt: _secondGuessPrompt,
       ...rest
     } = r;
     return {

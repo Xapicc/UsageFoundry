@@ -657,6 +657,13 @@ export function providerTerminusRefusal(
  * A granted cycle is named rather than folded into the total: a run that ends
  * on a cap the operator never typed has to say where the rest of it came from,
  * or "used all 2" beside a limit of 1 reads as a guard that miscounted.
+ *
+ * **And the grant is not attributed.** Two doors open one here — the check on
+ * the run's task, and Second Guessing — and this function is handed their sum,
+ * so naming either would be a claim about a check that may never have run.
+ * `closeRun` appends Second Guessing's own sentence when one was granted, which
+ * is where the operator learns which door it was; a stop reason guessing first
+ * and being contradicted a line later is worse than not guessing.
  */
 export function cycleCapReason(maxIterations: number, granted: number): string {
   if (granted <= 0) {
@@ -664,7 +671,7 @@ export function cycleCapReason(maxIterations: number, granted: number): string {
       maxIterations === 1 ? "cycle" : "cycles"
     } allowed for this run.`;
   }
-  return `Used all ${maxIterations + granted} work cycles allowed for this run: the ${maxIterations} it was given and ${granted} more the check on its task granted.`;
+  return `Used all ${maxIterations + granted} work cycles allowed for this run: the ${maxIterations} it was given and ${granted} more granted to it past that limit.`;
 }
 
 /**

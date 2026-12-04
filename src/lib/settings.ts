@@ -10,6 +10,10 @@ import {
   type ModelCatalogueEntry,
 } from "./modelCatalogue";
 import type { LimitConfig, WeeklyAnchor } from "./windows";
+// A value, not a type: `DEFAULT_SECOND_GUESS_PROMPT` lives in the mirror
+// because the settings page's reset-to-default button has to render it and a
+// client component cannot reach this module. See the note beside it there.
+import { DEFAULT_SECOND_GUESS_PROMPT } from "./apiTypes";
 import type {
   CodexEffortLevel,
   EffortLevel,
@@ -726,6 +730,47 @@ export interface Settings {
    */
   donePushbackPrompt: string;
   /**
+   * Give a run one more work cycle to look over its own work before its `DONE`
+   * ends it — Claude's runs, Codex's and local ones each by their own switch.
+   *
+   * Off by default, `validateTaskCompletion`'s reason: this app does not ship
+   * things that spend on their own. It is one extra cycle per run, spent with
+   * no limit in sight — the run has said it is finished — and it extends the
+   * cap the operator set by one.
+   *
+   * Three switches rather than one because they are three providers with three
+   * bills, and this app can only price one of them. `secondGuessClaude` is the
+   * one whose extra cycle shows a number; a Codex cycle is billed on the
+   * operator's Codex plan and a local one is kept out of every meter, so those
+   * two are unknown rather than free — `unmeasuredSpendNotice`'s rule, and the
+   * reason the switches are not ordered by what they seem to cost. A single
+   * flag would still make an operator who will not pay for one on Claude pay
+   * for it there too, which is the half of this that the pricing cannot settle.
+   *
+   * Read as `=== true`, `continueAfterDone`'s rule: a string `"false"` off the
+   * wire has to fail safe. It is read per cycle off `getSettings()`, like every
+   * other switch here, so switching it off reaches runs already in flight — but
+   * only up to the boundary, since `runs.second_guess` records that a run has
+   * already had its one.
+   */
+  secondGuessClaude: boolean;
+  secondGuessCodex: boolean;
+  secondGuessLocal: boolean;
+  /**
+   * Sent when a run is given its second-guessing cycle.
+   *
+   * `donePushbackPrompt`'s shape and its reason — a cycle whose prompt is a
+   * *reply* to what the agent just said — with the opposite ending. That one
+   * exists because the run is being told it is *not* over; this one is a
+   * deliberate second look at work the run believes is finished, so it names
+   * `DONE` as the answer when the look finds nothing and the run does end on
+   * it. Feeding it `continuationPrompt` instead would ask an agent that has
+   * just said it was finished to carry on with the task.
+   *
+   * Blank keeps what is stored, the rule the four prompts above share.
+   */
+  secondGuessPrompt: string;
+  /**
    * How often a live-enforced run re-reads usage during a work cycle.
    *
    * A cadence, not a ceiling, so the no-default-numbers rule above does not
@@ -1254,6 +1299,10 @@ export const DEFAULTS: Settings = {
   validationBudgetUSD: 1,
   maxValidationCycles: 2,
   donePushbackPrompt: DEFAULT_DONE_PUSHBACK_PROMPT,
+  secondGuessClaude: false,
+  secondGuessCodex: false,
+  secondGuessLocal: false,
+  secondGuessPrompt: DEFAULT_SECOND_GUESS_PROMPT,
   liveGuardIntervalSeconds: 60,
   maxCycleSilenceMinutes: 120,
   resumeGraceHours: 24,

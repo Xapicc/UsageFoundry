@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, afterEach, before, describe, it } from "node:test";
 import type { BudgetPolicy } from "./budget";
+import type { RunProviderDTO } from "./apiTypes";
 // Type-only, so it is erased rather than hoisted above the environment setup
 // below — the same reason the values come through `require`.
 import type { PersistedRunEvent, RunStatus } from "./orchestrator";
@@ -137,6 +138,8 @@ const {
   withoutLeftOut,
   needsLiveSpendTelemetry,
   nextPrompt,
+  secondGuessEnabledFor,
+  shouldSecondGuess,
   priorReadsNotice,
   permissionDenials,
   hookInjection,
@@ -1238,6 +1241,7 @@ describe("prompt for the next work cycle", () => {
     continuation: "CONTINUE",
     donePushback: "PUSHBACK",
     validation: null as string | null,
+    secondGuess: null as string | null,
     backgroundNotice: null as string | null,
     // Off in the base so every case below reads as it did before the completion
     // notice existed; the cases that are *about* it turn it on by name.
@@ -1657,6 +1661,196 @@ describe("prompt for the next work cycle", () => {
         "NOTE",
       );
     });
+  });
+
+  /**
+   * What a cycle Second Guessing bought is told.
+   *
+   * Pure and billed, and the ranking is the whole of it: three standing texts
+   * want the same slot on a resumed cycle and each of the three wrong orders is
+   * a cycle spent saying something other than what it was bought to say. A
+   * continuation here asks an agent that has just reported completion to carry
+   * on with the task; the second guess in the validator's place sends the run to
+   * look for problems where a judge has already named one.
+   */
+  describe("when the boundary bought a second-guessing cycle", () => {
+    const SG = "SECOND-GUESS";
+    const BG = "BACKGROUND";
+
+    it("is the whole of a resumed turn", () => {
+      assert.equal(nextPrompt({ ...base, secondGuess: SG }), wall(SG));
+      // And in place of the pushback a `DONE` would otherwise have earned: that
+      // one says the run does *not* end on DONE, which is the opposite of what
+      // this cycle is told.
+      assert.equal(
+        nextPrompt({ ...base, justRetriggered: true, secondGuess: SG }),
+        wall(SG),
+      );
+    });
+
+    it("sits below the operator's own note", () => {
+      // The one promise `docs/runs.md` makes about a prompt: words a person
+      // typed are sent verbatim, and nothing is lost that the agent cannot see —
+      // the grant is on the run's log and the row.
+      assert.equal(nextPrompt({ ...base, followUp: "NOTE", secondGuess: SG }), "NOTE");
+    });
+
+    it("sits below the validator's pushback", () => {
+      // A verdict is a second party having found something missing; the second
+      // guess is only this app deciding to have another look. Unreachable in the
+      // loop — a held boundary never buys one — so the rank is pinned here
+      // rather than left to follow from a control flow two files away.
+      assert.equal(
+        nextPrompt({ ...base, validation: "MISSING", secondGuess: SG }),
+        wall("MISSING"),
+      );
+    });
+
+    it("rides ahead of the stopped-tasks note, as every reply prompt does", () => {
+      assert.equal(
+        nextPrompt({ ...base, backgroundNotice: BG, secondGuess: SG }),
+        wall(`${BG}\n\n${SG}`),
+      );
+    });
+
+    it("follows the task on a fresh conversation, where the agent has no memory of it", () => {
+      assert.equal(
+        nextPrompt({ ...base, sessionId: null, secondGuess: SG }),
+        wall(`TASK\n\n${SG}`),
+      );
+    });
+  });
+});
+
+/**
+ * Whether a run's `DONE` buys one more cycle to look its own work over.
+ *
+ * Pure, and every branch is a billing decision that fails silently in one
+ * direction or the other: a second guess granted where it should not spends
+ * money on a run that should have ended, and one refused is a feature that
+ * quietly never fires, which is indistinguishable from a switch nobody turned
+ * on. The skip cases are listed here rather than left to the loop's control
+ * flow because three of them have *already returned* by the time the loop asks
+ * — a stop, a needs-review — and a test that could only reach them through the
+ * loop would not be able to say why the rung sits where it does.
+ */
+describe("whether a run gets its second-guessing cycle", () => {
+  const settings = {
+    secondGuessClaude: true,
+    secondGuessCodex: true,
+    secondGuessLocal: true,
+  };
+  const base = {
+    // A row no door named a provider for, which is Claude, `selectCycleAdapter`'s
+    // reading and the majority of runs on an install that predates the column.
+    provider: null as RunProviderDTO | null,
+    settings,
+    reportedDone: true,
+    needsReview: false,
+    stoppedByOperator: false,
+    heldBack: false,
+    continueAfterDone: false,
+    secondGuessUsed: false,
+  };
+  const asks = (override: Partial<typeof base>): boolean =>
+    shouldSecondGuess({ ...base, ...override });
+
+  it("fires on the boundary where DONE would end the run completed", () => {
+    // No cycle-count input, and deliberately: the grant is what widens the cap
+    // by one, so a one-cycle run — whose cap is already spent at the boundary
+    // that grants this — is not refused by it. Whether such a run ever reaches
+    // here is a different question and answered elsewhere: it is not told the
+    // token, so a look is rare rather than impossible.
+    assert.equal(asks({}), true);
+  });
+
+  it("does not fire when a verdict held the boundary open", () => {
+    // A check on the task is a second party having read this run's work and
+    // found something missing, and its prompt says what is missing. Buying a
+    // second look on top spends a cycle finding it again.
+    assert.equal(asks({ heldBack: true }), false);
+  });
+
+  it("does not fire when the run asked for a person", () => {
+    // `needs-review`, and the shape that takes the same rung: a cycle that gave
+    // its tasks back with no ending. Neither is a claim about work being
+    // finished, so there is nothing to look back over.
+    assert.equal(asks({ needsReview: true }), false);
+    assert.equal(asks({ needsReview: true, reportedDone: true }), false);
+  });
+
+  it("does not fire when the operator stopped the run", () => {
+    assert.equal(asks({ stoppedByOperator: true }), false);
+  });
+
+  it("does not fire on a cap ending with no DONE", () => {
+    // The agent never claimed the work was finished, and `reportedDone` is the
+    // only thing that says it did.
+    assert.equal(asks({ reportedDone: false }), false);
+  });
+
+  it("does not fire when the run is set to carry on past a DONE", () => {
+    // That policy already sends the agent back in with `donePushbackPrompt`,
+    // which is the same instruction: re-read the task, run the tests, fix what
+    // fails. Two extra cycles for one DONE is a second guess paid for twice.
+    assert.equal(asks({ continueAfterDone: true }), false);
+  });
+
+  it("fires at most once per run", () => {
+    // Read off `runs.second_guess`, and written before the cycle it pays for
+    // opens, so a restart cannot grant it again. The second-guess cycle ends on
+    // the same ladder as any other, so without this a run that says DONE twice
+    // is given a third look.
+    assert.equal(asks({ secondGuessUsed: true }), false);
+  });
+
+  it("does not fire when the run's provider has the switch off", () => {
+    assert.equal(
+      asks({ settings: { secondGuessClaude: false, secondGuessCodex: true, secondGuessLocal: true } }),
+      false,
+    );
+    assert.equal(
+      asks({
+        provider: "codex",
+        settings: { secondGuessClaude: true, secondGuessCodex: false, secondGuessLocal: true },
+      }),
+      false,
+    );
+    assert.equal(
+      asks({
+        provider: "local",
+        settings: { secondGuessClaude: true, secondGuessCodex: true, secondGuessLocal: false },
+      }),
+      false,
+    );
+  });
+
+  it("takes each provider's own switch, and reads a null as Claude", () => {
+    assert.equal(secondGuessEnabledFor(null, settings), true);
+    assert.equal(secondGuessEnabledFor("claude", settings), true);
+    assert.equal(
+      secondGuessEnabledFor("codex", { ...settings, secondGuessCodex: false }),
+      false,
+    );
+    assert.equal(
+      secondGuessEnabledFor("local", { ...settings, secondGuessLocal: false }),
+      false,
+    );
+  });
+
+  it("refuses a switch that is not a boolean", () => {
+    // `continueAfterDone`'s rule, read per key: this blob is JSON in a settings
+    // row and can be hand-edited, and a string "true" must not switch on a
+    // thing that spends. The cast is the shape the wire can carry, which
+    // `Settings` says it cannot.
+    const offTheWire = {
+      secondGuessClaude: "true" as unknown as boolean,
+      secondGuessCodex: 1 as unknown as boolean,
+      secondGuessLocal: null as unknown as boolean,
+    };
+    assert.equal(secondGuessEnabledFor(null, offTheWire), false);
+    assert.equal(secondGuessEnabledFor("codex", offTheWire), false);
+    assert.equal(secondGuessEnabledFor("local", offTheWire), false);
   });
 });
 
@@ -5866,6 +6060,7 @@ describe("the previous cycle's stopped background tasks, read back from the log"
         continuation: "CONTINUE",
         donePushback: "PUSHBACK",
         validation: null,
+        secondGuess: null,
         backgroundNotice: previousCycleStoppedTasksNotice(runId),
         endsOnDone: false,
       });

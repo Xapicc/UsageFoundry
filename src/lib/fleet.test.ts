@@ -1089,6 +1089,20 @@ describe("the pick-up sheet at its defaults", () => {
     assert.equal(capOf(granted), 3, "3 used, 1 of them granted: cap 3 + 1 = 4");
   });
 
+  it("does not hand a run back the cycle Second Guessing already granted", () => {
+    // The same double grant through the other door: `reopenRun` widens the cap
+    // by `validation_cycles + second_guess`, so a pick-up subtracting only the
+    // check's column gives a run one more cycle than the press asked for.
+    const looked = run("default-second-guessed", "stopped", { iterations: 3 });
+    dbMod
+      .db()
+      .prepare("UPDATE runs SET second_guess = 1 WHERE id = ?")
+      .run(looked);
+
+    assert.deepEqual(fleet.reopenFleet([looked], SHEET_DEFAULT).reopened, [looked]);
+    assert.equal(capOf(looked), 3, "3 used, 1 of them granted: cap 3 + 1 = 4");
+  });
+
   it("keeps each run's own spending limit when nobody touched that field", () => {
     // The field used to send `null` when blank, and `reopenFleet` lays the wire
     // over each run's stored budget, so an explicit `null` removed the limit

@@ -2984,6 +2984,35 @@ function migrate(db: Database.Database) {
   // destroys nothing, and `SCHEMA_VERSION` records that a *rebuild* finished.
   addColumn(db, "runs", "provider", "TEXT");
 
+  // Whether this run has already had its Second Guessing cycle — the one extra
+  // cycle a `DONE` buys when the operator turned that on for the run's
+  // provider. A flag rather than `validation_cycles`' counter, because it is
+  // once per run and there is no second one to count to: a reopened run does
+  // not get another, so the row has to carry the fact past the ending.
+  //
+  // Counted into the cycle cap the way `validation_cycles` is, at every site
+  // that reads it, and for the same reason — `maxIterations` and
+  // `maxDurationMinutes` are the only two monotone termini and a grant that
+  // resets on a restart is a cap nothing enforces. Written before the cycle it
+  // pays for opens, `recordValidationCycle`'s rule, so a restart cannot hand a
+  // run its second guess back.
+  addColumn(db, "runs", "second_guess", "INTEGER NOT NULL DEFAULT 0");
+
+  // The prompt for the cycle `second_guess` bought, and the difference between
+  // a second guess that has been *delivered* and one that has only been
+  // granted. The grant is written at the boundary and the cycle it pays for is
+  // the next pass, so a guard can park the run in between — and a park tears
+  // down the loop's frame, where the prompt lived. Held here instead, on the
+  // row and cleared when the cycle is charged, exactly as `follow_up` is: an
+  // owed message has to outlive the segment that owes it, or the run resumes
+  // on the plain continuation prompt with its once-per-run look already spent
+  // and nothing to show for it.
+  //
+  // NULL also means "nothing owed", which is the second half of what the run's
+  // ending claims: a row with the flag set and this still set has been granted
+  // its look and not given it, and `closeRun` must not say otherwise.
+  addColumn(db, "runs", "second_guess_prompt", "TEXT");
+
   // The taskboard: one board across every mount, holding units of work that a
   // chat turn, an orchestrator block or a work cycle can read and write.
   //

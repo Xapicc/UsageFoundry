@@ -145,21 +145,28 @@ export function fmtCycles(used: number, cap: number): string {
 }
 
 /**
- * Work cycles the check on this run's task granted past the limit it was given.
+ * Work cycles granted past the limit this run was given, by either door that
+ * opens one: the check on its task, and Second Guessing.
  *
  * The guard's cap is `max_iterations` plus these (`RunProgress.grantedCycles`
- * in `budget.ts`), so every figure that draws the cap adds them, or a run that
- * used exactly what it was allowed reads "2/1" over a bar at 200%. Each of them
- * also says the grant is there, or sits over a sentence that does, rather than
- * folding it into the total, for `cycleCapReason`'s reason: a cap that grew
- * without a word reads as a guard that miscounted. Zero under no cap, which a
- * grant cannot widen. Shared by the run page and `/runs/live`'s tiles, so the
- * two cannot draw one run against two caps.
+ * in `budget.ts`, which sums the two columns), so every figure that draws the
+ * cap adds them, or a run that used exactly what it was allowed reads "2/1" over
+ * a bar at 200%. Each of them also says the grant is there, or sits over a
+ * sentence that does, rather than folding it into the total, for
+ * `cycleCapReason`'s reason: a cap that grew without a word reads as a guard
+ * that miscounted. Zero under no cap, which a grant cannot widen. Shared by the
+ * run page and `/runs/live`'s tiles, so the two cannot draw one run against two
+ * caps — and by every other reader of the cap, which is why this is the one
+ * place the two columns are added.
  */
 export function grantedCycles(
-  run: Pick<RunDTO, "max_iterations" | "validation_cycles">,
+  run: Pick<
+    RunDTO,
+    "max_iterations" | "validation_cycles" | "second_guess"
+  >,
 ): number {
-  return run.max_iterations > 0 ? (run.validation_cycles ?? 0) : 0;
+  if (run.max_iterations <= 0) return 0;
+  return (run.validation_cycles ?? 0) + (run.second_guess ?? 0);
 }
 
 /**
@@ -173,7 +180,11 @@ export function grantedCycles(
 export function fmtLiveCycle(
   run: Pick<
     RunDTO,
-    "iterations" | "active_iteration" | "max_iterations" | "validation_cycles"
+    | "iterations"
+    | "active_iteration"
+    | "max_iterations"
+    | "validation_cycles"
+    | "second_guess"
   >,
 ): string {
   const granted = grantedCycles(run);
@@ -259,7 +270,11 @@ export function resolveLiveModel(run: {
 export function fmtCycleInFlight(
   run: Pick<
     RunDTO,
-    "status" | "max_iterations" | "active_iteration" | "validation_cycles"
+    | "status"
+    | "max_iterations"
+    | "active_iteration"
+    | "validation_cycles"
+    | "second_guess"
   >,
 ): string | null {
   if (run.status !== "running") return null;
