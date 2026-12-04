@@ -46,7 +46,7 @@ import {
   runPreReviewCheck,
   type PreReviewRun,
 } from "./certifyingReview";
-import { installBudgetRefusal } from "./installBudget";
+import { installBudgetRefusal, installWindowPolicy } from "./installBudget";
 import { notifyGateHeld } from "./notify";
 import {
   blockWaitingRun,
@@ -105,6 +105,7 @@ import {
   evaluateInstanceBudget,
   fractionGuardRefusal,
   guardWindowsOf,
+  installWindowDoorRefusal,
   instanceBudgetIsOff,
   normalizeInstanceBudget,
   spendHeadroom,
@@ -2392,6 +2393,14 @@ export function workflowGuardWindows(id: string): GuardWindows[] {
  * `scheduleRefusal` refuses a workflow with a block that reports no cost, which
  * a Codex block is, so a schedule never presses a graph that holds one.
  *
+ * **And a third budget of the same pass: the install's own ceiling on Claude's
+ * windows**, asked of every block off `snapshot` — already in hand, and Claude's,
+ * so this door costs no second reading. Per block and by that block's provider,
+ * because the exclusion is the point: a `local` or a `codex` block in the same
+ * graph spends none of a Claude subscription and is admitted while its Claude
+ * neighbour is refused, each naming itself. A window with no reading refuses
+ * here, as it does at every other creation door.
+ *
  * `trigger` records *which* press of Run this was, and it grants nothing: there
  * is still no field on it that can reach a guard, a permission mode or an
  * isolation choice, so a schedule remains "the same `startWorkflow`, with
@@ -2498,6 +2507,11 @@ export function startWorkflow(
   // not hold. A loop frames the blocks it repeats and each of those is planned
   // on its own account, which is where the guards a pass runs under come from.
   const defaults = chatGuards();
+  // Read once for the whole pass, and asked of every block below: the install's
+  // own ceiling on Claude's windows. Hoisted rather than read per node because a
+  // graph can hold dozens of blocks and one settings read each is a table read
+  // per block for a number that cannot change inside one event-loop turn.
+  const windowPolicy = installWindowPolicy();
   const plans = new Map<string, Omit<CreateRunInput, "dependsOn" | "origin">>();
   const readings: GuardSnapshots = { claude: snapshot };
   if (codexSnapshot) readings.codex = codexSnapshot;
@@ -2546,6 +2560,36 @@ export function startWorkflow(
       readings,
     );
     if (unread) return { ok: false, reason: `“${node.name}”: ${unread}` };
+
+    // And the install's own ceiling on Claude's windows, a wider limit than the
+    // block's budget and asked after it, off the same reading. Per block rather
+    // than once for the graph, and that is the whole of the Claude-only rule: the
+    // reading in hand is Claude's whichever block is being planned, so the only
+    // thing that can tell a Claude block from a `local` or a `codex` one is the
+    // provider on it, and a local *run* block in the same graph has to be admitted
+    // while its Claude neighbour is refused. A window with no reading refuses here
+    // for the same reason it does at every other creation door — see
+    // `installWindowDoorRefusal`.
+    //
+    // **An orchestrator block is judged as Claude whatever its provider says.**
+    // The provider on it names where the runs it *emits* go, and this press
+    // creates no run for it — what the press buys is the turn that decides what
+    // to emit, and that turn is a `CLAUDE_BIN` child for every provider
+    // (`runOrchestratorChild`, whose prompt is what tells a local block's planner
+    // its runs are not Claude's). So a `local` orchestrator block spends Claude
+    // usage the moment it starts, and `startBlockTurn` refuses it on this limit
+    // anyway: `windowRefusal` there is deliberately not put through the provider
+    // gate. Admitting it here would therefore be the one outcome this door exists
+    // to prevent — the press answers ok, an instance row exists, and the block is
+    // settled `failed` an hour later — and a schedule repeats that on every fire
+    // with nobody present to read it.
+    const overWindow = installWindowDoorRefusal(
+      node.kind === "orchestrator" ? null : (ready.input.provider ?? null),
+      windowPolicy,
+      { session: snapshot.session, weekly: snapshot.weekly },
+    );
+    if (overWindow) return { ok: false, reason: `“${node.name}”: ${overWindow}` };
+
     plans.set(node.id, ready.input);
   }
 
@@ -6281,7 +6325,8 @@ export function earlierPassSection(instance: WorkflowInstance, nodeId: string): 
  * The gate in front of it is a chat turn's, and one thing more: the host
  * process budget — taken at `advanceInstance`'s claim rather than here, so a
  * shortage defers this turn instead of failing it — `windowRefusal()`, the
- * operator's own configured ceiling already spent, `installBudgetRefusal()`,
+ * operator's ceiling on Claude's own windows, which is the install's setting
+ * where one is set and 100% of the window where none is, `installBudgetRefusal()`,
  * the install-wide rolling-day limit, which this is one of the places to ask
  * (`docs/agent/budgets-and-guards/concurrency-and-install-ceiling.md` lists
  * them all), and
@@ -6413,6 +6458,12 @@ async function startBlockTurn(
   // claim: it bounds what the whole install spends in a rolling day rather than
   // how many children exist, so nothing upstream has already asked it on this
   // block's behalf and a block holding its slot must still be refused by it.
+  //
+  // `windowRefusal` is the install's ceiling on Claude's windows where the
+  // operator has set one, and asks it by nothing but the reading — a deciding
+  // turn spends Claude usage whatever the block's provider is, which is why it is
+  // not put through `installWindowVerdictForRun`'s provider gate the way the
+  // creation doors are.
   const refusal = (await windowRefusal()) ?? installBudgetRefusal();
   if (refusal) {
     settleBlock(instanceId, nodeId, { status: "failed", error: refusal, costUSD: 0 });

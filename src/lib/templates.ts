@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { db } from "./db";
 import {
   ENFORCEMENT_MODES,
+  fractionAboveOneRefusal,
   normalizePolicy,
   policyNumberRefusal,
   type BudgetPolicy,
@@ -261,19 +262,9 @@ export function normalizeTemplateInput(
   // is stored as a 1.5% guard that parks every run the template hands out
   // almost at once. Nothing on the wire says which reading was meant, so a
   // value `normalizePolicy` would fold is refused rather than guessed at.
-  const foldedGuard = WINDOW_GUARDS.find(([key]) => {
-    const n = Number(rawBudget[key]);
-    return Number.isFinite(n) && n > 1;
-  });
-  if (foldedGuard) {
-    const [key, label] = foldedGuard;
-    return {
-      ok: false,
-      error:
-        `${key} (${label}) is ${String(rawBudget[key])}, but a window guard is ` +
-        "a fraction from 0 to 1 — 0.8 for 80%. Above 1 it would be read as a " +
-        "percentage and divided by 100.",
-    };
+  for (const [key, label] of WINDOW_GUARDS) {
+    const refusal = fractionAboveOneRefusal(String(key), label, rawBudget[key]);
+    if (refusal) return { ok: false, error: refusal };
   }
 
   const budget = normalizePolicy(rawBudget);

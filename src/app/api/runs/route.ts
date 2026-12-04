@@ -40,11 +40,14 @@ import {
 } from "../../../lib/settings";
 import { modelRefusal } from "../../../lib/modelCatalogue";
 import { codexGuardSnapshot } from "../../../lib/codexAccount";
+import { installWindowPolicy } from "../../../lib/installBudget";
 import { signedOutRunRefusal } from "../../../lib/claudeAuth";
 import { checkLocalModelServed, getLocalSignIn, parseLocalSignIn } from "../../../lib/localProvider";
 import { resolveAgentForRun, runAgentDTO } from "../../../lib/agents";
 import {
   ENFORCEMENT_MODES,
+  installWindowDoorRefusal,
+  installWindowPolicyIsOff,
   normalizePolicy,
   policyNumberRefusal,
   providerTerminusRefusal,
@@ -471,13 +474,35 @@ async function postHandler(req: Request) {
   // an instance. The snapshot is awaited before `createRun` rather than inside
   // it: that function runs from entry to INSERT with no `await` at all, and one
   // here would silently reintroduce two agents in one directory.
-  if (policy.maxWeeklyFraction !== null || policy.maxSessionFraction !== null) {
+  //
+  // **The install's ceiling on Claude's windows is asked off the same reading,**
+  // which is why the fetch below is not conditioned on the run's own guards:
+  // that limit is install-wide and is set on its own two settings. A `local` or a
+  // `codex` run is never refused by it, so that run fetches the reading only when
+  // its own guards need one, and the Claude reading is fetched only for the two
+  // providers that spend from it.
+  const windowPolicy = installWindowPolicy();
+  const windowLimitOn = !installWindowPolicyIsOff(windowPolicy);
+  const installWindowQuestion =
+    windowLimitOn && provider !== "codex" && provider !== "local";
+  if (
+    policy.maxWeeklyFraction !== null ||
+    policy.maxSessionFraction !== null ||
+    installWindowQuestion
+  ) {
     // A Codex run's guards read the Codex account's windows, so that is the
     // reading whose absence refuses it here.
     const snapshot =
       provider === "codex" ? await codexGuardSnapshot() : await currentSnapshot();
     const refusal = windowGuardRefusal(policy, snapshot, provider);
     if (refusal) return NextResponse.json({ error: refusal }, { status: 400 });
+    if (installWindowQuestion) {
+      const overWindow = installWindowDoorRefusal(provider ?? null, windowPolicy, {
+        session: snapshot.session,
+        weekly: snapshot.weekly,
+      });
+      if (overWindow) return NextResponse.json({ error: overWindow }, { status: 400 });
+    }
   }
 
   try {

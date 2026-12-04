@@ -2,7 +2,7 @@
 
 [← testing index](../testing.md)
 
-Read before adding or editing tests of `budget.ts`, `installBudget.ts`, `installSpend`, the instance budget, `assistRefusal`'s process count, `costBaseline`, `costSplit`, `cycleCostAfterResult`, `cycleSpendOf`, `liveGuardTick`'s budget half, the cycle a task check grants and the calibrate route's `measureCeilings`; the new-run form's `budgetPayload.ts`, `formProblems.ts` and `formSeed.ts` are in [The new-run form's limits](run-form-limits.md).
+Read before adding or editing tests of `budget.ts`, `installBudget.ts`, `installSpend`, the instance budget, `assistRefusal`'s process count, `costBaseline`, `costSplit`, `cycleCostAfterResult`, `cycleSpendOf`, `liveGuardTick`'s budget half, the cycle a task check grants and the calibrate route's `measureCeilings`. Split out of this file: the new-run form's `budgetPayload.ts`, `formProblems.ts` and `formSeed.ts` are in [The new-run form's limits](run-form-limits.md), and the install's ceiling on Claude's windows — `evaluateInstallWindowGuard`, `installWindowVerdictForRun`, `installWindowDoorRefusal`, `installWindowResumeAt` and the two creation doors — is in [The install's ceiling on Claude's windows](install-window-limit.md).
 
 `assistBudget.test.ts`, which opens the database, is a *count over three tables*, which is what `assistBudgetRefusal` beside it cannot be tested on: the rule is pure and the defect was never in the rule — it was that the cap read one kind of child and three others consulted nothing, so a `run_reviews` row, a `chat_sessions` row and a `workflow_instance_blocks` row are written and the count asked about each.
 

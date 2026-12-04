@@ -10043,6 +10043,147 @@ describe("the live guard against a cycle that ends while it is scanning", () => 
   });
 });
 
+/**
+ * The install's ceiling on Claude's windows, on the live tick.
+ *
+ * The tick is the one place the provider gate is held twice over — once inside
+ * `installWindowVerdictForRun` and once in the line that decides which run gets
+ * the Claude snapshot — and both are silent when wrong: a `local` run cut on a
+ * limit over a window it never touches looks exactly like a working guard, and a
+ * Claude run left alone looks like a limit that was never read. The snapshot is
+ * handed in through the same seam the race cases above use, because the figure
+ * that matters is a `guardFraction` off the transcripts and this fixture's
+ * transcripts hold no usage.
+ */
+describe("the install's window ceiling on the live tick", () => {
+  const { currentSnapshot, liveGuardTick } =
+    require("./orchestrator") as typeof import("./orchestrator");
+  type Guard = {
+    policy: BudgetPolicy;
+    progress: () => import("./budget").RunProgress;
+  };
+  const shared = globalThis as unknown as {
+    __ufLiveGuards: Map<string, Guard>;
+    __ufInterrupts: Map<string, import("./orchestrator").Interrupt>;
+    __ufSnapshotInflight?: Promise<import("./windows").UsageSnapshot> | null;
+    __ufGuardScan: { at: number };
+  };
+  let seq = 0;
+
+  function insertRun(provider: string): string {
+    const id = `install-win-${++seq}`;
+    db()
+      .prepare(
+        `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations,
+                           iterations, created_at, started_at, work_dir, provider)
+         VALUES (?, ?, 'do the thing', 'running', ?, '{"maxIterations":4,"maxDurationMinutes":600}',
+                 0, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        ws,
+        JSON.stringify({ maxIterations: 4, maxDurationMinutes: 600 }),
+        Date.now() + seq,
+        Date.now() - 60_000,
+        `${ws}/install-win-${seq}`,
+        provider,
+      );
+    return id;
+  }
+
+  /** A guard whose own guards admit the cycle, so the install's is what decides. */
+  function register(id: string): void {
+    shared.__ufLiveGuards.set(id, {
+      policy: normalizePolicy({
+        maxIterations: 4,
+        maxDurationMinutes: 600,
+        enforcement: "live",
+      }),
+      progress: () => ({
+        iterations: 0,
+        spentUSD: 0,
+        spentTokens: 0,
+        startedAt: Date.now(),
+      }),
+    });
+  }
+
+  /** One tick, judged on a snapshot with the 5-hour window at 95%. */
+  async function tick(): Promise<void> {
+    const base = await currentSnapshot();
+    const over = {
+      ...base,
+      // `fraction` as well as `guardFraction`: `readWindowGuard` reads a window
+      // with no `fraction` as having no reading at all, which is the `no_ceiling`
+      // the limit holds rather than acts on — this fixture's transcripts hold no
+      // usage, so the real snapshot has neither.
+      session: { ...base.session, fraction: 0.95, guardFraction: 0.95 },
+      weekly: { ...base.weekly, guardFraction: null },
+    };
+    shared.__ufSnapshotInflight = Promise.resolve(over);
+    // Due whatever an earlier tick left: the budget half runs on its own cadence.
+    shared.__ufGuardScan.at = 0;
+    try {
+      await liveGuardTick();
+    } finally {
+      shared.__ufSnapshotInflight = null;
+    }
+  }
+
+  afterEach(() => {
+    // Off again, or every later case in this file is judged on a 50% ceiling.
+    saveSettings({ installSessionFractionLimit: null });
+    shared.__ufSnapshotInflight = null;
+  });
+
+  it("cuts a Claude run whose window has reached the install's limit", async () => {
+    saveSettings({ installSessionFractionLimit: 0.5 });
+    const id = insertRun("claude");
+    register(id);
+    try {
+      await tick();
+      const recorded = shared.__ufInterrupts.get(id);
+      assert.ok(recorded, "the install's limit was set and the window was over it");
+      assert.equal(recorded.kind, "guard");
+      assert.equal(recorded.code, "install_session");
+      assert.equal(recorded.pause, false, "a `live` run is cut, not parked");
+    } finally {
+      shared.__ufLiveGuards.delete(id);
+      shared.__ufInterrupts.delete(id);
+    }
+  });
+
+  it("never cuts a local run on a limit over Claude's windows", async () => {
+    // The control, and the whole point: the same tick, the same over-limit
+    // snapshot, and the run that spends none of it goes on.
+    saveSettings({ installSessionFractionLimit: 0.5 });
+    const id = insertRun("local");
+    register(id);
+    try {
+      await tick();
+      assert.equal(
+        shared.__ufInterrupts.get(id),
+        undefined,
+        "a local run was stopped by a limit over a window it is not in",
+      );
+    } finally {
+      shared.__ufLiveGuards.delete(id);
+    }
+  });
+
+  it("says nothing at all while the limit is off", async () => {
+    saveSettings({ installSessionFractionLimit: null });
+    const id = insertRun("claude");
+    register(id);
+    try {
+      await tick();
+      assert.equal(shared.__ufInterrupts.get(id), undefined);
+    } finally {
+      shared.__ufLiveGuards.delete(id);
+    }
+  });
+});
+
 describe("normalizeRunListQuery", () => {
   it("answers an unreadable page size with the ordinary page, not the smallest one", () => {
     // `selectBranchCandidates`' reasoning verbatim: these arrive off a query

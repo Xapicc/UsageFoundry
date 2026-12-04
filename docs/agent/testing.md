@@ -23,10 +23,10 @@ Twenty-one are renderings rather than functions — every `*.test.tsx` in the tr
 | Test file | Also in |
 |---|---|
 | `branchRival.test.ts` |  |
-| `budget.test.ts` | [harnesses] |
+| `budget.test.ts` | [harnesses], [install-window] |
 | `diff.test.ts` | [review-coverage] |
 | `land.test.ts` | [landing], [merge-queue], [harnesses], [contention] |
-| `orchestrator.test.ts` | [cycle], [edges], [argv], [grants], [functions], [samples], [parsers], [codex-cycle], [budgets], [pricing], [merge-queue], [sandbox], [harnesses], [token-economizer], [slots] |
+| `orchestrator.test.ts` | [cycle], [edges], [argv], [grants], [functions], [samples], [parsers], [codex-cycle], [budgets], [pricing], [merge-queue], [sandbox], [harnesses], [token-economizer], [slots], [install-window] |
 | `patch.test.ts` |  |
 | `planUsage.test.ts` |  |
 | `queueOrder.test.ts` |  |
@@ -120,6 +120,12 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 | `parksAndRefunds.test.ts` | [cycle] |
 | `resumedCycleSpend.test.ts` |  |
 | `validationGrant.test.ts` | [cycle] |
+
+## [The install's ceiling on Claude's windows](testing/install-window-limit.md)
+
+| Test file | Also in |
+|---|---|
+| `installWindowDoors.test.ts` |  |
 
 ## [The new-run form's limits, refusals and seed](testing/run-form-limits.md)
 
@@ -431,6 +437,7 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [fleet]: testing/fleet-stop-and-hold.md
 [data-dir]: testing/data-dir-retention-and-migrations.md
 [budgets]: testing/budgets-and-spend.md
+[install-window]: testing/install-window-limit.md
 [pricing]: testing/pricing-and-models.md
 [catalogue]: testing/model-catalogue-and-discovery.md
 [transcripts]: testing/transcripts-and-snapshot.md

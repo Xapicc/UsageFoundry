@@ -11,7 +11,8 @@ import { childCredentials, deprioritiseChildForOom } from "./privsep";
 import { changedLines, diffAsText, repoPathFor, REVIEW_PATCH_LIMITS, runDiff, type DiffFile, type RunDiff } from "./diff";
 import { readSpan, unreadPaths, type ReadSpan } from "./reviewCoverage";
 import { agentsArgs, type AgentDefinition } from "./agents";
-import { installBudgetRefusal } from "./installBudget";
+import { installBudgetRefusal, installWindowPolicy } from "./installBudget";
+import { installWindowVerdictForRun } from "./budget";
 import { clipToolInput } from "./logLine";
 import { dataDirRefusal } from "./serverLock";
 import { getSettings, newWorkPaused } from "./settings";
@@ -949,7 +950,8 @@ async function assistDoor(): Promise<{ reason: string; busy: boolean } | null> {
 }
 
 /**
- * Refuse when the operator's own ceiling is already spent — and *only* that.
+ * Refuse when the operator's own ceiling on Claude's windows is already spent —
+ * and *only* that.
  *
  * Exported for the one caller that has taken its slot before it asks: a block's
  * deciding turn is claimed by `advanceInstance`, which is where the process
@@ -961,25 +963,57 @@ async function assistDoor(): Promise<{ reason: string; busy: boolean } | null> {
  *
  * A review is not a work cycle and has no `BudgetPolicy` to read, so it is not
  * put through `evaluateBudget` — there is no per-run fraction to compare
- * against and inventing one would be a threshold the operator never set. What
- * it does check is the one thing that needs no configuration to mean something:
- * a window that is already at or over the ceiling *they* configured. With no
- * ceiling set there is nothing to compare and the review proceeds, which is the
- * same posture the meters take.
+ * against and inventing one would be a threshold the operator never set. What it
+ * checks is the one thing that means something without a per-run budget: the
+ * operator's ceiling on Claude's own windows. **Since the install grew a limit of
+ * its own, that ceiling is the install's setting for whichever window the operator
+ * set one for**, and 100% of the window for whichever they did not — which is the
+ * posture this had before, the only reading available where they have said
+ * nothing, and per window rather than for the pair so that setting a weekly limit
+ * cannot switch off the 5-hour refusal an install got for free until now.
+ * `evaluateInstallWindowGuard` holds the first half and the comparison below it
+ * the second, and both are `readWindowGuard`'s.
  *
  * `guardFraction`, not `fraction`: an unpriced model contributes $0 to the
- * displayed figure, and a guard that reads the display stops existing the week
- * a new model ships.
+ * displayed figure, and a guard that reads the display stops existing the week a
+ * new model ships.
+ *
+ * **Unreadable stays `null`, under either limit**, and that is deliberate rather
+ * than inherited. An assist is the one child this app starts with a person in
+ * front of it — a review of a branch they asked about, a resolution they queued,
+ * a chat turn they just sent — so a window that cannot be read is a reason to say
+ * nothing rather than to stop them: the meters beside the thing they pressed show
+ * the same figure, and refusing on a provider outage would take away the one
+ * action that explains the outage. The creation doors do the opposite and refuse
+ * (`installWindowDoorRefusal`), because there the alternative to refusing is work
+ * that starts with nobody watching and a limit they believe is active.
  */
 export async function windowRefusal(): Promise<string | null> {
   try {
     const snapshot = await currentSnapshot();
+    const policy = installWindowPolicy();
+    const verdict = installWindowVerdictForRun(null, policy, {
+      session: snapshot.session,
+      weekly: snapshot.weekly,
+    });
+    // `no_ceiling` is the unreadable case this function answers `null` to, so it
+    // is read off the verdict rather than passed through. `null` is an off limit,
+    // which falls to the floor below for both windows.
+    if (verdict !== null && !verdict.allowed && verdict.code !== "no_ceiling") {
+      return verdict.reason;
+    }
+    // **Each window the operator set no limit for keeps the 100% floor this had
+    // before**, per window rather than for the pair: setting a weekly limit must
+    // not switch off the 5-hour refusal an install got for free until now, and
+    // the converse. `>= 1` is the same comparison `readWindowGuard` makes against
+    // a limit of 1, so the two halves cannot disagree about what "full" means.
     const full = (f: number | null) => f !== null && f >= 1;
-    const spent = full(snapshot.session.guardFraction)
-      ? "5-hour"
-      : full(snapshot.weekly.guardFraction)
-        ? "weekly"
-        : null;
+    const spent =
+      policy.maxSessionFraction === null && full(snapshot.session.guardFraction)
+        ? "5-hour"
+        : policy.maxWeeklyFraction === null && full(snapshot.weekly.guardFraction)
+          ? "weekly"
+          : null;
     return spent
       ? `Your ${spent} window is already at the ceiling you set. A review spends ` +
           "against the same window, so it would push you further past it."

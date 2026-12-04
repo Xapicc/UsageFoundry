@@ -164,6 +164,8 @@ const PROBES: Record<keyof Settings, Probe> = {
   checkoutRetentionDays: { send: 3 },
   transcriptRetentionDays: { send: 45 },
   installDailyCostLimitUSD: { send: 250 },
+  installSessionFractionLimit: { send: 0.6 },
+  installWeeklyFractionLimit: { send: 0.85 },
   // `Probe Vault` above slugs to this id. The route refuses one that names no
   // configured mount, which is the same shape as `defaultAgentId`'s refusal.
   knowledgeBaseMountId: { send: "probe-vault" },
@@ -591,6 +593,8 @@ describe("PUT /api/settings with a number that is not a positive one", () => {
     "resolutionBudgetUSD",
     "chatTurnBudgetUSD",
     "installDailyCostLimitUSD",
+    "installSessionFractionLimit",
+    "installWeeklyFractionLimit",
   ] as const;
 
   const EVERY_NUMBER = [
@@ -667,6 +671,31 @@ describe("PUT /api/settings with a number that is not a positive one", () => {
         `the refusal does not name the field: ${error}`,
       );
       assert.equal((await read())[key], before, `a refused ${key} was stored anyway`);
+    }
+  });
+
+  // A window fraction is stored 0–1, and every normalizer here reads anything
+  // above 1 as a percentage typed as 0–100 and divides it — so 1.5 from a form
+  // meaning 150% would be stored as a 1.5% limit that trips almost at once, and
+  // nothing on the wire says which reading was meant. Template save has refused
+  // the same shape for as long as it has had the check; this is it here.
+  test("a window limit above 100% is refused for both install fields", async () => {
+    for (const key of [
+      "installSessionFractionLimit",
+      "installWeeklyFractionLimit",
+    ] as const) {
+      const before = (await read())[key];
+      const { status, error } = await refuse(key, 1.5);
+      assert.equal(status, 400, `1.5 for ${key} was accepted`);
+      assert.match(
+        error,
+        new RegExp(key),
+        `the refusal does not name the field: ${error}`,
+      );
+      assert.equal((await read())[key], before, `a refused ${key} was stored anyway`);
+      // And the same value under 1 is a real limit, not a corner of the rule.
+      assert.equal((await write(key, 1))[key], 1, `a 1 ${key} was not stored as 1`);
+      assert.equal((await write(key, null))[key], null);
     }
   });
 

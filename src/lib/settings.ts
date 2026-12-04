@@ -896,6 +896,50 @@ export interface Settings {
    */
   installDailyCostLimitUSD: number | null;
   /**
+   * Hard limit on Claude subscription usage as a share of the 5-hour window.
+   * Null removes it, which is the shipped default.
+   *
+   * The dollar limit above bounds what this app *spent*; this bounds what the
+   * subscription itself was asked to do, which is the figure an operator on a
+   * flat plan actually runs out of. Once the window reaches the share typed
+   * here, this install stops starting anything that spends Claude usage — runs,
+   * reviews, conflict resolutions, validations and chat turns — until the window
+   * falls back under it.
+   *
+   * **Claude only, and that is not an oversight.** A `local` or a `codex` run
+   * spends no part of a Claude subscription, so a limit over Claude's windows
+   * that also stopped them would refuse work that costs nothing against it.
+   *
+   * A fraction from 0 to 1, stored the way a run's `maxSessionFraction` is, and
+   * compared against `guardFraction` — never `fraction`, which is the displayed
+   * figure and can sit at 0 for a window built from a model with no known
+   * price. It reads Anthropic's own utilisation when the provider answered and
+   * a typed ceiling otherwise, exactly as every guard here does. `reservedHeadroomFraction` is not folded into it: that
+   * shrinks a typed dollar ceiling, and a provider reading has no ceiling to
+   * shrink.
+   *
+   * A value above 1 is refused at `PUT /api/settings` rather than folded, for
+   * `fractionAboveOneRefusal`'s reason: the normalizers read it as a percentage
+   * and divide by 100, which would store a 150% request as a 1.5% guard.
+   *
+   * Null rather than a number by default for the same reason
+   * `installDailyCostLimitUSD` is: there is no figure that is right for both a
+   * laptop and a fleet, and a default that refused work on somebody's first
+   * evening would be worse than the absence.
+   */
+  installSessionFractionLimit: number | null;
+  /**
+   * The same, over the weekly window. `installSessionFractionLimit`'s
+   * reasoning, and the two are separate settings because they are switched
+   * separately: an install can well want a weekly ceiling and no 5-hour one.
+   *
+   * The 5-hour window is the only one here that refills on its own, so its
+   * refusal names the instant the next window opens and this one does not — in
+   * its default rolling mode there is no reset instant at all, only a total that
+   * decays over days.
+   */
+  installWeeklyFractionLimit: number | null;
+  /**
    * What an agent may do when a chat proposal names no template.
    *
    * The chat used to be able to propose only against a saved template, which
@@ -1220,6 +1264,8 @@ export const DEFAULTS: Settings = {
   checkoutRetentionDays: 7,
   transcriptRetentionDays: 30,
   installDailyCostLimitUSD: null,
+  installSessionFractionLimit: null,
+  installWeeklyFractionLimit: null,
   chatDefaultGuards: DEFAULT_CHAT_GUARDS,
   knowledgeBaseMountId: null,
   knowledgeBaseSubpath: "",

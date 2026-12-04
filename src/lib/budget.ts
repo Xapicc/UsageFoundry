@@ -1,4 +1,7 @@
 import type { UsageSnapshot, WindowState } from "./windows";
+// Presentation only, and client-safe, so the one direction the dependency is
+// permitted to run. It is here for the reset instant a 5-hour refusal names.
+import { fmtDateTime } from "./format";
 // The provider vocabulary, from the one module both the form and this door may
 // import. Client-safe and pure; the dependency runs the permitted way round.
 import {
@@ -214,6 +217,14 @@ export type BudgetStopCode =
   | "instance_cost"
   /** Everything this installation has spent, across every run, block and chat. */
   | "install_cost"
+  /**
+   * The install's own ceiling on the 5-hour and the weekly window, as a share
+   * of it. Two codes rather than one because they are two settings an operator
+   * can switch separately, and because the sentences differ: only the 5-hour
+   * window names a reset it will wait for.
+   */
+  | "install_session"
+  | "install_weekly"
   | "no_ceiling"
   | "no_terminus"
   /**
@@ -285,6 +296,13 @@ export const LIVE_ENFORCEABLE_CODES: readonly BudgetStopCode[] = [
   "run_tokens",
   "weekly_fraction",
   "session_fraction",
+  // The install's own ceiling on the same two windows, and on the tick for the
+  // same reason the two above are: the figure moves off a fresh
+  // `currentSnapshot()`, which the ticker already takes once for every run in
+  // flight, so a Claude run is cut mid-cycle when the install's percentage is
+  // reached rather than only at its next cycle boundary.
+  "install_session",
+  "install_weekly",
 ];
 
 /**
@@ -336,6 +354,13 @@ export const RUN_ENFORCEABLE_CODES: readonly BudgetStopCode[] = [
   "iterations",
   "instance_cost",
   "install_cost",
+  // The install's window ceiling, Claude runs only — the gate is
+  // `installWindowVerdictForRun`, not this list. On it because it is a fact
+  // about a window that was read, in the same way `install_cost` is a fact
+  // about money that was spent: `no_ceiling`, which the same verdict returns
+  // for a window it could not read, is not on it and never reaches here.
+  "install_session",
+  "install_weekly",
   "no_terminus",
 ];
 
@@ -924,6 +949,40 @@ export function budgetNumberRefusal(field: string, value: unknown): string | nul
   return null;
 }
 
+/**
+ * Why a window guard a person typed above 100% is refused, or `null`.
+ *
+ * Every fraction this app stores is a 0–1 number, and every normalizer reads
+ * anything above 1 as a percentage typed as 0–100 and divides it by a hundred —
+ * the dual reading the run form and the chat's cards rely on. At a door that
+ * second division is silent and permanent: `1.5` meaning 150% is stored as a
+ * 1.5% guard that trips almost at once, and there is nothing on the wire saying
+ * which reading was meant. So a door with somebody in front of it refuses
+ * rather than guessing.
+ *
+ * Shared by the two doors that have to say it: `normalizeTemplateInput`, and
+ * `PUT /api/settings` for the install's own two window limits. Blank, absent and
+ * non-numeric are left to `budgetNumberRefusal`, which has the sentence for
+ * them — and at `normalizeTemplateInput` that check runs first, so a value that
+ * is not a number or a string (`["2"]`, `true`) is refused before this one is
+ * reached rather than folding through to `normalizePolicy`.
+ */
+export function fractionAboveOneRefusal(
+  field: string,
+  label: string,
+  value: unknown,
+): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 1) return null;
+  return (
+    `${field} (${label}) is ${String(value)}, but a window guard is ` +
+    "a fraction from 0 to 1 — 0.8 for 80%. Above 1 it would be read as a " +
+    "percentage and divided by 100."
+  );
+}
+
 /** Every field of a run's policy that `normalizePolicy` reads through `num`. */
 const POLICY_NUMBER_FIELDS: ReadonlyArray<keyof BudgetPolicy> = [
   "maxWeeklyFraction",
@@ -1448,6 +1507,290 @@ export function normalizeInstallBudget(raw: unknown): InstallBudgetPolicy {
   return {
     maxInstallCostUSD: Number.isFinite(n) && n > 0 ? n : null,
   };
+}
+
+/**
+ * The install's own ceiling on Claude's two windows, as a share of each.
+ *
+ * The install's dollar limit above bounds what this app *spent*; this bounds
+ * what the subscription itself has been asked to do, which is the figure the
+ * operator actually runs out of and the one this app cannot pay more for. Both
+ * are install-wide, and they are two policies rather than one because they are
+ * switched independently, read independently, and refused by different
+ * sentences — the way `InstallBudgetPolicy` and `InstanceBudgetPolicy` are two
+ * budgets rather than one object.
+ *
+ * Claude's windows only, and that is a decision rather than an omission: a
+ * `local` or a `codex` run spends no part of a Claude subscription, so refusing
+ * it here would stop work that costs nothing against the limit. The caller that
+ * reads these settings holds that line: the reading is `currentSnapshot()`,
+ * which is Claude's windows and no other's, so the exclusion is a question of
+ * provider and is asked by `installWindowVerdictForRun` below.
+ */
+export interface InstallWindowPolicy {
+  /** Share of the 5-hour window at which this install stops spending Claude. null = off. */
+  maxSessionFraction: number | null;
+  /** Share of the weekly window. null = off. */
+  maxWeeklyFraction: number | null;
+}
+
+/** Nothing is set, so there is no limit to evaluate and no meter to fill. */
+export function installWindowPolicyIsOff(policy: InstallWindowPolicy): boolean {
+  return policy.maxSessionFraction === null && policy.maxWeeklyFraction === null;
+}
+
+/**
+ * Whether Claude spending may go on, judged on the two windows rather than on
+ * money.
+ *
+ * The same `BudgetVerdict` and the same `readWindowGuard` reading as all three
+ * guards above — a fourth set of budget words for the same comparison would be a
+ * fourth thing to keep in step — and pure for their reason: what reads the
+ * transcripts is the caller (`installBudget.ts`).
+ *
+ * It compares `guardFraction` and never `fraction`, for `readWindowGuard`'s
+ * reason, which is also the reason the figure prefers Anthropic's own
+ * utilisation over a typed ceiling when the provider answered. `reservedHeadroomFraction` is not folded in here or anywhere else: it
+ * shrinks a typed dollar ceiling before the meters are built, and a percentage
+ * read off the provider's own utilisation has no headroom taken out of it.
+ *
+ * Weekly before 5-hour, and an unreadable window held rather than returned
+ * where it is found — both exactly as `evaluateBudget` does it, and for the same
+ * two reasons: an install whose weekly window has no reading is the ordinary
+ * state of a stock install while the provider is unreachable, so returning
+ * there would switch the 5-hour limit off silently for the whole install; and a
+ * guard that *was* read has had its chance before one that could not be.
+ *
+ * No `pause` disposition and no `resumeAt`. Parking is a decision about a run,
+ * and there is no run here: what this verdict answers is "may something new
+ * start", so the caller refuses and the next attempt reads the window again.
+ * The 5-hour sentence still names its reset, because the person reading a
+ * refusal wants to know whether to wait.
+ */
+export function evaluateInstallWindowGuard(
+  policy: InstallWindowPolicy,
+  session: WindowState,
+  weekly: WindowState,
+): BudgetVerdict {
+  const meters: BudgetMeter[] = [];
+
+  if (policy.maxWeeklyFraction !== null && weekly.guardFraction !== null) {
+    meters.push({
+      label: "Weekly window",
+      value: weekly.guardFraction,
+      limit: policy.maxWeeklyFraction,
+      unit: "fraction",
+    });
+  }
+  if (policy.maxSessionFraction !== null && session.guardFraction !== null) {
+    meters.push({
+      label: "5-hour window",
+      value: session.guardFraction,
+      limit: policy.maxSessionFraction,
+      unit: "fraction",
+    });
+  }
+
+  const block = (code: BudgetStopCode, reason: string): BudgetVerdict => ({
+    allowed: false,
+    code,
+    reason,
+    disposition: "stop",
+    meters,
+  });
+
+  let unreadable: BudgetVerdict | null = null;
+
+  if (policy.maxWeeklyFraction !== null) {
+    const reading = readWindowGuard(weekly, policy.maxWeeklyFraction);
+    if (reading.state === "no-ceiling") {
+      unreadable ??= block(
+        "no_ceiling",
+        "This install stops at a share of the weekly window, but that window " +
+          `has no reading to measure against: the provider's own utilisation ` +
+          `was not available and no weekly ceiling is configured. Set one under ` +
+          `${INSTALL_WINDOW_SETTINGS}, or wait for the provider's reading to ` +
+          "come back.",
+      );
+    }
+    if (reading.state === "over") {
+      return block(
+        "install_weekly",
+        `The weekly window is at ${pct(reading.at)}, at or past this install's ` +
+          `${pct(policy.maxWeeklyFraction)} limit. No new Claude run, review, ` +
+          "assist or chat turn will start until it falls back under the limit. " +
+          "A rolling weekly window has no reset instant; the total decays as " +
+          `the days behind it age out. It is set under ${INSTALL_WINDOW_SETTINGS}. ` +
+          `${INSTALL_WINDOW_EXEMPT}`,
+      );
+    }
+  }
+
+  if (policy.maxSessionFraction !== null) {
+    const reading = readWindowGuard(session, policy.maxSessionFraction);
+    if (reading.state === "no-ceiling") {
+      unreadable ??= block(
+        "no_ceiling",
+        "This install stops at a share of the 5-hour window, but that window " +
+          `has no reading to measure against: the provider's own utilisation ` +
+          `was not available and no 5-hour ceiling is configured. Set one under ` +
+          `${INSTALL_WINDOW_SETTINGS}, or wait for the provider's reading to ` +
+          "come back.",
+      );
+    }
+    if (reading.state === "over") {
+      return block(
+        "install_session",
+        `The 5-hour window is at ${pct(reading.at)}, at or past this install's ` +
+          `${pct(policy.maxSessionFraction)} limit. No new Claude run, review, ` +
+          `assist or chat turn will start until then; the next 5-hour window ` +
+          `opens at ${fmtDateTime(session.endsAt)}. It is set under ` +
+          `${INSTALL_WINDOW_SETTINGS}. ${INSTALL_WINDOW_EXEMPT}`,
+      );
+    }
+  }
+
+  if (unreadable !== null) return unreadable;
+
+  return { allowed: true, meters };
+}
+
+/**
+ * Read the install's two window limits off settings.
+ *
+ * `normalizeInstallBudget`'s rules for its reasons — total, idempotent, and
+ * `null`/`""`/`0`/negative all meaning **off** — plus `normalizePolicy`'s dual
+ * reading of a fraction above 1, because it runs over a stored value on every
+ * call and has no error channel. Refusing a value above 1 at the door is
+ * `fractionAboveOneRefusal`'s job, and this keeps the lenience so a value
+ * written by a build that did not refuse cannot become a guard that never fires
+ * on the reading of a settings page that re-sends what it was given.
+ */
+export function normalizeInstallWindowPolicy(
+  raw: unknown,
+): InstallWindowPolicy {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const frac = (v: unknown): number | null => {
+    if (v === null || v === undefined || v === "") return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return n > 1 ? Math.min(n / 100, 1) : n;
+  };
+  return {
+    maxSessionFraction: frac(o.maxSessionFraction),
+    maxWeeklyFraction: frac(o.maxWeeklyFraction),
+  };
+}
+
+/**
+ * The install's window verdict for one run, or `null` when there is nothing to
+ * judge.
+ *
+ * Two things are folded in here so that the doors that act on this limit
+ * cannot each get one of them wrong, and both are silent when wrong:
+ *
+ * **The provider gate, which nothing below can hold.** A `local` or a `codex`
+ * run spends no part of a Claude subscription, so a limit over Claude's
+ * windows must not stop them — and `evaluateInstallWindowGuard` is judged on a
+ * reading built from this machine's transcripts, which is Claude's usage and no
+ * other's, so asking it about a local run would refuse work that costs nothing
+ * against the limit. `null` is a row with no provider recorded rather than a
+ * claim of anything, and is treated as Claude here for the reason
+ * `providerTerminusRefusal` gives: this build writes one only at the same door
+ * that would have refused it.
+ *
+ * **The off check**, so a caller reads the setting, calls this, and acts on what
+ * comes back without having to remember that `null` on both is "no limit" rather
+ * than "nothing to say". It is `null` for an off limit and for a non-Claude run,
+ * which is the same answer either way: nothing to act on.
+ */
+export function installWindowVerdictForRun(
+  provider: RunProviderDTO | null,
+  policy: InstallWindowPolicy,
+  snapshot: Pick<UsageSnapshot, "session" | "weekly">,
+): BudgetVerdict | null {
+  if (provider !== null && provider !== "claude") return null;
+  if (installWindowPolicyIsOff(policy)) return null;
+  return evaluateInstallWindowGuard(policy, snapshot.session, snapshot.weekly);
+}
+
+/**
+ * The sentence a door shows for a limit it judges, off the reading it already has.
+ *
+ * `installWindowVerdictForRun` with the provider gate and the off check folded
+ * in, which is every creation door's shape: it asks once, with a snapshot it
+ * fetched before an `await`-free call, and shows the sentence or admits. Two
+ * things it does differently from the verdict it wraps, both deliberate and
+ * both silent when wrong:
+ *
+ * **A window with no reading is refused here.** The same posture
+ * `fractionGuardRefusal` takes over a per-run fraction it cannot read, and the
+ * same argument: a creation door is the moment with a person and an error
+ * channel, and admitting past an unreadable window would leave the operator
+ * believing a limit is active. The assist door in `review.ts` does the opposite
+ * and returns `null` on `no_ceiling`, because there is somebody present who can
+ * see the meters and "nothing to compare against" is the answer its own
+ * unconfigured-ceiling case already gave.
+ *
+ * **A `local` or `codex` provider is admitted**, by the provider gate above —
+ * so a door asks it of every block or proposal it is about to create, and the
+ * one it refuses names that block rather than the whole press.
+ */
+export function installWindowDoorRefusal(
+  provider: RunProviderDTO | null,
+  policy: InstallWindowPolicy,
+  reading: Pick<UsageSnapshot, "session" | "weekly">,
+): string | null {
+  const verdict = installWindowVerdictForRun(provider, policy, reading);
+  return verdict === null || verdict.allowed ? null : verdict.reason;
+}
+
+/**
+ * Where the two window limits are set, named inside every sentence about them.
+ *
+ * The group rather than the section, because "Spending limits" is the heading
+ * the two fields sit under and the section's own title ("Default guard set")
+ * says nothing about a limit. `LimitsSection` on that page is *not* where they
+ * are, and sending somebody to it would send them to the ceilings these limits
+ * are measured against.
+ */
+const INSTALL_WINDOW_SETTINGS = "Settings → Default guard set → Spending limits";
+
+/** The exemption every sentence about these limits has to carry, see above. */
+const INSTALL_WINDOW_EXEMPT =
+  "A local or Codex run spends none of it and is never stopped by it.";
+
+/**
+ * When a `live-resume` run may look again at an install window refusal, or
+ * `null` for "do not park this one".
+ *
+ * The treatment a run's own `maxSessionFraction` gets, and only that one code
+ * gets it: the 5-hour window is the sole quantity here that refills on its own,
+ * on a schedule, with no configuration — which is `RESUME_MARGIN_MS`' reason and
+ * `evaluateBudget`'s, and the weekly limit has no reset instant at all in its
+ * default rolling mode. `install_weekly` is checked ahead of the 5-hour one by
+ * `evaluateInstallWindowGuard`, so a run over both is stopped rather than parked
+ * here too, exactly as `evaluateBudget`'s order does for a run over both.
+ *
+ * The margin is the same one and for the same reason: the boundary comes from
+ * transcripts that are flushed as turns complete, so waking exactly at `endsAt`
+ * reads the closing window one last time.
+ *
+ * `evaluateInstallWindowGuard` deliberately returns no `pause` disposition —
+ * parking is a decision about a run and there is no run in a pure verdict — so
+ * this is where that decision is taken, and both sites that act on the verdict
+ * take it here rather than spelling `code === "install_session" &&
+ * enforcement === "live-resume"` out twice.
+ */
+export function installWindowResumeAt(
+  enforcement: EnforcementMode,
+  verdict: BudgetVerdict,
+  session: WindowState,
+): number | null {
+  if (verdict.allowed) return null;
+  if (verdict.code !== "install_session") return null;
+  if (enforcement !== "live-resume") return null;
+  return session.endsAt + RESUME_MARGIN_MS;
 }
 
 /**

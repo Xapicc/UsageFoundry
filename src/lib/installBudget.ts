@@ -4,10 +4,12 @@ import {
   evaluateInstallBudget,
   installBudgetIsOff,
   normalizeInstallBudget,
+  normalizeInstallWindowPolicy,
   spendHeadroom,
   type BudgetVerdict,
   type InstallBudgetPolicy,
   type InstallProgress,
+  type InstallWindowPolicy,
   type SpendHeadroom,
 } from "./budget";
 import { inFlightCostForOthers } from "./otlp";
@@ -265,6 +267,37 @@ export function installBudgetReading(now = Date.now()): {
 /** The same, as the sentence a door with an error channel shows. */
 export function installBudgetRefusal(now = Date.now()): string | null {
   return installBudgetVerdict(now)?.reason ?? null;
+}
+
+/* ------------------------------------------------------------------ */
+/* The install's ceiling on Claude's own windows                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The two window limits as configured, `null` on each meaning that one off.
+ *
+ * Claude's windows and no others, which is what makes this a different policy
+ * from a run's fraction guards rather than a wider one: the snapshot it is read
+ * against is the one `currentSnapshot` builds from this machine's transcripts,
+ * so a local or Codex run — which spends none of it — would be refused by a
+ * limit that says nothing about it. Every door that acts on these settings has
+ * to hold that line itself, by provider; nothing in here can.
+ *
+ * **And this module holds no reading of the limit, unlike the dollar one's.**
+ * `installSpend` is a table query, so `installBudgetRefusal` can live here;
+ * this limit's figure is `guardFraction` off the usage snapshot, which costs a
+ * transcript scan and at most one HTTP request every five minutes, so each door
+ * fetches the reading it is about to be judged against and hands it to
+ * `installWindowDoorRefusal` in `budget.ts`. An async reader lived here once and
+ * went when the first door arrived: it had no caller, and a second way to read
+ * one limit is a second thing to keep in step.
+ */
+export function installWindowPolicy(): InstallWindowPolicy {
+  const settings = getSettings();
+  return normalizeInstallWindowPolicy({
+    maxSessionFraction: settings.installSessionFractionLimit,
+    maxWeeklyFraction: settings.installWeeklyFractionLimit,
+  });
 }
 
 /** What the dashboard draws: the reading, the limit and what it covers. */

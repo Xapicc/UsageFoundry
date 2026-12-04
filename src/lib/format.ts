@@ -111,6 +111,8 @@ export const ENDING_LABEL: Record<RunEndingCode, string> = {
   "guard:duration": "reached its time limit",
   "guard:instance_cost": "reached its workflow's spending limit",
   "guard:install_cost": "reached the install's spending limit",
+  "guard:install_session": "reached the install's 5-hour window limit",
+  "guard:install_weekly": "reached the install's weekly window limit",
   "guard:no_ceiling": "had no ceiling for its guard to read",
   "guard:no_terminus": "had no limit that would end it",
   "guard:unmetered": "had a spending limit that could not see it",

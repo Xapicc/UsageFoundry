@@ -21,7 +21,7 @@ import { randomUUID } from "node:crypto";
 import { db } from "./db";
 import { chatGuards, narrowGuards, type RunGuards } from "./settings";
 import { dataDirRefusal } from "./serverLock";
-import { installBudgetRefusal } from "./installBudget";
+import { installBudgetRefusal, installWindowPolicy } from "./installBudget";
 import { isJsonObject } from "./http";
 import { checkLocalModelServed, getLocalSignIn } from "./localProvider";
 import {
@@ -46,6 +46,8 @@ import {
   carriesFractionGuard,
   fractionGuardRefusal,
   guardWindowsOf,
+  installWindowDoorRefusal,
+  installWindowPolicyIsOff,
   providerTerminusRefusal,
   type GuardSnapshots,
   type GuardWindows,
@@ -1772,13 +1774,21 @@ function planFor(proposal: ChatProposalRow): ProposalPlan {
 }
 
 /**
- * The readings a click's fraction guards will be judged against, by provider.
+ * The readings a click will be judged against, by provider.
  *
  * `approveProposal` awaits nothing, so the route fetches these first and hands
  * them in — `fleetGuardWindows`' job for the fleet pick-up. Only the windows a
  * pending run proposal in `ids` will actually need, so a click whose guards
  * carry no fraction, which is every one on a stock install, pays for no
  * transcript scan and no `await`.
+ *
+ * **Two questions, and the second is the install's rather than the proposal's.**
+ * A fraction guard on the run is read against that run's provider's windows, so a
+ * Codex proposal adds the Codex reading. The install's ceiling on Claude's
+ * windows is measured against Claude's reading whatever this proposal's own
+ * guards say, and a limit the operator has not set adds nothing — which is every
+ * install but one that turned it on. A click holding only `local` proposals needs
+ * neither, and that is the same exclusion the refusal itself holds.
  */
 export function approvalGuardWindows(
   chatId: string,
@@ -1786,11 +1796,17 @@ export function approvalGuardWindows(
 ): GuardWindows[] {
   const wanted = new Set(ids);
   const needed = new Set<GuardWindows>();
+  const windowLimitOn = !installWindowPolicyIsOff(installWindowPolicy());
   for (const proposal of listProposals(chatId)) {
     if (!wanted.has(proposal.id) || proposal.kind !== "run") continue;
     const plan = planFor(proposal);
-    if (plan.ok && carriesFractionGuard(planBudget(plan.input))) {
-      needed.add(guardWindowsOf({ provider: plan.input.provider ?? null }));
+    if (!plan.ok) continue;
+    const provider = plan.input.provider ?? null;
+    if (carriesFractionGuard(planBudget(plan.input))) {
+      needed.add(guardWindowsOf({ provider }));
+    }
+    if (windowLimitOn && provider !== "local" && provider !== "codex") {
+      needed.add("claude");
     }
   }
   return [...needed];
@@ -1845,6 +1861,45 @@ function unreadableGuardRefusal(
     planBudget(plan.input),
     snapshots,
   );
+}
+
+/**
+ * The install's ceiling on Claude's windows, asked of the run a plan would start.
+ *
+ * Refused the click leaves the card `pending`, exactly as `unreadableGuardRefusal`
+ * does, and for the reason `transientRefusal` gives: this is a fact about the
+ * install at this moment and not a verdict on the proposal. The 5-hour window
+ * clears on its own and even the weekly one only decays — under a limit either
+ * way — while `failed` is terminal and getting the work back costs a billed turn.
+ *
+ * A `local` or a `codex` proposal is never judged by it: those spend no part of a
+ * Claude subscription, which is the same line `installWindowVerdictForRun` holds
+ * and the reason this asks it by the plan's provider rather than for the click.
+ * A caller that fetched no Claude reading is refused rather than passed, the safe
+ * way to be wrong, and `approvalGuardWindows` is what stops that happening on a
+ * stock install.
+ */
+function installWindowLimitRefusal(
+  plan: ProposalPlan,
+  snapshots: GuardSnapshots,
+): string | null {
+  if (!plan.ok) return null;
+  const provider = plan.input.provider ?? null;
+  if (provider === "local" || provider === "codex") return null;
+  const policy = installWindowPolicy();
+  if (installWindowPolicyIsOff(policy)) return null;
+  const reading = snapshots.claude;
+  if (!reading) {
+    return (
+      "This install stops at a share of Claude's usage windows, but the reading " +
+      "that limit is measured against was not taken for this click, so it could " +
+      "not be checked. Try again."
+    );
+  }
+  return installWindowDoorRefusal(provider, policy, {
+    session: reading.session,
+    weekly: reading.weekly,
+  });
 }
 
 /**
@@ -1908,6 +1963,12 @@ export function approveProposal(
   // not a verdict on this proposal, so it stays pending for the next click.
   const unreadable = unreadableGuardRefusal(plan, snapshots);
   if (unreadable) return { ok: false, reason: unreadable };
+
+  // And the install's own ceiling on Claude's windows, refused the same way and
+  // for the same reason: the window is the install's, the proposal is fine, and a
+  // card marked `failed` over either cannot be approved again.
+  const overWindow = installWindowLimitRefusal(plan, snapshots);
+  if (overWindow) return { ok: false, reason: overWindow };
 
   // Read at the click, and refused without burning the proposal, for
   // `transientRefusal`'s reason: a sign-out is something the operator can undo
@@ -2003,7 +2064,8 @@ export interface BatchOutcome {
  * A fraction guard with nothing to read is the third of them, and the one that
  * needs the caller's help: reading a window is async and this function is not,
  * so the route fetches `approvalGuardWindows`' readings first and passes them in
- * as `snapshots`.
+ * as `snapshots`. So is the fourth, the install's ceiling on Claude's windows,
+ * asked of each proposal's own provider and refusing the click the same way.
  */
 export function approveRunBatch(
   chatId: string,
@@ -2041,13 +2103,24 @@ export function approveRunBatch(
   // whatever depends on it terminally while it stayed pending itself. Named by
   // title, because the sentence alone does not say which card to deselect.
   for (const proposal of proposals) {
-    const unreadable = unreadableGuardRefusal(planFor(proposal), snapshots);
+    const plan = planFor(proposal);
+    const unreadable = unreadableGuardRefusal(plan, snapshots);
     if (unreadable) {
       return {
         started: [],
         failed: [],
         refused:
           `“${proposal.title}”: ${unreadable} Nothing was decided — every ` +
+          "proposal in this click is still waiting.",
+      };
+    }
+    const overWindow = installWindowLimitRefusal(plan, snapshots);
+    if (overWindow) {
+      return {
+        started: [],
+        failed: [],
+        refused:
+          `“${proposal.title}”: ${overWindow} Nothing was decided — every ` +
           "proposal in this click is still waiting.",
       };
     }
