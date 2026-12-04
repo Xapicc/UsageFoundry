@@ -18,8 +18,8 @@ import { sessionAgentArgs, type AgentDefinition } from "./agents";
 import { MCP_SELF_SERVER } from "./config";
 import { PI_MGVAULT_TOOL_PREFIX } from "./piMgvault";
 import { pluginDirArgs } from "./plugins";
-import type { PermissionMode } from "./settings";
-import type { CodexEffortLevel, EffortLevel } from "./apiTypes";
+import type { PermissionMode, Settings } from "./settings";
+import type { CodexEffortLevel, EffortLevel, RunProviderDTO } from "./apiTypes";
 import { shortId } from "./format";
 import type { ToolCall } from "./orchestrator";
 import { PI_PROVIDER_ID } from "./piCycle";
@@ -501,6 +501,22 @@ export function nextPrompt(o: {
    */
   validation: string | null;
   /**
+   * `settings.secondGuessPrompt`, when the boundary above bought this cycle.
+   *
+   * The validator's pushback's shape and its reason — a cycle whose prompt is a
+   * *reply* to what the agent just said — and one rank below it: a verdict is a
+   * second party having looked at this run's work and found something missing,
+   * which is a stronger claim than "this app decided to have another look".
+   * Both are unreachable together, since a held boundary never buys a second
+   * guess, and the order is written down because the rank is the answer to the
+   * next thing that wants a slot here.
+   *
+   * Above `justRetriggered` and the continuation for the reason `validation` is
+   * above both: those are standing settings somebody wrote once, and this is
+   * produced at the boundary about this run's own work.
+   */
+  secondGuess: string | null;
+  /**
    * Background tasks the previous cycle ended with stopped, from
    * `stoppedTasksNotice`, or null.
    *
@@ -563,6 +579,7 @@ export function nextPrompt(o: {
       // without a session has to read what it was asked for before it reads
       // what a reader could not find in what it did.
       o.validation,
+      o.secondGuess,
       // The same slot for the same reason: this conversation is new, so what the
       // agent has been told about the last one is all it will ever know of it,
       // and its partial output is on disk whether or not anything says so.
@@ -596,11 +613,114 @@ export function nextPrompt(o: {
   if (o.validation) {
     return `${background}${o.validation}\n\n${NEEDS_REVIEW_NOTICE}`;
   }
+  // Above the pushback and the continuation, `validation`'s reason one rank
+  // down: "carry on" and "you said DONE, carry on anyway" are both true of a
+  // run that has just been given a second look, and neither says what the
+  // second look is for.
+  if (o.secondGuess) {
+    return `${background}${o.secondGuess}\n\n${NEEDS_REVIEW_NOTICE}`;
+  }
   // On both, not on cycle 1 alone. `COMPLETION_NOTICE`'s own docblock names the
   // failure this avoids: an agent on cycle 5 that has been re-told about DONE
   // four times and about this once, on a turn that has scrolled out of reach,
   // has been told there is one ending.
   return `${background}${o.justRetriggered ? o.donePushback : o.continuation}\n\n${NEEDS_REVIEW_NOTICE}`;
+}
+
+/**
+ * Which switch governs a run's second guess, read off the run's own provider.
+ *
+ * `null` is Claude, `selectCycleAdapter`'s reading of `runs.provider`: a row no
+ * door named a provider for — every run created before that column — is still
+ * spawned as Claude Code, and the switch that governs it has to be the one for
+ * the CLI it actually runs. Reading `null` as "no provider, so no switch" would
+ * take the feature away from exactly those runs.
+ */
+export function secondGuessEnabledFor(
+  provider: RunProviderDTO | null,
+  settings: Pick<Settings, "secondGuessClaude" | "secondGuessCodex" | "secondGuessLocal">,
+): boolean {
+  // `=== true` per key, `continueAfterDone`'s rule: this blob is JSON in a
+  // settings row and can be hand-edited, and a string "false" must not switch a
+  // spender on.
+  if (provider === "codex") return settings.secondGuessCodex === true;
+  if (provider === "local") return settings.secondGuessLocal === true;
+  return settings.secondGuessClaude === true;
+}
+
+/**
+ * Whether the boundary this cycle ends on buys a second-guessing cycle.
+ *
+ * Pure and separated from the loop because every one of these branches is a
+ * billing decision whose failure mode is silent: a second guess granted where
+ * it should not be spends money on a run that should have ended, and one
+ * refused is a feature that quietly never fires. It is the whole ladder in one
+ * place so a test can pin each rung rather than inferring it from the loop's
+ * control flow.
+ *
+ * ## Why it fires at this one boundary and nowhere else
+ *
+ * The rung is the one where a `DONE` would end the run `completed`. Everything
+ * above that in the loop is a statement about the *machine* — a stop, a guard,
+ * a dead child, a resume the CLI refused — and none of them is a claim about
+ * the task that a second look could improve; `needsReview` and
+ * `stoppedByOperator` are here as inputs even though the loop has already
+ * returned on both, because the rule they encode is the reason this rung sits
+ * where it does and a test that could only reach it through the loop would not
+ * say so.
+ *
+ * **A verdict's pushback wins.** `heldBack` is a second party having read this
+ * run's work and found something missing; buying a second guess on top would
+ * spend a cycle on the same thing twice, and the validator's own prompt says
+ * what is missing where this one only says to look.
+ *
+ * **`continueAfterDone` skips it**, and that is not a caution about the cap:
+ * a run under that policy is already going back in after a `DONE` with
+ * `donePushbackPrompt`, which is the same "re-read the task, run the tests, fix
+ * what fails" instruction. Two extra cycles for one `DONE` is a second guess
+ * paid for twice.
+ *
+ * **Once per run, and the row is what knows.** `secondGuessUsed` is read off
+ * `runs.second_guess`, not held in the loop's frame, so a restart or a pick-up
+ * cannot grant it again — a reopened run does not get a second one.
+ *
+ * ## What it does not decide
+ *
+ * Not whether the cycle may actually run. Every other guard still reads at the
+ * top of the next pass exactly as it did, so a granted second guess is
+ * permission to *ask* for a cycle rather than permission to have one, the way a
+ * validator's grant is. The cap is not decided here either: granting one widens
+ * it by one, which is why a one-cycle run still gets its second look, and the
+ * widening is counted off the row the way `validation_cycles` is.
+ */
+export function shouldSecondGuess(o: {
+  /** Which CLI this run's cycles are spawned as; null is a row no door named. */
+  provider: RunProviderDTO | null;
+  /** The three per-provider switches, off `getSettings()`. */
+  settings: Pick<Settings, "secondGuessClaude" | "secondGuessCodex" | "secondGuessLocal">;
+  /** The agent's last turn said `DONE`. */
+  reportedDone: boolean;
+  /** The cycle asked for a person: `needs-review`, or it gave its tasks back. */
+  needsReview: boolean;
+  /** The operator stopped the run, here or during the verdict wait. */
+  stoppedByOperator: boolean;
+  /** A verdict on this run's claim held this boundary open. */
+  heldBack: boolean;
+  /** The run's budget says carry on past a `DONE`. */
+  continueAfterDone: boolean;
+  /** This run has already had its second guess, off `runs.second_guess`. */
+  secondGuessUsed: boolean;
+}): boolean {
+  if (o.needsReview || o.stoppedByOperator || o.heldBack) return false;
+  // The only rung that is about the task rather than the machine. A cycle that
+  // merely used up its cap, or that named no ending at all, has nothing to look
+  // back over: the agent never claimed the work was finished.
+  if (!o.reportedDone) return false;
+  // That run is already going back in after a DONE with `donePushbackPrompt`,
+  // which says the same thing.
+  if (o.continueAfterDone) return false;
+  if (o.secondGuessUsed) return false;
+  return secondGuessEnabledFor(o.provider, o.settings);
 }
 
 /**

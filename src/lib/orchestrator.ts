@@ -256,6 +256,8 @@ import {
   cycleEnvPins,
   nextPrompt,
   priorReadsNotice,
+  secondGuessEnabledFor,
+  shouldSecondGuess,
   startsFresh,
   refusedWithoutApiCall,
   startupFailureSentence,
@@ -7170,6 +7172,8 @@ export {
   nextPrompt,
   priorReadsNotice,
   promptArgs,
+  secondGuessEnabledFor,
+  shouldSecondGuess,
   startsFresh,
 } from "./cycleInvocation";
 export type { CycleAdapter, CycleEnding } from "./cycleInvocation";
@@ -8486,6 +8490,8 @@ interface HandedMessage {
   /** `runs.follow_up_is_note` for it, written back with it. */
   followUpIsNote: number;
   pendingPushback: string | null;
+  /** The second-guess prompt a cycle the boundary bought carries. */
+  pendingSecondGuess: string | null;
   justRetriggered: boolean;
   backgroundNotice: string | null;
 }
@@ -8522,6 +8528,17 @@ interface RunState {
   workedRefunds: number;
   followUp: string | null;
   pendingPushback: string | null;
+  /**
+   * `settings.secondGuessPrompt`, for the cycle Second Guessing just bought.
+   *
+   * `pendingPushback`'s terms in every respect — the frame rather than the row,
+   * produced at a boundary and consumed at the very next spawn — and one field
+   * apart because the two can never both be pending: a held boundary never buys
+   * a second guess.
+   */
+  pendingSecondGuess: string | null;
+  /** Whether this segment was given its second-guessing cycle. */
+  secondGuessRan: boolean;
   verdictsUnreadSince: number | null;
   stopReason: string;
   finalStatus: RunStatus;
@@ -8684,6 +8701,9 @@ function hydrateRunState(id: string): RunState | null {
    * happened would be delivered into a conversation that has moved on.
    */
   let pendingPushback: string | null = null;
+  /** The cycle Second Guessing bought. `pendingPushback`'s terms. */
+  let pendingSecondGuess: string | null = null;
+  let secondGuessRan = false;
   /**
    * Where the next boundary starts reading verdicts from: the start of the
    * earliest cycle no boundary has read for, or null when the last one did.
@@ -8775,6 +8795,8 @@ function hydrateRunState(id: string): RunState | null {
     workedRefunds,
     followUp,
     pendingPushback,
+    pendingSecondGuess,
+    secondGuessRan,
     verdictsUnreadSince,
     stopReason,
     finalStatus,
@@ -8858,8 +8880,8 @@ function returnToSession(state: RunState, sid: string | null, costUSD: number | 
  *
  * The clear at the spawn rests on the cycle having had its message delivered,
  * and a `--resume` the CLI refuses with no turn has not: the measured refusal
- * writes no transcript, so neither the operator's note, the DONE pushback nor
- * the stopped-tasks note reached any model. The retry used to be sent the
+ * writes no transcript, so neither the operator's note, the DONE pushback, the
+ * second guess nor the stopped-tasks note reached any model. The retry used to be sent the
  * continuation instead — the note dropped in silence, and a run that had said
  * DONE billed a cycle that said it again. On the row because a park before
  * the retry's spawn starts a segment from it. The stopped-tasks note stays in
@@ -8870,6 +8892,7 @@ function handBack(state: RunState, m: HandedMessage) {
   const { id } = state;
   state.followUp = m.followUp;
   state.pendingPushback = m.pendingPushback;
+  state.pendingSecondGuess = m.pendingSecondGuess;
   state.justRetriggered = m.justRetriggered;
   state.handedBack = m;
   if (m.followUp !== null) {
@@ -9218,7 +9241,12 @@ async function passCycleGuards(state: RunState, segment: Segment): Promise<Cycle
   // run was already under. Held for the pass: the post-cycle cap check and
   // the live guard judge this cycle against the same figure that admitted
   // it, and nothing writes the column between here and that check.
-  const grantedCycles = getRun(id)?.validation_cycles ?? 0;
+  //
+  // Both grants in one figure, because the cap is one number: what a check on
+  // the task bought (`validation_cycles`) and the cycle Second Guessing pays
+  // for (`second_guess`, once per run).
+  const row = getRun(id);
+  const grantedCycles = (row?.validation_cycles ?? 0) + (row?.second_guess ?? 0);
 
   const verdict: BudgetVerdict = evaluateBudget(
     policy,
@@ -9712,6 +9740,7 @@ async function chargeAndBuildCycle(
       ["The continued-work prompt", settings.continuedWorkPrompt],
       ["The continuation prompt", settings.continuationPrompt],
       ["The done-pushback prompt", settings.donePushbackPrompt],
+      ["The second-guess prompt", settings.secondGuessPrompt],
     ] as const
   ).find(([, text]) => text?.includes("\0"));
   if (nulText) {
@@ -9778,6 +9807,7 @@ async function chargeAndBuildCycle(
     followUp: state.followUp,
     followUpIsNote: run.follow_up_is_note,
     pendingPushback: state.pendingPushback,
+    pendingSecondGuess: state.pendingSecondGuess,
     justRetriggered: state.justRetriggered,
     backgroundNotice,
   };
@@ -9818,6 +9848,10 @@ async function chargeAndBuildCycle(
     // buys one cycle and says its piece into that cycle, and a run that
     // parks or crashes after this point has already had it delivered.
     validation: state.pendingPushback,
+    // Consumed and cleared beside it, for the same reason and with the same
+    // one exception: the boundary bought this cycle a look over its own work,
+    // and a run that parks or crashes from here has been told.
+    secondGuess: state.pendingSecondGuess,
     backgroundNotice,
     // Read off the same policy the loop's own exits read, so the promise
     // the opening prompt makes and the rule that ends the run cannot drift:
@@ -9835,6 +9869,7 @@ async function chargeAndBuildCycle(
   // that has already acted on it. Except a cycle that did no work, which
   // delivered nothing and gives `handed` back to its replacement.
   state.pendingPushback = null;
+  state.pendingSecondGuess = null;
   if (state.followUp !== null) {
     state.followUp = null;
     db()
@@ -11203,7 +11238,13 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
   // sentinel and then exits non-zero is `failed` for the same reason: the
   // exit code is the CLI's own verdict that the cycle did not complete, and
   // the text may be a partial stream finalised after a truncation.
-  if (ending === "needs-review" || gaveEverythingBack) {
+  // Named rather than written out again below, because Second Guessing's test
+  // takes it as an input: the rung it would otherwise occupy is the one that
+  // ends the run with the agent asking for a person, and that has to be a fact
+  // the decision can be asked about rather than something inferred from the
+  // control flow that already returned.
+  const askedForAPerson = ending === "needs-review" || gaveEverythingBack;
+  if (askedForAPerson) {
     // Cleared explicitly, and this is the trap. `reportedDone` is hydrated
     // from the row rather than being a fresh local, so a branch that breaks
     // out without touching it writes a stale 1 for a run picked up after an
@@ -11275,13 +11316,52 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
   // A guard cannot be written here at all, since it watches a cycle and
   // its watch went with this one's `finally`.
   const stoppedDuringWait = interrupts.get(id);
-  if (stoppedDuringWait?.kind === "operator") {
+  const stoppedByOperator = stoppedDuringWait?.kind === "operator";
+  if (stoppedByOperator) {
     applyInterrupt(state, stoppedDuringWait);
     return false;
   }
 
-  if (state.reportedDone && !heldBack) {
-    if (!policy.continueAfterDone) {
+  // Second Guessing, and it occupies the one boundary where a `DONE` would end
+  // the run `completed`. `shouldSecondGuess` holds every skip case, including
+  // the two this ladder has already returned on, so the rule is readable and
+  // testable in one place rather than inferred from the control flow above.
+  //
+  // The cap it widens is read below off `grantedCycles`, which is this pass's
+  // figure and so cannot know about a grant made here; the widening is added
+  // to it rather than re-read, for that figure's reason beside it.
+  const secondGuess =
+    state.reportedDone &&
+    !heldBack &&
+    shouldSecondGuess({
+      provider: run.provider,
+      settings: segment.settings,
+      reportedDone: state.reportedDone,
+      needsReview: askedForAPerson,
+      stoppedByOperator,
+      heldBack: heldBack !== null,
+      continueAfterDone: policy.continueAfterDone,
+      // Off the row and never off `state.run`, which is this segment's
+      // hydration: the second-guess cycle ends and the ladder runs again on
+      // what it said, and a stale zero there would buy the same run a second
+      // look — the one shape the once-per-run rule exists to refuse.
+      secondGuessUsed: (getRun(id)?.second_guess ?? 0) !== 0,
+    });
+
+  if (state.reportedDone && !heldBack && !policy.continueAfterDone) {
+    if (secondGuess) {
+      // Written before the cycle it pays for opens, `recordValidationCycle`'s
+      // rule: a run picked up after a restart has to meet the limit it was
+      // already under, or the bound resets every time the container does. The
+      // once-per-run half of the rule is this row, not the loop's frame.
+      db().prepare("UPDATE runs SET second_guess = 1 WHERE id = ?").run(id);
+      state.pendingSecondGuess = segment.settings.secondGuessPrompt;
+      state.secondGuessRan = true;
+      log(
+        id,
+        `Agent reported the task complete, and this run is set to take one more work cycle to look its own work over before it ends (Second Guessing is on for ${run.provider ?? "claude"} runs). Every other guard still reads before that cycle opens.`,
+      );
+    } else {
       state.stopReason =
         state.doneRetriggers > 0
           ? `Agent reported the task complete after ${state.doneRetriggers} further work ${
@@ -11292,6 +11372,7 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
       state.endingCode = "done";
       return false;
     }
+  } else if (state.reportedDone && !heldBack) {
     // The operator asked for the budget to be spent rather than for the
     // agent's own judgement to end the run. Fall through to the cap check
     // below, so "keep going" still cannot mean "keep going forever".
@@ -11311,12 +11392,16 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
   // to be counted on the row and capped: `maxIterations` and
   // `maxDurationMinutes` are the only two monotone termini, and one that can
   // be extended without bound is a run nothing ends.
+  // `grantedCycles` is this pass's figure — the one that admitted the cycle
+  // just cut — plus the second guess granted above, which widens the same
+  // number by one and cannot be read back from where this pass took it.
+  const capGrant = grantedCycles + (secondGuess ? 1 : 0);
   if (
     !heldBack &&
     policy.maxIterations !== null &&
-    state.iterations >= policy.maxIterations + grantedCycles
+    state.iterations >= policy.maxIterations + capGrant
   ) {
-    state.stopReason = cycleCapReason(policy.maxIterations, grantedCycles);
+    state.stopReason = cycleCapReason(policy.maxIterations, capGrant);
     state.finalStatus = "completed";
     state.endingCode = "cycle_cap";
     return false;
@@ -11366,6 +11451,19 @@ async function closeRun(state: RunState): Promise<void> {
   // A cycle that threw between making its `CODEX_HOME` and spawning left it.
   const codexHomeLeft = await releaseCodexCycleHome(id);
   if (codexHomeLeft) log(id, `At the end of this run: ${codexHomeLeft}`);
+
+  // Said on the ending rather than left to the log line the grant wrote: the
+  // run's cap grew by one because of this app, and a run that used a cycle past
+  // the limit the operator set with no word about why reads as a guard that
+  // miscounted. `cycleCapReason`'s rule, and `error_max_budget_usd`'s.
+  if (state.secondGuessRan) {
+    state.stopReason = [
+      state.stopReason,
+      "This run was given one extra work cycle to look its own work over after the agent reported the task complete (Second Guessing).",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
 
   // Spend is only ever read from the CLI's `result` event, so a cycle killed
   // before that event lands contributes $0 to `spent_usd`. Say what was
@@ -12428,10 +12526,11 @@ export async function sweepPaused(): Promise<void> {
           // waiting to resume — which is the whole shape this accumulator
           // exists to stop.
           pausedMs: pausedMsAt(run, now),
-          // A run can park at the pre-cycle guard of a cycle a task check
-          // granted, and this is that guard's re-reading: without the grant it
-          // ends on the cap the loop had just widened, instead of resuming.
-          grantedCycles: run.validation_cycles,
+          // A run can park at the pre-cycle guard of a cycle a task check or a
+          // second guess granted, and this is that guard's re-reading: without
+          // the grant it ends on the cap the loop had just widened, instead of
+          // resuming.
+          grantedCycles: run.validation_cycles + (run.second_guess ?? 0),
         },
         now,
       );
@@ -13155,14 +13254,15 @@ export function reopenRun(
         "would ever end it. Give it one of the two.",
     };
   }
-  // The cap every guard site reads, widened by what task checks have granted,
-  // and the door has to read it too or the two disagree in both directions: a
-  // pick-up the guard would admit is refused here, and a limit typed as a total
-  // buys the old grants over again on top. Carried rather than zeroed, because
-  // `reopenRestartClosed` picks a restart's runs up through this door on their
-  // own stored budgets, and the column is on the row so that a restart does not
-  // hand a run back its whole `maxValidationCycles` allowance.
-  const grantedCycles = run.validation_cycles;
+  // The cap every guard site reads, widened by what task checks and Second
+  // Guessing have granted, and the door has to read it too or the two disagree
+  // in both directions: a pick-up the guard would admit is refused here, and a
+  // limit typed as a total buys the old grants over again on top. Carried
+  // rather than zeroed, because `reopenRestartClosed` picks a restart's runs up
+  // through this door on their own stored budgets, and the columns are on the
+  // row so that a restart does not hand a run back its whole
+  // `maxValidationCycles` allowance — or its one second guess.
+  const grantedCycles = run.validation_cycles + (run.second_guess ?? 0);
   if (
     policy.maxIterations !== null &&
     run.iterations >= policy.maxIterations + grantedCycles
@@ -13171,7 +13271,7 @@ export function reopenRun(
       ok: false,
       reason:
         grantedCycles > 0
-          ? `This run has already used ${run.iterations} work cycles, and the check on its task granted ${grantedCycles} of them on top of its limit. Raise the cycle limit above ${
+          ? `This run has already used ${run.iterations} work cycles, and a task check or a second look on it granted ${grantedCycles} of them on top of its limit. Raise the cycle limit above ${
               run.iterations - grantedCycles
             } to carry on.`
           : `This run has already used ${run.iterations} work ${
