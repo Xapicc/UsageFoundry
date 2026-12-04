@@ -311,7 +311,10 @@ function pickUpBudget(
           maxIterations:
             moreIterations === null
               ? null
-              : run.iterations - run.validation_cycles + Number(moreIterations),
+              : run.iterations -
+                  run.validation_cycles -
+                  (run.second_guess ?? 0) +
+                  Number(moreIterations),
         };
   return { ...stored, ...wire, ...cycles };
 }
@@ -385,7 +388,10 @@ export function fleetGuardWindows(
  * had finished a cycle, which is nearly every run this exists for. The cycles a
  * task check granted are taken off what was used, because the guard reads the
  * cap as `maxIterations + validation_cycles` and adding them again would buy
- * each one a second time. A `maxIterations` on the wire is still a total, and
+ * each one a second time — and so is the one Second Guessing bought, since
+ * `reopenRun` widens the cap by `validation_cycles + second_guess` and a run
+ * picked up with "1 more" after a second look would otherwise get two.
+ * A `maxIterations` on the wire is still a total, and
  * `moreIterations` wins over it; `null` is "no cycle limit" either way.
  *
  * Sequential and synchronous, `approveProposal`'s rule: `createRun`'s folder
