@@ -373,6 +373,35 @@ test("an embedded attachment resolves to an attachment node, not a phantom", () 
   );
 });
 
+test("an embed with a folder in it reaches that folder's file, not a shallower namesake", () => {
+  // The attachment side of the same order the notes got: asked by basename
+  // first, `![[diagrams/state.png]]` reached a root `state.png`, so the edge
+  // names a file nobody embedded and the one that was embedded is drawn as
+  // linked to nothing. The folder is only consulted when there is one, so a
+  // bare `[[state.png]]` still takes the shortest of them, as before.
+  const notes = new Map<string, ParsedNote>();
+  const add = (rel: string, raw: string) => {
+    notes.set(rel, { ...parseNote(rel, raw), abs: rel, mtimeMs: 0, size: raw.length });
+  };
+  add("Source.md", "See ![[diagrams/state.png]] and ![[state.png]].");
+  const attachments = new Map([
+    ["state.png", "/nowhere/state.png"],
+    ["diagrams/state.png", "/nowhere/diagrams/state.png"],
+  ]);
+
+  const idx = buildIndex("/nowhere", notes, attachments, false);
+  const out = idx.outgoing.get("note:Source.md") ?? [];
+  const to = (target: string) => out.find((e) => e.target === target)?.to;
+
+  assert.equal(
+    to("diagrams/state.png"),
+    "attachment:diagrams/state.png",
+    "an embed with a folder reached a shallower file of the same name",
+  );
+  assert.equal(to("state.png"), "attachment:state.png", "a bare embed lost the shortest match");
+  assert.deepEqual(idx.brokenLinks, [], "a link to a file that exists was reported as broken");
+});
+
 test("a dot in a note's name is not an attachment extension", () => {
   // `path.extname` reads `.js Guide` off `Node.js Guide`, and a resolver that
   // took that as an attachment's extension never tried the notes: on the
