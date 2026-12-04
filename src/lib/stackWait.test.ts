@@ -610,9 +610,27 @@ describe("a run its guard refuses after a refunded cycle that worked", () => {
       [{ refuseMidCycle: { text: OVERLOADED, turns }, cost, reply: "" }],
       { maxIterations: 1, maxRunCostUSD: 0.3 },
     );
-    // The retry backoff is 5-7.5s; the guard then reads the cycle's spend.
-    for (let i = 0; i < 1_500 && ["queued", "running"].includes(getRun(parentId)!.status); i++) {
-      await new Promise((r) => setTimeout(r, 10));
+    // The retry backoff is 5-7.5s of `waitUnlessInterrupted`, which compares
+    // `Date.now()` against its deadline on every 500 ms slice. Once the loop is
+    // in it, the clock is moved past the longest rung rather than the wait
+    // slept through: the retry then reaches the guard as it does after a real
+    // wait, which is what these cases are about. The guard pass and the ending
+    // run a minute ahead as well, so `finished_at` and the last events carry
+    // that minute; no case here reads them, and a budget with a duration limit
+    // must not be handed to this helper, which would trip it.
+    const backingOff = db().prepare(
+      "SELECT 1 FROM run_events WHERE run_id = ? AND kind = 'error' AND json_extract(payload, '$.retrying') = 1",
+    );
+    const realNow = Date.now;
+    try {
+      for (let i = 0; i < 1_500 && ["queued", "running"].includes(getRun(parentId)!.status); i++) {
+        if (backingOff.get(parentId) && Date.now === realNow) {
+          Date.now = () => realNow() + 60_000;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    } finally {
+      Date.now = realNow;
     }
     return getRun(parentId)!;
   }

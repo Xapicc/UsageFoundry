@@ -61,7 +61,10 @@ function writeLock(dir: string, heartbeatAt: number): void {
   );
 }
 
-describe("restoring", () => {
+// Concurrent because most cases wait out the restore's seven-second claim in a
+// child process, which costs no CPU. Each case owns a directory under `root`
+// of its own and reads only `fixtureBackup`, which nothing assigns after `before`.
+describe("restoring", { concurrency: true }, () => {
   it("refuses while a server still holds the data directory", async () => {
     const target = path.join(root, "live", "usagefoundry.db");
     fs.mkdirSync(path.dirname(target), { recursive: true });

@@ -34,7 +34,9 @@ This page is the third part of the index at [testing.md](testing.md), which hold
 
 | Test file | Also in |
 |---|---|
-| `landResolverRechecks.test.ts` |  |
+| `landDeliverLinkRechecks.test.ts` |  |
+| `resolveLinkRechecks.test.ts` |  |
+| `pastSquashLinkRechecks.test.ts` |  |
 | `commitDeletePurgeRechecks.test.ts` | [data-dir] |
 | `slotLinkAfterCycle.test.ts` | [slots], [slot-links], [land-verify] |
 

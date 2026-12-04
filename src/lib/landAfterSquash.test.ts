@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, beforeEach, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import { ShortenedSleep, shortenSleep } from "./timerHarness";
 
 /**
  * That landing a branch again after a squash takes only what was committed
@@ -32,6 +33,18 @@ let review: typeof import("./review");
 let root: string;
 
 const MOUNT_DIR = "land-after-squash-mount";
+
+// Same shortening as landAfterVerifyHarness.ts's `skipPassingWaits`, which this file cannot import without its hooks.
+let passingWait: ShortenedSleep | null = null;
+const skipPassingWaits = (): void => {
+  passingWait = shortenSleep({ ms: [1_000, 2_000, 4_000], calledBy: "afterPassingRefusal" });
+};
+afterEach(() => {
+  const stood = passingWait;
+  passingWait = null;
+  stood?.restore();
+  if (stood) assert.ok(stood.entered > 0, "afterPassingRefusal's wait was never shortened: its name or lengths changed, or the land never reached it");
+});
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, {
@@ -496,6 +509,7 @@ describe("landing past a squash while another process holds the target's ref loc
       const before = git(c.repo, "rev-parse", "main").trim();
       const lock = path.join(c.repo, ".git", "refs", "heads", "main.lock");
       fs.writeFileSync(lock, "");
+      skipPassingWaits();
 
       const landed = await land.landRun(b, strategy);
 

@@ -72,32 +72,49 @@ describe("a block behind a pass's merge block", () => {
     };
   }
 
-  /** `drive`, watching the merge block and the run behind it at every step. */
+  /** How long `driveWatching` leaves the instance between two steps, as `drive` does. */
+  const STEP_MS = 50;
+  /**
+   * How often it looks within a step. Shorter than the 20 ms the harness leaves
+   * of `awaitBatch`'s poll, and that is the point: a merge block is claimed
+   * `thinking` inside `advanceInstances` and cannot settle before its first poll
+   * has run out, so the look due this long after the claim finds it in flight
+   * however short the land was. Looking once a step, a land shorter than the
+   * step went by unseen.
+   */
+  const LOOK_MS = 5;
+
+  /** `drive`, watching the merge block and the run behind it several times a step. */
   async function driveWatching(instanceId: string, leave?: () => void) {
     const seen = {
-      stepsMerging: 0,
+      looksThinking: 0,
       earlyTail: 0,
       landedWhenTailAppeared: null as boolean | null,
       mergeWhenTailAppeared: null as string | null,
     };
-    const deadline = Date.now() + 60_000;
-    while (Date.now() < deadline) {
-      settleQueuedRuns(instanceId, tailRun, leave);
-      workflows.advanceInstances();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    const look = () => {
       const merge = workflows
         .blocksOf(instanceId)
         .find((b) => b.nodeId === passMemberId("L", 1, "m"));
       const members = membersOf(instanceId);
       const tail = members.find((m) => m.memberId === passMemberId("L", 1, "t"));
       const head = members.find((m) => m.memberId === passMemberId("L", 1, "a"));
-      if (merge && ["waiting", "thinking"].includes(merge.status)) {
-        seen.stepsMerging += 1;
-        if (tail) seen.earlyTail += 1;
-      }
+      if (merge?.status === "thinking") seen.looksThinking += 1;
+      if (merge && ["waiting", "thinking"].includes(merge.status) && tail) seen.earlyTail += 1;
       if (tail && seen.landedWhenTailAppeared === null) {
         seen.mergeWhenTailAppeared = merge?.status ?? null;
         seen.landedWhenTailAppeared = head ? isInMain(`uf/${head.runId}`) : false;
+      }
+      return members;
+    };
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      settleQueuedRuns(instanceId, tailRun, leave);
+      workflows.advanceInstances();
+      let members = membersOf(instanceId);
+      for (let waited = 0; waited < STEP_MS; waited += LOOK_MS) {
+        await new Promise((resolve) => setTimeout(resolve, LOOK_MS));
+        members = look();
       }
       const live = workflows.blocksOf(instanceId).some((b) => b.status === "thinking");
       const queued = members.some(
@@ -118,7 +135,7 @@ describe("a block behind a pass's merge block", () => {
     const { seen, members } = await driveWatching(instanceId);
 
     assert.ok(
-      seen.stepsMerging > 0,
+      seen.looksThinking > 0,
       "the merge was never seen in flight, so the ordering below proves nothing",
     );
     assert.equal(seen.earlyTail, 0, "the run behind the merge existed while it was landing");

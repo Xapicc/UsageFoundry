@@ -6,6 +6,7 @@ import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { conflictedFiles, unwind } from "./land";
+import { assertEntered, type ShortenedSleep, shortenSleep } from "./timerHarness";
 
 /**
  * What a failed squash's undo does to the operator's own checkout.
@@ -61,8 +62,9 @@ const movesAfter = (stays: number) => {
 
 const childProcess = require("node:child_process") as Record<string, unknown>;
 const realSpawn = childProcess.spawn as (...args: unknown[]) => ChildProcess;
-let exitingMovesFolder: { matches: (args: string[]) => boolean; moved: boolean } | null = null;
+let exitingMovesFolder: { matches: (args: string[]) => boolean; moved: boolean; then?: () => void } | null = null;
 childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
+  if (retryWait && retryWait.entered > retryWait.fired) spawnedMidWait += 1;
   const child = realSpawn(command, ...rest);
   const watching = exitingMovesFolder;
   if (watching && !watching.moved && watching.matches((rest[0] ?? []) as string[])) {
@@ -70,6 +72,7 @@ childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
     // the time the call this child belongs to returns.
     child.once("exit", () => {
       watching.moved = true;
+      watching.then?.();
     });
   }
   return child;
@@ -81,8 +84,8 @@ childProcess.spawn = (command: unknown, ...rest: unknown[]) => {
  * probe's included, so which write is refused depends on which child came
  * before it, and no count of asks says that.
  */
-function movesAfterChild(matches: (args: string[]) => boolean): () => boolean {
-  const watching = { matches, moved: false };
+function movesAfterChild(matches: (args: string[]) => boolean, then?: () => void): () => boolean {
+  const watching = { matches, moved: false, then };
   exitingMovesFolder = watching;
   return () => watching.moved;
 }
@@ -91,14 +94,24 @@ const read = (repo: string, file: string) => fs.readFileSync(path.join(repo, fil
 const write = (repo: string, file: string, text: string) =>
   fs.writeFileSync(path.join(repo, file), text);
 
+// The wait before `unwind` asks the abort again, a second in production. The
+// cases that make it wait let the lock go when the first abort exits, so the
+// retry finds it free however short the wait is.
+let retryWait: ShortenedSleep;
+let spawnedMidWait = 0;
+
 before(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-unwind-")));
+  retryWait = shortenSleep({ ms: [1_000, 2_000, 4_000], calledBy: "afterPassingRefusal" });
 });
 
 after(() => {
+  retryWait.restore();
   childProcess.spawn = realSpawn;
   fs.rmSync(root, { recursive: true, force: true });
 });
+after(() => assertEntered(retryWait, "landResolve.ts's afterPassingRefusal (1, 2 and 4 s)"));
+after(() => assert.equal(spawnedMidWait, 0, "an abort was spawned while the wait before it was still running"));
 
 /**
  * A checkout on `main` and a branch `uf/run` that changes `shared.txt` and adds
@@ -206,13 +219,10 @@ describe("unwind of a merge whose abort meets another git process", () => {
     assert.notEqual(gitStatus(repo, "merge", "--no-edit", "uf/run"), 0, "the merge did not conflict");
     const lock = path.join(repo, ".git", "index.lock");
     fs.writeFileSync(lock, "");
-    const release = setTimeout(() => fs.rmSync(lock), 300);
+    // Let go once the first abort has met it, so that only a retry can restore.
+    movesAfterChild((args) => args.includes("--abort"), () => fs.rmSync(lock));
 
-    try {
-      assert.equal(await unwind(repo, "merge", true, inPlace), "restored");
-    } finally {
-      clearTimeout(release);
-    }
+    assert.equal(await unwind(repo, "merge", true, inPlace), "restored");
 
     assert.equal(fs.existsSync(path.join(repo, ".git", "MERGE_HEAD")), false);
     assert.equal(git(repo, "status", "--porcelain"), "");
@@ -282,16 +292,10 @@ describe("unwind through a folder that moved", () => {
     assert.notEqual(gitStatus(repo, "merge", "--no-edit", "uf/run"), 0, "the merge did not conflict");
     const lock = path.join(repo, ".git", "index.lock");
     fs.writeFileSync(lock, "");
-    // Let go while `unwind` waits to ask again, so a retry that ran would abort.
-    const release = setTimeout(() => fs.rmSync(lock), 300);
-
-    try {
-      // Moved once the first abort has exited having met the lock.
-      const moved = movesAfterChild((args) => args.includes("--abort"));
-      assert.equal(await unwind(repo, "merge", true, moved), "moved");
-    } finally {
-      clearTimeout(release);
-    }
+    // Moved once the first abort has exited having met the lock, which is let
+    // go at the same moment, so a retry that ran would abort.
+    const moved = movesAfterChild((args) => args.includes("--abort"), () => fs.rmSync(lock));
+    assert.equal(await unwind(repo, "merge", true, moved), "moved");
 
     assert.ok(fs.existsSync(path.join(repo, ".git", "MERGE_HEAD")), "the merge was aborted");
   });

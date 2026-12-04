@@ -1029,7 +1029,7 @@ async function plantedAtGitExit(
  * The first probe step `git()` spawns in `cwd` once `after` has been spawned:
  * the read that opens the filter probe of the next content call there, and so
  * the first child between the caller's last ask and that call
- * (`landResolverRechecks.test.ts`' helper of the name, for `plantedAtGitExit`).
+ * (`landResolverRechecksHarness.ts`' helper of the name, for `plantedAtGitExit`).
  */
 function theFirstProbeStepIn(cwd: string, after: (args: string[], cwd: string) => boolean) {
   let armed = false;

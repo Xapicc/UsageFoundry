@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { realPause, steppedClock } from "./steppedClockHarness";
 
 /**
  * What `resolveVaultPointer` hands its two children, asked of the children.
@@ -289,12 +290,20 @@ describe("the credentials resolveVaultPointer hands its children", () => {
 });
 
 /**
- * A `vault_search.py` that starts a grandchild holding its stdout, writes the
- * grandchild's pid to `pidFile`, and then either answers and exits or hangs.
+ * A `vault_search.py` that starts a grandchild holding its stdout, waits for
+ * the grandchild's pid in `pidFile`, and then either answers and exits or hangs.
  *
  * The grandchild ignores `SIGTERM` and gives itself `GRANDCHILD_LIFE_S` as a
  * backstop, so a failing run does not leak it. `hangs` makes the search itself
  * outlive the search's 20-second timeout.
+ *
+ * The grandchild writes `pidFile` itself, and only once it ignores `SIGTERM`,
+ * because that file is what the cases below start their clock on. Written by
+ * the search as soon as `Popen` returned, it let the hung case's clock reach
+ * the timeout about 15ms after the grandchild's exec, before its interpreter
+ * had run `signal.signal`: the timeout's `SIGTERM` then killed it, the pipes
+ * closed, and the case passed with the group's `SIGKILL` deleted (7 runs of
+ * 12, measured 2026-12-04). Renamed into place so a reader never sees half a pid.
  */
 const GRANDCHILD_LIFE_S = 60;
 function writeLingeringSearch(name: string, pidFile: string, hangs: boolean): string {
@@ -302,10 +311,13 @@ function writeLingeringSearch(name: string, pidFile: string, hangs: boolean): st
   fs.writeFileSync(
     script,
     `import json, os, subprocess, sys, time
+pid_file = ${JSON.stringify(pidFile)}
 child = subprocess.Popen([sys.executable, "-c",
-    "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(${GRANDCHILD_LIFE_S})"])
-with open(${JSON.stringify(pidFile)}, "w") as f:
-    f.write(str(child.pid))
+    "import os, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "f = open(sys.argv[1] + '.tmp', 'w'); f.write(str(os.getpid())); f.close(); "
+    "os.rename(sys.argv[1] + '.tmp', sys.argv[1]); time.sleep(${GRANDCHILD_LIFE_S})", pid_file])
+while not os.path.exists(pid_file) and child.poll() is None:
+    time.sleep(0.005)
 if ${hangs ? "True" : "False"}:
     time.sleep(${GRANDCHILD_LIFE_S})
 print(json.dumps({"hits": [{"path": "notes/credentials.md", "title": "Credentials"}]}), flush=True)
@@ -318,11 +330,25 @@ os._exit(0)
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
   }
+  // A killed process is signalable until whoever adopted it reaps it, and in a
+  // container that is init, which may not be quick: its state says it is gone.
+  try {
+    return !/^\d+ \(.*\) [ZX] /.test(fs.readFileSync(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return true;
+  }
 }
+
+/** SIGKILL is delivered, not instantaneous: the check is for it having landed, not for its being sent. */
+async function endsWithin(pid: number, ms: number): Promise<boolean> {
+  for (const until = Date.now() + ms; alive(pid) && Date.now() < until; ) await realPause(20);
+  return !alive(pid);
+}
+
+const pidWritten = (pidFile: string) => () => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8") !== "";
 
 /**
  * That a search which leaves something holding its pipes cannot hold a run's
@@ -341,22 +367,42 @@ describe("a vault search that leaves a process holding its output", () => {
     const pidFile = path.join(root, "lingering-exits.pid");
     let grandchild = 0;
     try {
-      const started = Date.now();
-      const pointer = await vaultPointer.resolveVaultPointer({
-        runId: "run-lingering-search",
-        task: "find the note on credentials",
-        taskTitles: [],
-        vaultRoot: vault(),
-        searchScript: writeLingeringSearch("lingering-exits", pidFile, false),
-      });
-      grandchild = Number(fs.readFileSync(pidFile, "utf8"));
-      assert.equal(pointer.failure, null, `the pointer failed: ${pointer.failure}`);
-      assert.deepEqual(pointer.candidates, ["notes/credentials.md"], "the search's answer was lost");
-      assert.ok(
-        Date.now() - started < 10_000,
-        `the pointer took ${Date.now() - started}ms, waiting on the grandchild rather than the search`,
-      );
-      assert.equal(alive(grandchild), false, "the search's grandchild outlived the search");
+      // The 2s `CHILD_DRAIN_MS` after the search's exit is passed on a stepped
+      // clock. Time is held until the grandchild's pid is written, which is
+      // until the search is about to answer and not until it has, and from
+      // there it runs at twice real time rather than the hung case's ten:
+      // what is left is real work, the search's exit and the judge's whole
+      // `claude` child, and at ten times a judge 1.2s late ran the limit out
+      // where main's wall-clock bound had 8s for it. A 25ms pause makes the
+      // limit at least 5s of real time, 1s of it the drain.
+      const clock = steppedClock(["setTimeout"]);
+      try {
+        const pointer = await clock.drive(
+          vaultPointer.resolveVaultPointer({
+            runId: "run-lingering-search",
+            task: "find the note on credentials",
+            taskTitles: [],
+            vaultRoot: vault(),
+            searchScript: writeLingeringSearch("lingering-exits", pidFile, false),
+          }),
+          { ready: pidWritten(pidFile), stepMs: 50, pauseMs: 25, limitMs: 10_000 },
+        );
+        grandchild = Number(fs.readFileSync(pidFile, "utf8"));
+        assert.equal(pointer.failure, null, `the pointer failed: ${pointer.failure}`);
+        assert.deepEqual(pointer.candidates, ["notes/credentials.md"], "the search's answer was lost");
+        // Not main's 10s of wall time, which covered the query writer too:
+        // this is the clock since the grandchild's pid was written, the 2s
+        // drain plus twice the real time the search's exit and the judge took. A
+        // pointer that waited on the grandchild's 60s, or was answered by
+        // the 20s timeout, runs it out.
+        assert.ok(
+          clock.ticked < 10_000,
+          `the pointer took ${clock.ticked}ms, waiting on the grandchild rather than the search`,
+        );
+      } finally {
+        clock.restore();
+      }
+      assert.equal(await endsWithin(grandchild, 5_000), true, "the search's grandchild outlived the search");
     } finally {
       if (grandchild && alive(grandchild)) process.kill(grandchild, "SIGKILL");
     }
@@ -366,21 +412,35 @@ describe("a vault search that leaves a process holding its output", () => {
     const pidFile = path.join(root, "lingering-hangs.pid");
     let grandchild = 0;
     try {
-      const started = Date.now();
-      const pointer = await vaultPointer.resolveVaultPointer({
-        runId: "run-hung-search",
-        task: "find the note on credentials",
-        taskTitles: [],
-        vaultRoot: vault(),
-        searchScript: writeLingeringSearch("lingering-hangs", pidFile, true),
-      });
-      grandchild = Number(fs.readFileSync(pidFile, "utf8"));
-      assert.match(String(pointer.failure), /gave no answer in 20s/);
-      assert.ok(
-        Date.now() - started < 35_000,
-        `the pointer took ${Date.now() - started}ms against a 20s search timeout`,
-      );
-      assert.equal(alive(grandchild), false, "the hung search's grandchild outlived its timeout");
+      // The 20s search timeout, the kill grace and the drain run on a stepped
+      // clock. Time is held until the grandchild has written its pid, which it
+      // does once it ignores SIGTERM, and is then moved to just short of the
+      // timeout in one jump, since nothing real can end a search that sleeps;
+      // past it, in steps, because the search's exit is a real event and the
+      // timers it schedules have to be passed one at a time.
+      const clock = steppedClock(["setTimeout"]);
+      try {
+        const pointer = await clock.drive(
+          vaultPointer.resolveVaultPointer({
+            runId: "run-hung-search",
+            task: "find the note on credentials",
+            taskTitles: [],
+            vaultRoot: vault(),
+            searchScript: writeLingeringSearch("lingering-hangs", pidFile, true),
+          }),
+          { ready: pidWritten(pidFile), jumpMs: 19_900, stepMs: 50, pauseMs: 5, limitMs: 35_000 },
+        );
+        grandchild = Number(fs.readFileSync(pidFile, "utf8"));
+        assert.match(String(pointer.failure), /gave no answer in 20s/);
+        // On the clock the timeout, the kill grace and the drain run on, not
+        // on the wall as main's 35s was: 22s is a pointer answered at its
+        // timeout, and the rest is ten times the real time the search took
+        // to die of its SIGTERM. Real time is bounded by the case's timeout.
+        assert.ok(clock.ticked < 35_000, `the pointer took ${clock.ticked}ms against a 20s search timeout`);
+      } finally {
+        clock.restore();
+      }
+      assert.equal(await endsWithin(grandchild, 5_000), true, "the hung search's grandchild outlived its timeout");
     } finally {
       if (grandchild && alive(grandchild)) process.kill(grandchild, "SIGKILL");
     }

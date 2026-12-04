@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
+import { seedScene } from "./deliverSceneTemplate";
+
 /**
  * That Delete removes a branch its target contains, whatever the operator's
  * checkout is standing on.
@@ -105,13 +107,8 @@ interface Scene {
  */
 function scene(name: string): Scene {
   const repo = path.join(root, MOUNT_DIR, name);
-  fs.mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(repo, "shared.txt"), "base\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "base");
+  const base = seedScene(root, git, repo, null);
   git(repo, "branch", "other");
-  const base = git(repo, "rev-parse", "main").trim();
 
   const branch = `uf/${name}`;
   const slot = path.join(

@@ -3,11 +3,12 @@ import { describe, it } from "node:test";
 import {
   dbMod,
   orch,
+  retuneReviewPoll,
+  reviewPoll,
   reviewRunning,
   reviewScene,
   reviewsOf,
   settledWithin,
-  sleep,
   SLOW_REVIEW_MS,
   snapshotHooks,
   until,
@@ -35,12 +36,19 @@ describe("a review block whose workflow is halted", () => {
       fixRounds: 1,
       runs: [{ id: "fix-origin", prompt: "Do it.", branch: "uf/repo-bad" }],
     });
-    const driving = workflows.startReviewBlock("inst-fix", "r", ["fix-origin"]);
-    await until("the review to be written", () => reviewsOf("fix-origin").length > 0);
-    await until("the review to finish", () => !reviewRunning("fix-origin"));
-    const halt = workflows.stopInstance("inst-fix", { kind: "operator" });
-    assert.ok(halt.ok && halt.report.acted, "the halt closed the door");
-    await settledWithin(driving, 30_000, "startReviewBlock");
+    // The app's own 2 s of sleep, not the harness's 20 ms: the halt has to land
+    // before the poll wakes, and the real length is what makes that a wide gap.
+    retuneReviewPoll(2_000);
+    try {
+      const driving = workflows.startReviewBlock("inst-fix", "r", ["fix-origin"]);
+      await until("the review to be written", () => reviewsOf("fix-origin").length > 0);
+      await until("the review to finish", () => !reviewRunning("fix-origin"));
+      const halt = workflows.stopInstance("inst-fix", { kind: "operator" });
+      assert.ok(halt.ok && halt.report.acted, "the halt closed the door");
+      await settledWithin(driving, 30_000, "startReviewBlock");
+    } finally {
+      retuneReviewPoll(20);
+    }
 
     const members = dbMod
       .db()
@@ -149,8 +157,20 @@ describe("a review block while the install's new work is held", () => {
     const driving = workflows.startReviewBlock("inst-hold-gap", "r", ["hold-gap-origin"]);
     try {
       await until("the hold to be pressed", () => pressed);
-      // Long enough for a stub reviewer spawned past the hold to have finished.
-      await sleep(1_500);
+      // The door has gone round twice since the hold landed: the poll asleep
+      // across the press may not have looked, the one after it did, so a
+      // reviewer spawned past the hold would be running by now.
+      const roundsAtPress = reviewPoll.entered;
+      // Or what the assertions below name has already happened: a reviewer's row
+      // or a branch set aside ends the door's rounds, and waiting on for a round
+      // that never comes would report the wait instead of the defect.
+      await until(
+        "the door to go round twice after the hold",
+        () =>
+          reviewPoll.entered >= roundsAtPress + 2 ||
+          reviewsOf("hold-gap-origin").length > 0 ||
+          workflows.reviewItemsOf("inst-hold-gap", "r").some((i) => i.status !== "reviewing"),
+      );
       assert.deepEqual(
         reviewsOf("hold-gap-origin").map((r) => r.status),
         [],

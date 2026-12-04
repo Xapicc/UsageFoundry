@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach } from "node:test";
+import { assertEntered, shortenSleep, type ShortenedSleep } from "./timerHarness";
 
 /**
  * What `loopMergeOwnership.test.ts` and `loopMergeTail.test.ts` drive a loop's
@@ -21,6 +22,7 @@ export let land: typeof import("./land");
 export let dbMod: typeof import("./db");
 export let root: string;
 let mountId: string;
+let mergePoll: ShortenedSleep;
 
 /** The workspace directory's basename, which is also the mount's id. */
 export const MOUNT_DIR = "ownership-mount";
@@ -90,6 +92,9 @@ before(async () => {
   dbMod = await import("./db");
   land = await import("./land");
   workflows = await import("./workflows");
+  // A merge block looks at its queue batch every two seconds, which is most of
+  // what these cases spend; the looks are not what they assert.
+  mergePoll = shortenSleep({ ms: 2_000, calledBy: "awaitBatch" });
 
   // One run at a time, so a member the loop creates is held at `queued` behind
   // the run each fixture parks. A released member would build a checkout and
@@ -100,10 +105,12 @@ before(async () => {
 });
 
 after(() => {
+  mergePoll.restore();
   const open = (globalThis as { __ufDb?: { close(): void } }).__ufDb;
   open?.close();
   fs.rmSync(root, { recursive: true, force: true });
 });
+after(() => assertEntered(mergePoll, "workflows.ts's awaitBatch (MERGE_POLL_MS, 2 s)"));
 
 beforeEach(() => {
   for (const table of [

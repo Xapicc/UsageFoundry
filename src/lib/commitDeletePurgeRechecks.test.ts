@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 
+import { seedScene } from "./deliverSceneTemplate";
+
 /**
  * A link planted at a path Commit, Delete or Purge proved before an `await` is
  * not written through.
@@ -24,8 +26,9 @@ import { after, afterEach, beforeEach, describe, it } from "node:test";
  * before the write exits or as the first of the write's own probe steps does,
  * since `git()` spawns those after the caller's ask. Real git and a real
  * database. Its own file because
- * `config.ts` reads the environment at load; `landResolverRechecks.test.ts` is
- * the same harness for Land, Deliver and a conflict resolution.
+ * `config.ts` reads the environment at load; `landResolverRechecksHarness.ts`,
+ * under the three files split from `landResolverRechecks.test.ts`, is the same
+ * harness for Land, Deliver and a conflict resolution.
  */
 
 for (const key of Object.keys(process.env)) {
@@ -141,12 +144,7 @@ interface Scene {
  */
 function scene(name: string): Scene {
   const repo = path.join(ws, name);
-  fs.mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(repo, "shared.txt"), "base\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "base");
-  const base = git(repo, "rev-parse", "main");
+  const base = seedScene(root, git, repo, null);
 
   const branch = `uf/${name}`;
   const slot = path.join(orchestrator.worktreeStore(repo)!, `${orchestrator.repoSlug(repo)}-1`);

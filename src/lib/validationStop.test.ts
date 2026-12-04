@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { Task } from "./tasks";
+import { shortenSleep } from "./timerHarness";
 
 /**
  * What an operator's Stop does to a completion check still reading.
@@ -246,9 +247,17 @@ describe("an operator's Stop with a completion check in flight", () => {
     // stop. No work cycle is in flight there, so there is no child in `procs`.
     const pending = (globalThis as unknown as { __ufInterrupts: Map<string, unknown> })
       .__ufInterrupts;
-    const wait = validation.validationAtBoundary(runId, since, () => pending.has(runId));
-    assert.equal(orchestrator.stopRun(runId), "cancelled");
-    assert.equal(await wait, null);
+    // The wait re-reads on a two-second poll, which is where a Stop is noticed;
+    // shortened so the case does not sleep it through.
+    const poll = shortenSleep({ ms: 2_000, calledBy: "validationAtBoundary" });
+    try {
+      const wait = validation.validationAtBoundary(runId, since, () => pending.has(runId));
+      assert.equal(orchestrator.stopRun(runId), "cancelled");
+      assert.equal(await wait, null);
+      assert.ok(poll.entered >= 1, "validationAtBoundary's two-second poll was never shortened: its name or length changed");
+    } finally {
+      poll.restore();
+    }
 
     await assertStoppedCheck(runId, task, reviewId);
   });

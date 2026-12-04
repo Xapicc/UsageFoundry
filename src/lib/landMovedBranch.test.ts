@@ -80,7 +80,7 @@ before(async () => {
       '  for arg in "$@"; do',
       '    if [ "$arg" = status ]; then',
       `      : > '${holds}/status.started'; i=0`,
-      `      while [ ! -e '${holds}/status.release' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done`,
+      `      while [ ! -e '${holds}/status.release' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i + 1)); done`,
       "      break",
       "    fi",
       "  done",
@@ -230,12 +230,7 @@ describe("a Commit pressed on the card while Land is between its last checks and
     insertRun("run-pressed", c);
 
     fs.writeFileSync(path.join(holds, "dir"), repo);
-    const verifyScript = path.join(root, "verify.js");
-    fs.writeFileSync(
-      verifyScript,
-      `require("fs").writeFileSync(${JSON.stringify(path.join(holds, "verified"))}, "");\n`,
-    );
-    settings.saveSettings({ landVerifyCommand: `${process.execPath} ${verifyScript}` });
+    settings.saveSettings({ landVerifyCommand: `touch ${path.join(holds, "verified")}` });
     try {
       const pressed = land.landRun("run-pressed", "merge", null);
       for (let i = 0; i < 1000 && !fs.existsSync(path.join(holds, "status.started")); i++) {
@@ -365,11 +360,6 @@ describe("a commit that reaches the branch just after the verify proof, before l
     insertRun(`run-${name}`, c);
 
     fs.writeFileSync(path.join(holds, "dir"), repo);
-    const verifyScript = path.join(root, "verify-tip.js");
-    fs.writeFileSync(
-      verifyScript,
-      `require("fs").writeFileSync(${JSON.stringify(path.join(holds, "armed-tip"))}, "");\n`,
-    );
     const identity = Object.entries(IDENTITY)
       .map(([k, v]) => `${k}=${v}`)
       .join(" ");
@@ -384,7 +374,7 @@ describe("a commit that reaches the branch just after the verify proof, before l
         "",
       ].join("\n"),
     );
-    settings.saveSettings({ landVerifyCommand: `${process.execPath} ${verifyScript}` });
+    settings.saveSettings({ landVerifyCommand: `touch ${path.join(holds, "armed-tip")}` });
     try {
       const landed = await land.landRun(`run-${name}`, "merge");
 

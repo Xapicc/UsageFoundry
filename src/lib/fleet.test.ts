@@ -8,6 +8,7 @@ import { after, before, describe, it } from "node:test";
 import type Database from "better-sqlite3";
 
 import { PICK_UP_SHEET_DEFAULTS, pickUpBudget } from "./fleetPickUp";
+import { shortenSleep } from "./timerHarness";
 
 /**
  * The two halves of the install-wide control, and both are database subjects.
@@ -546,6 +547,15 @@ async function until(done: () => boolean, what: string): Promise<void> {
   assert.fail(`timed out waiting until ${what}`);
 }
 
+/** `until` for a wait of whole polls rather than of one tick: up to 10 s. */
+async function untilLong(done: () => boolean, what: string): Promise<void> {
+  for (let tries = 0; tries < 1_000; tries += 1) {
+    if (done()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`timed out waiting until ${what}`);
+}
+
 /**
  * The deciding turn is the seventh site, and the only one whose failure was a
  * bill rather than a start: under the hold the turn spawned, was paid for, and
@@ -779,6 +789,11 @@ describe("the hold on a review block's reviews", () => {
           "SELECT status, review_id FROM workflow_review_items WHERE instance_id=? AND block_id='v'",
         )
         .get("hold-review-door") as { status: string; review_id: string | null } | undefined;
+    // The door notices a freed slot on `workflows.ts`'s `MERGE_POLL_MS` (2 s)
+    // sleep, and the case has to see at least one whole poll pass under the hold.
+    // The sleep is shortened and counted, and the case waits on the count rather
+    // than on the clock.
+    const polls = shortenSleep({ ms: 2_000, calledBy: "pause" });
     try {
       await withInstance("hold-review-door", built, async (id) => {
         workflows.advanceInstances();
@@ -786,9 +801,18 @@ describe("the hold on a review block's reviews", () => {
         await until(() => item() !== undefined, "the block seeded its branch");
 
         settings.setNewWorkPaused(true);
+        // The first poll that starts after the slot frees may have been asleep
+        // across it; the second one starts only once the door has looked at the
+        // freed slot, under the hold, and gone back to waiting.
+        const before = polls.entered;
         dbMod.db().prepare("UPDATE run_reviews SET status='completed' WHERE id=?").run(busy);
-        // Past the review door's poll, which is when a freed slot is noticed.
-        await new Promise((resolve) => setTimeout(resolve, 2_500));
+        // Or the branch has left `reviewing`: a review started or a branch set
+        // aside ends the door's rounds for good, and the assertion below is what
+        // names it, where waiting on for a round that never comes would not.
+        await untilLong(
+          () => polls.entered >= before + 2 || item()?.review_id != null || item()?.status !== "reviewing",
+          "the door looked at the freed slot",
+        );
         assert.deepEqual(item(), { status: "reviewing", review_id: null }, "a review started under the hold");
         assert.equal(reviewBlock(id).status, "thinking");
 
@@ -800,6 +824,7 @@ describe("the hold on a review block's reviews", () => {
         assert.notEqual(item()?.status, "reviewing", "the lift must let the review go ahead");
       });
     } finally {
+      polls.restore();
       settings.saveSettings({ maxConcurrentAssists: null });
     }
   });

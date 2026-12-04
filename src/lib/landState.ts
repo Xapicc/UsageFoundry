@@ -970,7 +970,7 @@ export async function seededOnBranch(
   // Not redundant with the callers' own proofs: `landState`, `landRun`,
   // `seededForDeliver` and `pushAndOpen` have each awaited git since theirs, and
   // a link planted in that stretch had the `log` run through it with this ask
-  // removed (`landResolverRechecks.test.ts`). Only `handoffSeededRefusal` asks
+  // removed (`landDeliverLinkRechecks.test.ts`). Only `handoffSeededRefusal` asks
   // its own right before calling, with nothing awaited between, so for that
   // caller this one repeats it and the `ls-tree` asks below are what its
   // argument is held to.

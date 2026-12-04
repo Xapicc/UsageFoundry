@@ -961,7 +961,10 @@ context window is not what makes a cycle heavy. What the cycle *starts* is.
 Sampled twice a second over the whole process tree, `npm run build` peaked at
 1,749 MB, `npm run smoke-pages` at 981 MB and `npm test` at 784-815 MB, so a
 cycle sitting still costs about 0.4 GiB and a cycle inside `next build` about
-2.0 GiB. A work cycle's real footprint is mostly whatever *your* build does,
+2.0 GiB. Since 2026-12-04 `smoke-pages` loads eight pages at a time instead of
+one, which took it from about five minutes to about forty seconds and from that
+981 MB to a peak of 2,095 MB, so a cycle inside it now weighs about what one
+inside the build does. A work cycle's real footprint is mostly whatever *your* build does,
 which is why the budget above is sized for a mixed fleet rather than for four
 simultaneous builds; watch `docker stats` against your own repositories and
 raise `UF_MEM_LIMIT` if your work is build-heavy.

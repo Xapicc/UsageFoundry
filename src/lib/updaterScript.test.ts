@@ -132,7 +132,8 @@ describe("the host updater", { skip: python ? false : "python3 is not installed"
   /** Make the running container a known, approved version, as an earlier update leaves it. */
   function deployed(commitId: string): void {
     fs.writeFileSync(path.join(home, "state.json"), JSON.stringify({ deployed: { commit: commitId, image: "sha256:old" } }));
-    updater("run", "--once");
+    // No pass of the updater first: one over this state changes nothing in
+    // state.json (measured), and the probe below makes its own reading.
     const probe =
       "import sys,runpy,pathlib;m=runpy.run_path(sys.argv[1]);u=m['Updater'](pathlib.Path(sys.argv[2]));" +
       "_,r,f=u.check();u.state['approved']={'fingerprint':f};u.save()";
@@ -350,6 +351,11 @@ describe("the host updater", { skip: python ? false : "python3 is not installed"
 
     it("is rolled back when the new version never comes up", () => {
       dieWith("unhealthy");
+      // The health window is what this case waits out, and the config's own
+      // 5s is the fixture's, there for the case below that needs the new
+      // version to take a few polls to come up.
+      const config = path.join(home, "config.json");
+      fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config, "utf8")), healthSeconds: 0.5 }));
       updater("run", "--once");
       assert.equal(image(), "sha256:old");
       assert.equal(read("status.json").history[0].outcome, "rolled-back");

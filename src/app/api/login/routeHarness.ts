@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before } from "node:test";
+import { assertEntered, shortenSleep } from "../../../lib/timerHarness";
 
 /**
  * What `route.test.ts` and `limits.test.ts` drive `POST /api/login` on: a
@@ -22,6 +23,12 @@ export let logout: typeof import("../logout/route");
 export let sessions: typeof import("../../../lib/sessions");
 export let sessionToken: typeof import("../../../lib/sessionToken");
 export let dbMod: typeof import("../../../lib/db");
+
+// `route.ts`'s `uniformDelay` is a flat 400 ms timer on every refusal, and the
+// cases that drive a lockout send ten or more in sequence, which was most of
+// this suite's wall time. No case here asserts the delay itself, so that one
+// timer, and no other of its length, is collapsed to a tick.
+const uniformDelay = shortenSleep({ ms: 400, calledBy: "uniformDelay" }, 0);
 
 before(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "uf-login-route-"));
@@ -51,7 +58,11 @@ before(async () => {
   dbMod = await import("../../../lib/db");
 });
 
-after(() => fs.rmSync(root, { recursive: true, force: true }));
+after(() => {
+  uniformDelay.restore();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+after(() => assertEntered(uniformDelay, "/api/login's uniformDelay (400 ms)"));
 
 /** A fresh source per case: the limiter counts per address, so cases must not share one. */
 let nextSource = 0;

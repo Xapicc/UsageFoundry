@@ -703,7 +703,12 @@ services:
     # per token, so context is not what makes a cycle heavy. What it starts
     # is: `npm run build` peaks at 1,749 MB, `npm run smoke-pages` at 981 MB,
     # `npm test` at 784-815 MB. So a cycle sitting still is ~0.4 GiB and a cycle
-    # inside `next build` is ~2.0 GiB. 1.5 GiB is therefore the right budget for
+    # inside `next build` is ~2.0 GiB. Since 2026-12-04 `smoke-pages` overlaps
+    # its page loads eight at a time and peaks at 2,095 MB over 16 processes, so a
+    # cycle inside it weighs what one inside the build does; the number of loads
+    # was chosen against a 2.5 GB ceiling and the measurements are beside
+    # `CONCURRENT_LOADS` in `scripts/smoke-pages.mjs`.
+    # 1.5 GiB is therefore the right budget for
     # a mixed fleet and deliberately not a worst case: four cycles building at
     # the same moment would want 8 GiB against the 6.0 reserved above, which is
     # the case an install doing build-heavy work has to raise `UF_MEM_LIMIT` for.
@@ -758,8 +763,8 @@ services:
     # (16 processes down to 5). `next build` — the heaviest phase a work cycle
     # has, and the one the budget above is sized against — did not move at all:
     # 1,749 MB over 23 processes unrestricted, 1,759 MB over 23 processes on three
-    # CPUs, and no slower for it. Neither did `npm run smoke-pages`, which is
-    # sequential: 981 MB against 986 MB. A knob that cannot bound the peak it
+    # CPUs, and no slower for it. Neither did `npm run smoke-pages`, which was
+    # sequential then: 981 MB against 986 MB. A knob that cannot bound the peak it
     # exists to bound is not worth an `.env` line. The lever that does work is a
     # compose `environment:` entry the tool itself reads, which is exactly what
     # `VITEST_MAX_WORKERS` above is: it was confirmed to reach an agent child

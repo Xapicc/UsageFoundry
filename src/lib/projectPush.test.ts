@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
+import { seedScene } from "./deliverSceneTemplate";
+
 /**
  * What Push sends from the operator's own checkout, and what the inventory
  * lists beside it, driven for real.
@@ -161,15 +163,9 @@ interface Scene {
  */
 function scene(name: string): Scene {
   const repo = path.join(mount, name);
-  fs.mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(repo, "shared.txt"), "base\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "base");
-
   const url = urlOf(name);
   const remote = path.join(remotes, `${name}.git`);
-  git(root, "init", "-q", "--bare", remote);
+  seedScene(root, git, repo, remote);
   git(repo, "remote", "add", "origin", url);
   git(repo, "push", "-q", "origin", "main:refs/heads/main");
   git(repo, "branch", "-q", "--set-upstream-to=origin/main", "main");
@@ -199,6 +195,33 @@ function commit(repo: string, file: string, content: string, message = file): st
   git(repo, "add", file);
   git(repo, "commit", "-q", "-m", message);
   return git(repo, "rev-parse", "HEAD");
+}
+
+/**
+ * `commit` for a run of them, in one `git fast-import` rather than three git
+ * processes each; the suite's cost under load is processes. Returns the shas
+ * oldest first, with the checkout and index moved onto them.
+ */
+function commitMany(repo: string, entries: Array<{ file: string; content: string; message: string }>): string[] {
+  const parent = git(repo, "rev-parse", "HEAD");
+  const stream = entries
+    .map(({ file, content, message }, index) =>
+      [
+        "commit refs/heads/main",
+        `committer t <t@example.com> ${1_700_000_000 + index} +0000`,
+        `data ${Buffer.byteLength(message)}`,
+        message,
+        ...(index === 0 ? [`from ${parent}`] : []),
+        `M 100644 inline ${file}`,
+        `data ${Buffer.byteLength(content)}`,
+        content,
+        "",
+      ].join("\n"),
+    )
+    .join("");
+  execFileSync("git", ["fast-import", "--quiet"], { cwd: repo, input: stream, env: { ...process.env, ...AUTHOR } });
+  git(repo, "reset", "-q", "--hard", "main");
+  return git(repo, "rev-list", "--reverse", `${parent}..HEAD`).split("\n");
 }
 
 const remoteMain = (s: Scene) => gitMay(s.remote, "rev-parse", "refs/heads/main");
@@ -595,7 +618,10 @@ describe("the inventory lists every git folder and every unmerged branch", () =>
   it("names the newest unpushed commits up to the cap, and counts the rest in ahead", async () => {
     const s = scene("many-ahead");
     const over = projects.MAX_UNPUSHED_LISTED + 2;
-    const shas = Array.from({ length: over }, (_, i) => commit(s.repo, `m${i}.txt`, `${i}\n`, `change ${i}`));
+    const shas = commitMany(
+      s.repo,
+      Array.from({ length: over }, (_, i) => ({ file: `m${i}.txt`, content: `${i}\n`, message: `change ${i}` })),
+    );
     // A commit on a branch the push does not send, which must not be listed.
     git(s.repo, "switch", "-q", "-c", "elsewhere");
     commit(s.repo, "elsewhere.txt", "x\n");
