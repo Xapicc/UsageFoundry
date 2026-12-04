@@ -10,6 +10,10 @@ import {
   type ModelCatalogueEntry,
 } from "./modelCatalogue";
 import type { LimitConfig, WeeklyAnchor } from "./windows";
+// A value, not a type: `DEFAULT_SECOND_GUESS_PROMPT` lives in the mirror
+// because the settings page's reset-to-default button has to render it and a
+// client component cannot reach this module. See the note beside it there.
+import { DEFAULT_SECOND_GUESS_PROMPT } from "./apiTypes";
 import type {
   CodexEffortLevel,
   EffortLevel,
@@ -1144,39 +1148,6 @@ export const DEFAULT_DONE_PUSHBACK_PROMPT =
  * reads the task, sees the files half-changed, and either redoes the work or
  * reverts it as leftovers. Both are billed and both look like progress.
  */
-/**
- * A second look rather than a pushback, and it has to say so.
- *
- * The agent is told it reported the task complete, because a cycle that arrives
- * out of nowhere with "check your work" reads as a correction and invites the
- * agent to redo what it did. What it is — this app spending one more cycle on
- * purpose — is the fact that keeps it from doing that.
- *
- * Biased the same way `DEFAULT_DONE_PUSHBACK_PROMPT` is, for the same reason:
- * an agent told to look for problems in finished work will otherwise invent
- * features, refactor working code and churn dependencies, and on a run that is
- * not isolated that lands in the operator's own checkout. The prohibition is
- * therefore stated rather than assumed.
- *
- * The diff is named against the base branch because that is the only thing that
- * distinguishes *this run's* work from the branch's history, and a run in the
- * operator's own folder has no such boundary — hence both shapes in one
- * sentence rather than a generated one, which would put a fact about isolation
- * into a prompt the three providers share verbatim.
- */
-export const DEFAULT_SECOND_GUESS_PROMPT =
-  "You reported the task complete. This is a deliberate second look: this run " +
-  "has one more work cycle, spent checking your own work before it ends. " +
-  "Re-read the original task, then read the diff of what you changed — the " +
-  "diff against the base branch your work started from, for a run in its own " +
-  "worktree; otherwise your own commits and the working tree. " +
-  "Look specifically for bugs, wrong edge cases, unhandled errors, tests that " +
-  "are broken or missing, type errors, and documentation your change made " +
-  "wrong. Where this project has a typecheck or a test suite, run them. Fix " +
-  "what you find and commit it. Do not start new features and do not refactor " +
-  "working code for its own sake. If you find nothing wrong, say so, make no " +
-  "changes, and reply with exactly DONE.";
-
 export const DEFAULT_CONTINUED_WORK_PROMPT =
   "Read what is already on this branch before you change anything, and treat " +
   "it as deliberate: extend it, fix what is wrong with it, and finish what it " +

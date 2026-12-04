@@ -23,6 +23,7 @@ import { RunsSection } from "./sections/RunsSection";
 import { GuardsSection } from "./sections/GuardsSection";
 import { PromptsSection } from "./sections/PromptsSection";
 import { UnattendedSection } from "./sections/UnattendedSection";
+import { SecondGuessSection } from "./sections/SecondGuessSection";
 import { TokensSection } from "./sections/TokensSection";
 import { PluginsSection } from "./sections/PluginsSection";
 import { ToolsSection } from "./sections/ToolsSection";
@@ -651,6 +652,14 @@ export default function SettingsPage() {
 
       <UnattendedSection
         effective={effective} patch={patch} isEdited={isEdited}
+      />
+
+      {/* After Unattended runs because it is the same kind of switch — this app
+          spending on its own and extending a limit the operator set — and
+          before Token use, which spends the other way. */}
+      <SecondGuessSection
+        effective={effective} patch={patch} isEdited={isEdited}
+        movedCount={movedCount} openAtLoad={openAtLoad}
       />
 
       {/* Ways of spending fewer tokens on the same work, all of which change

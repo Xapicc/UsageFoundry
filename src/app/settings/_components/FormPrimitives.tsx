@@ -1,6 +1,7 @@
 "use client";
 
 import { type ReactNode } from "react";
+import { Button } from "@/components/ui/Button";
 import { Card, CardTitle } from "@/components/ui/Card";
 import { Disclosure } from "@/components/ui/Disclosure";
 import { Field, Textarea } from "@/components/ui/Field";
@@ -236,6 +237,7 @@ function PromptFold({
   onChange,
   className = "",
   hint,
+  reset,
 }: {
   label: string;
   id: string;
@@ -249,6 +251,20 @@ function PromptFold({
   /** The textarea's own height. The four differ, and always have. */
   className?: string;
   hint: ReactNode;
+  /**
+   * A way back to the text the build ships, for a caller that has one to give.
+   *
+   * One optional object rather than an `onReset` and a `resetValue` beside it:
+   * the button is disabled at `value` and nothing else, so a caller that passed
+   * the handler without the text would get a button that is always live and
+   * does nothing, which is the interface defect this app records rather than
+   * ships.
+   *
+   * It puts the text back in the box rather than storing anything — a Save
+   * stores only what differs from `DEFAULTS`, so pressing Save on the restored
+   * text is what drops the key out of the stored blob again.
+   */
+  reset?: { value: string; onReset: () => void };
 }) {
   return (
     <Disclosure
@@ -274,6 +290,18 @@ function PromptFold({
           onChange={(e) => onChange(e.target.value)}
         />
         <Hint>{hint}</Hint>
+        {reset && (
+          <div className="mt-2 flex justify-end">
+            <Button
+              variant="secondary"
+              size="compact"
+              disabled={value === reset.value}
+              onClick={reset.onReset}
+            >
+              Reset to default
+            </Button>
+          </div>
+        )}
       </FormField>
     </Disclosure>
   );
