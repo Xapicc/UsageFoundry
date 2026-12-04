@@ -1521,8 +1521,9 @@ export function normalizeInstallBudget(raw: unknown): InstallBudgetPolicy {
  * Claude's windows only, and that is a decision rather than an omission: a
  * `local` or a `codex` run spends no part of a Claude subscription, so refusing
  * it here would stop work that costs nothing against the limit. The caller that
- * reads these settings holds that line — `installWindowRefusal` reads Claude's
- * snapshot, which is the reading those runs' own guards do not use.
+ * reads these settings holds that line: the reading is `currentSnapshot()`,
+ * which is Claude's windows and no other's, so the exclusion is a question of
+ * provider and is asked by `installWindowVerdictForRun` below.
  */
 export interface InstallWindowPolicy {
   /** Share of the 5-hour window at which this install stops spending Claude. null = off. */
