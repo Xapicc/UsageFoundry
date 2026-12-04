@@ -219,6 +219,98 @@ test("with no token, a change from another page is still refused, and nothing el
   }
 });
 
+test("with no token, a request that arrived by a hostname this install does not serve is refused", async () => {
+  // DNS rebinding. A page whose own name resolves to this machine's address is
+  // same-origin to the browser, so `Origin` and `Host` agree and no
+  // `Sec-Fetch-Site` contradicts them over plain http — which is why the origin
+  // check above cannot see it. With no token there is no cookie to withhold
+  // either, so the page reads as well as writes. `Host` is the one name that
+  // cannot agree by accident.
+  delete process.env.UF_AUTH_TOKEN;
+  try {
+    const lan = { url: "http://0.0.0.0:3000" };
+    const rebound = { host: "evil.example:3000" };
+    const post = await gate("/api/runs", { ...rebound, origin: "http://evil.example:3000" }, lan);
+    assert.equal(post.passed, false, "a rebinding POST passed with auth off");
+    assert.equal(post.status, 403);
+
+    // Reading is the other half of the same hole: every route here answers a
+    // GET with no credential when no token is set.
+    const read = await gate("/api/runs", rebound, { ...lan, method: "GET" });
+    assert.equal(read.passed, false, "a rebinding GET passed with auth off");
+    assert.equal(read.status, 403);
+
+    // The header a rebinding page can set for itself. It is same-origin by
+    // definition, so its `fetch` never preflights, `X-Forwarded-Host` is not a
+    // forbidden header and Next does not overwrite a client's value — so the
+    // page adds an allowed name of its own choosing. One unserved destination is
+    // enough to refuse, or that header alone would reopen the hole.
+    for (const method of ["POST", "GET"]) {
+      const spoofed = await gate(
+        "/api/runs",
+        { ...rebound, "x-forwarded-host": "127.0.0.1:3000", origin: "http://evil.example:3000" },
+        { ...lan, method },
+      );
+      assert.equal(spoofed.passed, false, `a rebinding ${method} spoofing x-forwarded-host passed`);
+      assert.equal(spoofed.status, 403);
+    }
+
+    // And the refusal has to say what an operator can do about it, or the
+    // first person to reach a no-token install by a hostname gets a dead end.
+    const refusal = await middleware.middleware(
+      new NextRequest("http://0.0.0.0:3000/api/runs", { method: "POST", headers: rebound }),
+    );
+    assert.match((await refusal.json()).error ?? "", /UF_PUBLIC_URL/);
+
+    // What keeps working: loopback by either name. The port is deliberately
+    // not compared — a hostname is what a rebinding attack has to invent, and
+    // a proxy may front the app on another one.
+    for (const host of ["127.0.0.1:3000", "localhost:3000"]) {
+      const own = await gate("/api/runs", { host, origin: `http://${host}` }, lan);
+      assert.equal(own.passed, true, `${host} was refused with auth off`);
+    }
+    // The operator's own hostname, once they have said the install is theirs:
+    // MagicDNS and an /etc/hosts entry are both DNS names, and a rebinding page
+    // cannot hold one the operator has not claimed.
+    process.env.UF_PUBLIC_URL = "http://uf.tailnet.ts.net:3000/";
+    const configured = await gate(
+      "/api/runs",
+      { host: "uf.tailnet.ts.net:3000", origin: "http://uf.tailnet.ts.net:3000" },
+      lan,
+    );
+    assert.equal(configured.passed, true, "UF_PUBLIC_URL's own host was refused");
+    // A sibling of it is not thereby allowed.
+    const sibling = await gate(
+      "/api/runs",
+      { host: "other.tailnet.ts.net:3000", origin: "http://other.tailnet.ts.net:3000" },
+      lan,
+    );
+    assert.equal(sibling.status, 403, "a sibling of UF_PUBLIC_URL's host passed");
+
+    // The name the app's own children dial. Unset here, whose default is
+    // `127.0.0.1` and so already allowed.
+    process.env.MCP_SELF_URL = "http://uf-backend:3000/api/mcp";
+    const self = await gate("/api/mcp", { host: "uf-backend:3000" }, lan);
+    assert.equal(self.passed, true, "MCP_SELF_URL's own host was refused");
+  } finally {
+    delete process.env.MCP_SELF_URL;
+    process.env.UF_AUTH_TOKEN = TOKEN;
+  }
+});
+
+test("the Host allowlist is the no-token branch's, and a token's behaviour does not change", async () => {
+  // With a token set the rebinding origin never holds the session cookie, so it
+  // cannot reach the app at all, and refusing it by `Host` would buy nothing —
+  // while breaking every install a proxy rewrites `Host` on.
+  const rebound = { url: "http://0.0.0.0:3000", host: "evil.example:3000" };
+  const signedIn = await gate(
+    "/api/runs",
+    { cookie, host: rebound.host, origin: "http://evil.example:3000" },
+    rebound,
+  );
+  assert.equal(signedIn.passed, true, "the Host check reached the token branch");
+});
+
 test("wrong bearers past the budget are refused, and the right one is refused with them", async () => {
   startClean();
   const { maxGlobalFailures, globalLockoutMs } = limiter.DEFAULT_LIMITER;

@@ -91,6 +91,80 @@ function requestSource(req: NextRequest): "own" | "elsewhere" | "unstated" {
   return host !== null && ownHosts.includes(host) ? "own" : "elsewhere";
 }
 
+/**
+ * Whether a `Host` names somewhere this install can actually be reached.
+ *
+ * This is the DNS-rebinding defence, and it is here rather than in
+ * `requestSource` because the two answer different questions. There, the
+ * origin is compared against the host the browser addressed — which a page
+ * that rebound its own name onto this machine passes, since `Origin` and
+ * `Host` then carry the same name and plain http sends no `Sec-Fetch-Site`.
+ * Here nothing from the request is trusted as a match: the name has to be one
+ * of the four kinds below, and a name invented for the attack is none of them.
+ *
+ * The port is deliberately not compared. A hostname is what a rebinding attack
+ * has to invent; a port is not, and refusing on one would break the install a
+ * proxy fronts on another.
+ *
+ * Only the no-token branch asks this, and that is the decision. With a token
+ * set the rebound origin never holds the session cookie, so it reaches nothing,
+ * and a refusal by `Host` would buy nothing while locking out every install a
+ * reverse proxy rewrites `Host` on.
+ */
+function hostServedByThisInstall(host: string): boolean {
+  let hostname: string;
+  try {
+    // The scheme is a placeholder: a bare `evil.example:3000` would parse as a
+    // non-special scheme with an empty hostname. `URL` lowercases and
+    // IDNA-encodes, so the configured names below are read the same way.
+    hostname = new URL(`http://${host}`).hostname;
+  } catch {
+    return false;
+  }
+
+  // Loopback by any name: `localhost` and its subdomains (`*.localhost` is
+  // resolved locally by every mainstream resolver), and the two literal forms.
+  if (
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "127.0.0.1" ||
+    hostname === "::1"
+  ) {
+    return true;
+  }
+  // Any IP literal. A rebinding attack needs a DNS name — the whole point is
+  // that the name resolves to this machine and does not belong to it — so a
+  // request addressed to an address is not one, and this is what keeps a LAN
+  // install bound to `0.0.0.0` and reached by address working.
+  const labels = hostname.split(".");
+  if (labels.length === 4 && labels.every((label) => /^\d{1,3}$/.test(label))) return true;
+  // An IPv6 literal, which `URL` keeps in brackets; nothing else has them.
+  if (hostname.startsWith("[") && hostname.endsWith("]")) return true;
+
+  // The names the operator says this install is reached by, for the DNS names
+  // that are genuinely theirs: a Tailscale MagicDNS name, an `/etc/hosts`
+  // entry, a reverse proxy's public hostname. `MCP_SELF_URL` is left out when
+  // unset because its default is `127.0.0.1`, already allowed above.
+  for (const url of [process.env.UF_PUBLIC_URL ?? "", process.env.MCP_SELF_URL ?? ""]) {
+    try {
+      if (new URL(url).hostname === hostname) return true;
+    } catch {
+      // Unparseable or unset. A configured address that cannot be read is not
+      // a name this install serves, and guessing one would be worse.
+    }
+  }
+  return false;
+}
+
+function hostRefusal(seen: string) {
+  return NextResponse.json(
+    {
+      error: `Request refused: it arrived at ${seen}, which is not a name this install serves, and with no UF_AUTH_TOKEN set nothing else tells it apart from a page that rebinds its own hostname to this machine. Reach the app by loopback or by its IP address, or set UF_PUBLIC_URL to the address you use.`,
+    },
+    { status: 403 },
+  );
+}
+
 function crossOriginRefusal(req: NextRequest) {
   const site = req.headers.get("sec-fetch-site");
   const origin = req.headers.get("origin");
@@ -116,6 +190,36 @@ export async function middleware(req: NextRequest) {
   // that is the operator's MCP client, a script or a curl, and with no token
   // there is nothing better for any of them to present.
   if (!token) {
+    // What the origin check below cannot see: a page that rebound its own name
+    // onto this machine's address is same-origin to the browser, so `Origin`
+    // and `Host` agree, and over plain http no `Sec-Fetch-Site` contradicts
+    // them. With no cookie there is nothing for such a page to be missing
+    // either, so it reads every route here as well as writing to them. The
+    // `Host` the request arrived on is the one name it cannot make agree by
+    // accident, and it is judged against the four kinds of name this install is
+    // reached by rather than against anything else in the request.
+    //
+    // Every method, and not only a state change: the read half is the same hole.
+    //
+    // `x-forwarded-host` is in the list because a proxy's real destination is,
+    // but it is **not** a signal worth one name passing on: a rebinding page is
+    // same-origin by definition, a same-origin `fetch` never preflights, and
+    // `X-Forwarded-Host` is not on the Fetch spec's forbidden-header list, so
+    // the page sets it itself — and Next does not overwrite a client's value
+    // (`base-server.js` uses `req.headers['x-forwarded-host'] ??= ...`). So the
+    // judgement below is `every`: one named destination the install does not
+    // serve is enough to refuse, and an attacker's extra header cannot lift a
+    // request that `Host` already refuses.
+    const named = [
+      req.headers.get("host"),
+      req.headers.get("x-forwarded-host")?.split(",")[0].trim(),
+    ].filter((host): host is string => !!host);
+    // A request naming no destination at all has nothing to rebind. `nextUrl`
+    // stands in for it and is the server's own address in production — an IP
+    // literal, which is allowed — so this line decides nothing real either way.
+    const judged = named.length > 0 ? named : [req.nextUrl.host];
+    if (!judged.every(hostServedByThisInstall)) return hostRefusal(judged.join(", "));
+
     if (changesState(req) && requestSource(req) === "elsewhere") return crossOriginRefusal(req);
     return NextResponse.next();
   }

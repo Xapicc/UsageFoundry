@@ -130,6 +130,7 @@ This page is the second part of the index at [security.md](security.md), which s
 
 - With no token the gate still refuses a change the browser marks as from elsewhere, because that check is about where a request came from and needs no credential.
 - What no origin check can close, which is why the banner names the agents.
+- The no-token branch also refuses a request whose `Host` this install does not serve, which is the DNS-rebinding defence.
 - `Content-Type: application/json` is deliberately not required.
 
 ## [The audit trail](security/audit-trail.md)

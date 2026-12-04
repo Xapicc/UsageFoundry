@@ -56,14 +56,26 @@
 
 ## Not yet verified by hand
 
-- **The no-token refusal from a real page in a browser, and a DNS-rebinding
-  page.** The 2026-12-03 entry set Chromium's headers by hand. A page that
-  rebinds its hostname to the app's address is expected to pass, since `Origin`
-  and `Host` then agree and plain http carries no `Sec-Fetch-Site`. Settle:
-  repeat the 2026-10-06 two-port Playwright run with `UF_ALLOW_NO_AUTH=1` and no
-  sign-in, expecting 403 on both cross-port POSTs; then map a second name to
-  `127.0.0.1` in `/etc/hosts`, serve a page from it on the app's port through a
-  proxy, and expect its POST to `/api/tasks` to succeed.
+- **The no-token refusal from a real page in a browser, the rebinding page
+  included.** The 2026-12-03 entry set Chromium's headers by hand. The gate now
+  refuses by `Host` as well as by origin (`hostServedByThisInstall`,
+  `src/middleware.ts`; the rule is in
+  `docs/agent/security/no-token-installs.md`), and `src/middleware.test.ts`
+  pins that decision — including a rebinding request that adds
+  `x-forwarded-host: 127.0.0.1` to itself, which the whole-branch run measured
+  to fail against a check that let *any* named destination pass and to pass
+  against the one that refuses when any is unserved — but with headers set by hand at the edge gate, so no
+  browser, no container and no proxy has run against it and the behaviour below
+  is expected rather than measured. A page that rebinds its hostname to the
+  app's address is now expected to be refused, because its `Host` is its own
+  name and that name is on no allowlist. Settle: repeat the 2026-10-06 two-port
+  Playwright run with `UF_ALLOW_NO_AUTH=1` and no sign-in, expecting 403 on both
+  cross-port POSTs; then map a second name to `127.0.0.1` in `/etc/hosts`, serve
+  a page from it on the app's port, and expect its POST to `/api/tasks` to be
+  403 with a sentence naming `UF_PUBLIC_URL`. The other half matters as much:
+  set `UF_PUBLIC_URL` to that name and expect the same page to be served again,
+  because that is the setting a legitimate DNS-name install now needs and nothing
+  yet shows it works end to end.
 
 - **A reverse proxy at `UF_PUBLIC_URL` that rewrites `Host`, and browsers
   other than Chromium.** No proxy was put in front, and only Chromium ran.
