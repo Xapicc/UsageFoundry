@@ -389,6 +389,17 @@ describe("the closest match of a failed edit", () => {
       assert.match(single.content[1].text, /2:   beta\(\);/);
     });
 
+    it("answers a one-edit call in the shape Pi 1.7.0 sends it", () => {
+      // Pi words a failed call of one edit as "the exact text", and sends that
+      // one edit as `edits[0]`, never a top-level `oldText`. Read only from the
+      // top level, none of 53 failures on this install was ever answered.
+      fs.writeFileSync(path.join(dir, "a.ts"), "alpha();\n  beta();\ngamma();\n");
+      const a = path.join(dir, "a.ts");
+      const one = run(failed({ path: a, edits: [{ oldText: "beta()", newText: "delta();" }] }, "Could not find the exact text in a.ts."))!;
+      assert.equal(one.content[0].text, "Could not find the exact text in a.ts.");
+      assert.match(one.content[1].text, /2:   beta\(\);/);
+    });
+
     it("leaves a result alone when the file is missing, nothing is alike, or it is not a failed edit", () => {
       assert.equal(run(failed({ path: path.join(dir, "missing.ts"), edits: [{ oldText: "beta();" }] })), undefined);
       assert.equal(run(failed({ path: path.join(dir, "a.ts"), edits: [{ oldText: "zzzzzz" }] })), undefined);

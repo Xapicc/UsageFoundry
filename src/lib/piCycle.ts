@@ -717,7 +717,10 @@ export function piGateExtensionSource(rules: readonly PiGateRule[], boardToolPre
     '      const message = (event.content ?? []).map((part) => (part?.type === "text" ? part.text : "")).join("\\n");',
     "      const found = /Could not find (?:edits\\[(\\d+)\\]|the exact text)/.exec(message);",
     "      if (!found) return undefined;",
-    "      const oldText = found[1] === undefined ? event.input?.oldText : event.input?.edits?.[Number(found[1])]?.oldText;",
+    // Pi says "the exact text" when the call held one edit, and 1.7.0 sends even
+    // that one as `edits[0]`: every one of 767 edit calls on this install did,
+    // so reading only a top-level `oldText` there answered none of 53 failures.
+    "      const oldText = event.input?.edits?.[found[1] === undefined ? 0 : Number(found[1])]?.oldText ?? (found[1] === undefined ? event.input?.oldText : undefined);",
     "      const target = event.input?.path ?? event.input?.file_path;",
     '      if (typeof oldText !== "string" || typeof target !== "string") return undefined;',
     '      const { statSync } = process.getBuiltinModule("node:fs");',

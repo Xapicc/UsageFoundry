@@ -19,11 +19,15 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - The kill denial reads the command as a shell would start it, and is still not a boundary.
 - A local cycle is told to do long arithmetic in a script, and what "worked by hand" asks for.
 - A local cycle is told that every `bash` command already starts in its working directory.
-- A command that pipes its merged output somewhere keeps the whole of it, and its result says where.
 - A session is resumed by its file, never by an id Pi could read as a new one.
 - The parser reads Pi's own words for an ending, which are not its exit code.
-- A failed `edit` is answered with the file's closest lines.
 - A prompt that opens with `@` would be a file include.
+
+## [What a Pi cycle's tool results carry](local-provider/pi-tool-results.md)
+
+- A command that pipes its merged output somewhere keeps the whole of it, and its result says where.
+- A failed `edit` is answered with the file's closest lines.
+  - Its input is read in the shape Pi sends.
 
 ## [mgvault in a local cycle](local-provider/mgvault.md)
 
