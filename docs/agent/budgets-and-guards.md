@@ -58,7 +58,8 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - The verdict is pure and the reading is not.
 - It takes the per-run fraction guards' treatment in both directions, and an unreadable window is held behind the one that was read.
 - A value above 100% is refused where there is somebody to tell, and the normalizer stays lenient.
-- Nothing is wired to it yet.
+- The run loop asks it, Claude runs only: the pre-cycle guard ends the run and the live ticker cuts it mid-cycle.
+- The creation doors do not ask it yet.
 
 ## [The doors that ask `windowGuardRefusal`, and the ones that do not](budgets-and-guards/window-guard-doors.md)
 
