@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
+import { seedScene } from "./deliverSceneTemplate";
+
 /**
  * What a workflow's deliver block does to a real repository and a real remote.
  *
@@ -230,15 +232,8 @@ function graphNode(id: string, name: string, kind: "run" | "deliver") {
  */
 function branchScene(name: string, opts: { commits?: boolean } = {}): Branch {
   const repo = path.join(root, MOUNT_DIR, name);
-  fs.mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(repo, "shared.txt"), "base\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "base");
-  const base = git(repo, "rev-parse", "main").trim();
-
   const remote = path.join(remotes, `${name}.git`);
-  git(root, "init", "-q", "--bare", remote);
+  const base = seedScene(root, git, repo, remote);
   const url = githubRemote(name);
   git(repo, "remote", "add", "origin", url);
   // The guard every scene stands on: if the stand-in ever stopped carrying the

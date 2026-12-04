@@ -6,6 +6,7 @@ import {
   dbMod,
   DONE_TASK,
   git,
+  HELD_RELEASE_FILE,
   installBudget,
   INSTANCE,
   landGate,
@@ -36,8 +37,9 @@ import {
  *
  * The stub approves a brief carrying `APPROVE-ME` and rejects every other one,
  * printing the `stream-json` result Claude Code ends a review with, and answers
- * a brief carrying `SLOW-ONE` only after `SLOW_REVIEW_MS`. Its own `DATA_DIR`
- * before the first import, `loopMergeOwnership.test.ts`' reason.
+ * a brief carrying `SLOW-ONE` only after `SLOW_REVIEW_MS`, and one carrying
+ * `HELD-ONE` only once the case has written `HELD_RELEASE_FILE`. Its own
+ * `DATA_DIR` before the first import, `loopMergeOwnership.test.ts`' reason.
  */
 describe("a review block with no fix rounds", () => {
   it("hands on the approved branch, sets the rejected one aside and marks its task", async () => {
@@ -176,15 +178,35 @@ describe("a review block whose branch the operator is already reviewing", () => 
   it("waits for that review to end, then runs its own, rather than setting the branch aside", async () => {
     const review = await import("./review");
     reviewScene("inst-dup", {
-      runs: [{ id: "dup-origin", prompt: "Do it. APPROVE-ME SLOW-ONE", branch: "uf/repo-good" }],
+      runs: [{ id: "dup-origin", prompt: "Do it. APPROVE-ME HELD-ONE", branch: "uf/repo-good" }],
     });
-    // The Review button on the run's own page; the stub takes `SLOW_REVIEW_MS`
-    // over it, and it asks no verdict of a Claude run, so the block cannot
-    // borrow it.
+    // The Review button on the run's own page; the stub holds it open until
+    // this case lets it go, and it asks no verdict of a Claude run, so the block
+    // cannot borrow it.
     const manual = await review.startReview("dup-origin");
     assert.ok(manual.ok, "the operator's review started");
     await until("the operator's review to be running", () => reviewRunning("dup-origin"));
-    await settledWithin(workflows.startReviewBlock("inst-dup", "r", ["dup-origin"]), 30_000, "startReviewBlock");
+    const driving = workflows.startReviewBlock("inst-dup", "r", ["dup-origin"]);
+    const release = path.join(root, HELD_RELEASE_FILE);
+    try {
+      // Seeded, whatever it reads by now: a branch already set aside is for the
+      // assertion below to name, not for this wait to time out on.
+      await until("the block to have picked the branch up", () =>
+        workflows.reviewItemsOf("inst-dup", "r").length > 0);
+      // Several polls of the block's wait, with the operator's review held open.
+      await sleep(300);
+      assert.deepEqual(
+        [workflows.reviewItemsOf("inst-dup", "r").map((i) => [i.status, i.note]), reviewsOf("dup-origin").length],
+        [[["reviewing", null]], 1],
+        "the block did not wait for the operator's review while it ran",
+      );
+      fs.writeFileSync(release, "");
+      await settledWithin(driving, 30_000, "startReviewBlock");
+    } finally {
+      // Written on the way out of a failure too, and left: a held reviewer has
+      // no clock, so one still running, or the block's own started later, ends.
+      fs.writeFileSync(release, "");
+    }
 
     assert.deepEqual(
       workflows.reviewItemsOf("inst-dup", "r").map((i) => [i.status, i.note]),

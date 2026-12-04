@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import { after, describe, it } from "node:test";
 // Type-only, so it is erased rather than hoisted above the environment below.
 import type { Interrupt } from "./orchestrator";
+import { shortenSleep } from "./timerHarness";
 
 /**
  * What a `docker compose restart` does to the work cycles it interrupts.
@@ -767,6 +768,9 @@ describe("shutting down while a run waits for its completion verdict", () => {
     const validating = getSettings().validateTaskCompletion;
     saveSettings({ validateTaskCompletion: true });
     nextChildSaysDone = true;
+    // The verdict wait's two-second poll, shortened: it is where the shutdown or
+    // the Stop is noticed, and the case waits on its being entered, not a clock.
+    const poll = shortenSleep({ ms: 2_000, calledBy: "validationAtBoundary" });
     try {
       const run = createRun({
         folder: "project",
@@ -789,9 +793,9 @@ describe("shutting down while a run waits for its completion verdict", () => {
         const row = getRun(run.id)!;
         return row.iterations === 1 && row.active_started_at === null;
       }, "the cycle to reply DONE");
-      // Past the post-cycle interrupt check and into the verdict wait, whose
-      // first poll is two seconds away.
-      await new Promise((r) => setTimeout(r, 500));
+      // Past the post-cycle interrupt check and into the verdict wait: its first
+      // sleep has been entered.
+      await waitFor(() => poll.entered >= 1, "the verdict wait's first poll");
       assert.equal(getRun(run.id)!.status, "running");
 
       await shutdownRuns("SIGTERM");
@@ -812,6 +816,7 @@ describe("shutting down while a run waits for its completion verdict", () => {
         "the restart notice offers, and its press re-queues, a run that had finished",
       );
     } finally {
+      poll.restore();
       nextChildSaysDone = false;
       saveSettings({ validateTaskCompletion: validating });
     }
@@ -1132,6 +1137,9 @@ describe("stopping a run while it waits for its completion verdict", () => {
     const validating = getSettings().validateTaskCompletion;
     saveSettings({ validateTaskCompletion: true });
     nextChildSaysDone = true;
+    // The verdict wait's two-second poll, shortened: it is where the shutdown or
+    // the Stop is noticed, and the case waits on its being entered, not a clock.
+    const poll = shortenSleep({ ms: 2_000, calledBy: "validationAtBoundary" });
     try {
       const run = createRun({
         folder: "project",
@@ -1151,7 +1159,7 @@ describe("stopping a run while it waits for its completion verdict", () => {
         const row = getRun(run.id)!;
         return row.iterations === 1 && row.active_started_at === null;
       }, "the cycle to reply DONE");
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => poll.entered >= 1, "the verdict wait's first poll");
       assert.equal(getRun(run.id)!.status, "running");
 
       assert.equal(stopRun(run.id), "cancelled", "between cycles there is no child to signal");
@@ -1170,6 +1178,7 @@ describe("stopping a run while it waits for its completion verdict", () => {
       assert.equal(settled.ending_code, "operator_stop");
       assert.equal(settled.restart_closed, 0);
     } finally {
+      poll.restore();
       nextChildSaysDone = false;
       saveSettings({ validateTaskCompletion: validating });
     }

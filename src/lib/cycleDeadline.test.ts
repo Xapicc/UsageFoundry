@@ -6,6 +6,7 @@ import { after, before, describe, it } from "node:test";
 // Erased at compile time, so it cannot load the module before the environment
 // below is set — which is the whole reason every other import here is dynamic.
 import type { Interrupt } from "./orchestrator";
+import { realPause, steppedClock } from "./steppedClockHarness";
 
 /**
  * Covers one thing: that a work cycle whose child stops producing output is
@@ -44,6 +45,17 @@ import type { Interrupt } from "./orchestrator";
 const SILENCE_MS = 1_000;
 
 /**
+ * For the cases where the deadline is what must end the cycle. Shorter than
+ * `SILENCE_MS` because a late child can only make the deadline come sooner
+ * there, which the hung case accepts as an ending; the foreground control
+ * cannot accept it, since a stub killed before it printed has no delegation
+ * on the roster, and runs its deadline on a clock held until one is. The
+ * cases that need the cycle to *survive* a deadline keep the longer one,
+ * where a slow start is a failure.
+ */
+const KILLING_DEADLINE_MS = 500;
+
+/**
  * A child that prints nothing and stays alive, with its own way out.
  *
  * The self-exit is a backstop rather than part of the subject: it is far longer
@@ -66,7 +78,8 @@ const HANGS = ["-e", "setTimeout(() => process.exit(9), 30000)"];
 const CHATTY = [
   "-e",
   'const t = setInterval(() => process.stdout.write(JSON.stringify({ type: "system", subtype: "init" }) + "\\n"), 100);' +
-    "setTimeout(() => { clearInterval(t); process.exit(0); }, 2500);",
+    // Past `SILENCE_MS` with room to spare, which is all a wall-clock deadline needs to be caught.
+    "setTimeout(() => { clearInterval(t); process.exit(0); }, 1600);",
 ];
 
 let orchestrator: typeof import("./orchestrator");
@@ -146,7 +159,7 @@ describe("a work cycle that stops producing output", () => {
       orchestrator.selectCycleAdapter(null),
       launcher(),
       false,
-      SILENCE_MS,
+      KILLING_DEADLINE_MS,
       () => {},
       false,
     );
@@ -369,7 +382,7 @@ describe("a work cycle with a background sub-agent in a long tool call", () => {
     const res = await orchestrator.runIteration(
       id,
       workspace,
-      opensASubagent({ backgrounded: true, exitCode: 0, exitAfterMs: 3_500 }),
+      opensASubagent({ backgrounded: true, exitCode: 0, exitAfterMs: 2_000 }),
       orchestrator.selectCycleAdapter(null),
       launcher(),
       false,
@@ -382,24 +395,53 @@ describe("a work cycle with a background sub-agent in a long tool call", () => {
       res.exitCode,
       0,
       "a cycle whose background sub-agent was mid-call was ended at the " +
-        "configured deadline, 3 deadlines before the call returned",
+        "configured deadline, 1 deadline before the call returned",
     );
     assert.equal(recordedInterrupt(id), undefined, "no deadline should have been recorded");
   });
 
   it("does not extend the deadline for a foreground delegation", { timeout: 20_000 }, async () => {
     const id = insertRun();
-    const res = await orchestrator.runIteration(
-      id,
-      workspace,
-      opensASubagent({ backgrounded: false, exitCode: 9, exitAfterMs: 30_000 }),
-      orchestrator.selectCycleAdapter(null),
-      launcher(),
-      false,
-      SILENCE_MS,
-      () => {},
-      false,
-    );
+    const roster: number[] = [];
+    const off = orchestrator.subscribeSubagentActivity(id, (s) => roster.push(s.running.length));
+    // The deadline runs on a stepped clock that is held until the delegation
+    // is on the roster, so the deadline this case sees is always one taken
+    // with a foreground sub-agent running. On real time a stub that printed
+    // later than the deadline was killed with the roster empty, and the case
+    // passed without its question having been asked. Held again once the
+    // deadline is recorded: what is left is the child dying, which is real.
+    const clock = steppedClock(["setTimeout", "Date"]);
+    let res: Awaited<ReturnType<typeof orchestrator.runIteration>>;
+    try {
+      res = await clock.drive(
+        orchestrator.runIteration(
+          id,
+          workspace,
+          opensASubagent({ backgrounded: false, exitCode: 9, exitAfterMs: 30_000 }),
+          orchestrator.selectCycleAdapter(null),
+          launcher(),
+          false,
+          KILLING_DEADLINE_MS,
+          () => {},
+          false,
+        ),
+        {
+          ready: () => roster.includes(1) && recordedInterrupt(id) === undefined,
+          stepMs: 50,
+          pauseMs: 5,
+          // An allowance that took the delegation for a background one re-arms
+          // at every deadline for minutes. Twenty of them is where the case
+          // stops waiting: the deadline is counted from the stub's last line,
+          // so two lines that arrive some ticks apart move it by that much
+          // (250ms of this clock with 30 burners on the core), and the limit
+          // has to stay out of reach of that.
+          limitMs: 20 * KILLING_DEADLINE_MS,
+        },
+      );
+    } finally {
+      clock.restore();
+      off();
+    }
 
     assert.equal(res.exitCode, -1, "the deadline, not the stub, ended the cycle");
     assert.equal(recordedInterrupt(id)?.kind, "deadline");
@@ -451,12 +493,12 @@ function alive(pid: number): boolean {
   }
 }
 
+const pidWritten = (file: string) => () => fs.existsSync(file) && fs.readFileSync(file, "utf8") !== "";
+
 async function pidFrom(file: string): Promise<number> {
   for (let waited = 0; waited < 5_000; waited += 20) {
-    if (fs.existsSync(file) && fs.readFileSync(file, "utf8") !== "") {
-      return Number(fs.readFileSync(file, "utf8"));
-    }
-    await new Promise((r) => setTimeout(r, 20));
+    if (pidWritten(file)()) return Number(fs.readFileSync(file, "utf8"));
+    await realPause(20);
   }
   throw new Error(`the stub never wrote its grandchild's pid to ${file}`);
 }
@@ -478,18 +520,30 @@ describe("a work cycle that leaves a process behind", () => {
     const id = insertRun();
     const pidFile = path.join(root, `grandchild-${++seq}.pid`);
     let grandchild = 0;
+    // The 2s the cycle gives a CLI's pipes to close after its exit, and the
+    // sweep's polls, are passed on a stepped clock (the sweep reads `Date` too).
+    // Time is held until the grandchild is known, so the sweep has one to find.
+    const clock = steppedClock(["setTimeout", "Date"]);
     try {
-      const res = await orchestrator.runIteration(
-        id,
-        workspace,
-        leavesAGrandchild({ pidFile, holdsPipes: true, stubborn: false, leaderExits: true }),
-        orchestrator.selectCycleAdapter(null),
-        launcher(),
-        false,
-        60_000,
-        () => {},
-        false,
-      );
+      let res: Awaited<ReturnType<typeof orchestrator.runIteration>>;
+      try {
+        res = await clock.drive(
+          orchestrator.runIteration(
+            id,
+            workspace,
+            leavesAGrandchild({ pidFile, holdsPipes: true, stubborn: false, leaderExits: true }),
+            orchestrator.selectCycleAdapter(null),
+            launcher(),
+            false,
+            60_000,
+            () => {},
+            false,
+          ),
+          { ready: pidWritten(pidFile), stepMs: 50, pauseMs: 5, limitMs: 30_000 },
+        );
+      } finally {
+        clock.restore();
+      }
       grandchild = await pidFrom(pidFile);
       assert.equal(res.exitCode, 0, "the stub's own exit, not a kill, ended the cycle");
       assert.equal(
@@ -527,8 +581,16 @@ describe("a work cycle that leaves a process behind", () => {
         false,
       );
       grandchild = await pidFrom(pidFile);
-      orchestrator.stopRun(id);
-      const res = await cycle;
+      // The sweep's 2s rungs are passed on a stepped clock, started after the
+      // grandchild is known so its handlers are installed when the Stop lands.
+      const clock = steppedClock(["setTimeout", "Date"]);
+      let res: Awaited<typeof cycle>;
+      try {
+        orchestrator.stopRun(id);
+        res = await clock.drive(cycle, { stepMs: 50, pauseMs: 5, limitMs: 8_000 });
+      } finally {
+        clock.restore();
+      }
       assert.equal(res.exitCode, -1, "the Stop, not the stub, ended the cycle");
       assert.equal(
         alive(grandchild),

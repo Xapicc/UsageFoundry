@@ -308,19 +308,28 @@ describe("runVerify stops waiting when the timeout says so", () => {
   });
 
   it("ends everything the check started, on a timeout and after a pass", async () => {
-    // Each leaves a process that writes a file two seconds in if it is still
-    // alive. Settling on time is not enough on its own: a land that answered
-    // while the check's daemon carried on running would leave it writing into
-    // the tree that was just merged. Two seconds rather than one so the write
-    // cannot race the one-second timeout, and read half a second after it.
-    const survivor = (name: string) => `{ sleep 2; touch ${name}; } &\n`;
-    const started = Date.now();
+    // Each leaves a process that writes a file once `go` exists, if it is
+    // still alive. Settling on time is not enough on its own: a land that
+    // answered while the check's daemon carried on running would leave it
+    // writing into the tree that was just merged. It waits for `go`, which the
+    // test makes once both have settled, rather than for a clock, so that it
+    // cannot write before the check ended however long the kill took; it writes
+    // `up-` first, so that a check killed before it started is not a pass. The
+    // wait is bounded at twenty seconds, for a survivor whose test process was
+    // killed before it could make `go`: it then ends without writing.
+    const survivor = (name: string) =>
+      `{ touch up-${name}; n=0; while [ ! -e go ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n + 1)); done; ` +
+      `[ -e go ] && touch ${name}; } &\n` +
+      `i=0; while [ ! -e up-${name} ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i + 1)); done\n`;
+    fs.rmSync(path.join(dir, "go"), { force: true });
     await Promise.all([
       timed("hang-and-spawn.sh", survivor("after-timeout") + "sleep 8\n"),
       timed("pass-and-spawn.sh", survivor("after-pass") + "exit 0\n"),
     ]);
-    await new Promise((r) => setTimeout(r, Math.max(0, started + 2_500 - Date.now())));
+    fs.writeFileSync(path.join(dir, "go"), "");
+    await new Promise((r) => setTimeout(r, 500));
     for (const name of ["after-timeout", "after-pass"]) {
+      assert.equal(fs.existsSync(path.join(dir, `up-${name}`)), true, `${name}: the check was over before it started the process`);
       assert.equal(fs.existsSync(path.join(dir, name)), false, `${name}: a process outlived the check`);
     }
   });

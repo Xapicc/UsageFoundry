@@ -518,6 +518,30 @@ function must(pattern: RegExp, haystack: string, what: string): RegExpExecArray 
 }
 
 /**
+ * `must`, for a pattern that opens with `\w+`: run over the whole 340 MB binary
+ * the regex engine retries from every identifier character, which took 1.8 s
+ * and was most of this file's time. The pattern contains `anchor`, so it is run
+ * over a window around each occurrence of it instead, in file order, and the
+ * first match is what the whole-file search would have returned for as long as
+ * a match fits the window: on the pinned binary the one match is 490 characters
+ * with the anchor 95 in. One that outgrew the window would find nothing and
+ * throw, as a pattern that stopped matching does.
+ */
+function mustNear(anchor: string, pattern: RegExp, haystack: string, what: string): RegExpExecArray {
+  const before = 2_000;
+  const after = 4_000;
+  for (let at = haystack.indexOf(anchor); at !== -1; at = haystack.indexOf(anchor, at + 1)) {
+    const start = Math.max(0, at - before);
+    const found = pattern.exec(haystack.slice(start, at + after));
+    if (found !== null) {
+      found.index += start;
+      return found;
+    }
+  }
+  return must(pattern, "", what);
+}
+
+/**
  * The bundle module a match sits in.
  *
  * The CLI is a Bun bundle of a few hundred modules, each opening with a
@@ -613,7 +637,8 @@ function bindLists(cli: string): {
   // config-directory accessor and the directory spelling. Anchored on the
   // literals, and on the loop's own shape, `name → path → file ? path :
   // dir(path)`, which is the decision this test transcribes.
-  const main = must(
+  const main = mustNear(
+    '"scheduled_tasks.json"',
     new RegExp(
       String.raw`(?<sidecars>\w+)=\[(?<sidecarCalls>(?:\w+\("policy-limits\.json"\),?)+)\],` +
         String.raw`(?<fileSet>\w+)=new Set\((?<fileSetBody>\["scheduled_tasks\.json"[^\]]*\])\);` +

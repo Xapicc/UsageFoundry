@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, beforeEach } from "node:test";
+import { after, afterEach, before, beforeEach } from "node:test";
+import { ShortenedSleep, shortenSleep } from "./timerHarness";
 
 /**
  * What `landAfterVerify.test.ts` and `landIndexLock.test.ts` drive `landRun`
@@ -134,6 +135,51 @@ after(() => {
 beforeEach(() => {
   dbMod.db().prepare("DELETE FROM runs").run();
   settings.saveSettings({ landVerifyCommand: "", landVerifyCommandByRepo: {} });
+});
+
+let passingWait: ShortenedSleep | null = null;
+
+// A retry that did not wait spawns its next git while the pause before it is
+// still running; letting the lock go inside the pause would otherwise hide that.
+const childProcess = require("node:child_process") as Record<string, unknown>;
+const realSpawn = childProcess.spawn as (...args: unknown[]) => unknown;
+let spawnedMidWait = 0;
+childProcess.spawn = (...args: unknown[]) => {
+  if (passingWait && passingWait.entered > passingWait.fired) spawnedMidWait += 1;
+  return realSpawn(...args);
+};
+
+/**
+ * Shortens the pause between a land's attempts at a held lock (`landResolve.ts`'s
+ * `afterPassingRefusal`: one, two and four seconds) and runs `during` as each
+ * begins, with the number of the attempt it follows. A case that lets the lock
+ * go does it there, so the next attempt finds it gone with no timer to race.
+ * Returns the numbers waited after. Taken out after every test, which also
+ * fails a test that never reached the wait, since then nothing was shortened.
+ */
+export function skipPassingWaits(during?: (tries: number) => void): number[] {
+  const waited: number[] = [];
+  passingWait?.restore();
+  passingWait = shortenSleep({
+    ms: [1_000, 2_000, 4_000],
+    calledBy: "afterPassingRefusal",
+    onEnter: (ms) => {
+      const tries = Math.log2(ms / 1_000) + 1;
+      waited.push(tries);
+      during?.(tries);
+    },
+  });
+  return waited;
+}
+
+afterEach(() => {
+  const stood = passingWait;
+  passingWait = null;
+  stood?.restore();
+  const early = spawnedMidWait;
+  spawnedMidWait = 0;
+  if (stood) assert.ok(stood.entered > 0, "afterPassingRefusal's wait was never shortened: its name or lengths changed, or the land never reached it");
+  assert.equal(early, 0, "a child was spawned while the wait before the next attempt was still running");
 });
 
 export interface Scene {

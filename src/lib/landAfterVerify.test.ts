@@ -15,6 +15,7 @@ import {
   scene,
   Scene,
   settings,
+  skipPassingWaits,
 } from "./landAfterVerifyHarness";
 
 /**
@@ -866,6 +867,7 @@ describe("landRun into a checkout another git process holds the target's ref loc
     const s = scene("ref-lock");
     const lock = path.join(s.repo, ".git", "refs", "heads", "main.lock");
     fs.writeFileSync(lock, "");
+    skipPassingWaits();
 
     const landed = await land.landRun(s.runId, "merge");
 
@@ -894,6 +896,7 @@ describe("landRun into a checkout another git process holds the target's ref loc
     const s = scene("ref-lock-squash");
     const lock = path.join(s.repo, ".git", "refs", "heads", "main.lock");
     fs.writeFileSync(lock, "");
+    skipPassingWaits();
 
     const landed = await land.landRun(s.runId, "squash");
 

@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
+import { seedScene } from "./deliverSceneTemplate";
+
 /**
  * That a delivery pushes the commit its checks were asked of, and not whatever
  * the branch holds when the push starts.
@@ -140,7 +142,7 @@ before(async () => {
       '  for arg in "$@"; do',
       `    if [ "$arg" = "$(cat '${holds}/word')" ]; then`,
       `      : > '${holds}/started'; i=0`,
-      `      while [ ! -e '${holds}/release' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done`,
+      `      while [ ! -e '${holds}/release' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i + 1)); done`,
       "      break",
       "    fi",
       "  done",
@@ -198,15 +200,8 @@ interface Scene {
  */
 function scene(name: string): Scene {
   const repo = path.join(root, MOUNT_DIR, name);
-  fs.mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(repo, "shared.txt"), "base\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "base");
-  const base = git(repo, "rev-parse", "main").trim();
-
   const remote = path.join(remotes, `${name}.git`);
-  git(root, "init", "-q", "--bare", remote);
+  const base = seedScene(root, git, repo, remote);
   git(repo, "remote", "add", "origin", githubRemote(name));
   git(repo, "push", "-q", "origin", "main:refs/heads/main");
 

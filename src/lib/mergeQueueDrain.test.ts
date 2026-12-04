@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 
+import { assertEntered, shortenSleep, type ShortenedSleep } from "./timerHarness";
+
 import type Database from "better-sqlite3";
 
 /**
@@ -72,7 +74,16 @@ const git = (cwd: string, ...args: string[]) =>
     },
   });
 
+let heldPoll: ShortenedSleep;
+let resolvePoll: ShortenedSleep;
+
 before(async () => {
+  // The worker's two looks (`HELD_POLL_MS`, one second behind a held checkout,
+  // and `RESOLVE_POLL_MS`, two on a running resolution) are what most of this
+  // file's time was; the cases wait on the row they are about, so a look every
+  // 20 ms costs them nothing.
+  heldPoll = shortenSleep({ ms: 1_000, calledBy: "waitForCheckout" });
+  resolvePoll = shortenSleep({ ms: 2_000, calledBy: "resolveWithClaude" });
   // `realpathSync` around the temp root, which eight sibling test files already
   // do and this one did not. On macOS `os.tmpdir()` is `/var/folders/…`, a
   // symlink to `/private/var/folders/…`, and `resolveInMount` checks
@@ -182,9 +193,15 @@ process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_err
 });
 
 after(() => {
+  heldPoll.restore();
+  resolvePoll.restore();
   const open = (globalThis as { __ufDb?: Database.Database }).__ufDb;
   open?.close();
   fs.rmSync(root, { recursive: true, force: true });
+});
+after(() => {
+  assertEntered(heldPoll, "mergeQueue.ts's waitForCheckout (HELD_POLL_MS, 1 s)");
+  assertEntered(resolvePoll, "mergeQueue.ts's resolveWithClaude (RESOLVE_POLL_MS, 2 s)");
 });
 
 /**
@@ -270,6 +287,28 @@ async function settle(batchId: string, ms = 30_000) {
     if (Date.now() > deadline) return rows;
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+/**
+ * Wait until the head row says what it waits on, then until the worker has
+ * looked again twice and gone back to waiting, and answer the rows as they
+ * are. Both conditions are events rather than stretches of the clock, so a
+ * starved machine only makes them take longer; the looks after the message are
+ * what a worker that went on to fail or land the rows would have used.
+ */
+async function settleWaiting(batchId: string, waiting: RegExp) {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const rows = mergeQueue.batchRows(batchId);
+    if (waiting.test(rows[0]?.message ?? "") || rows.some((r) => !mergeQueue.isQueueActive(r.status))) break;
+    if (Date.now() > deadline) return rows;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const seen = heldPoll.entered;
+  while (heldPoll.entered < seen + 2 && mergeQueue.isWorking() && Date.now() <= deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return mergeQueue.batchRows(batchId);
 }
 
 describe("the merge worker", () => {
@@ -928,9 +967,9 @@ describe("the merge worker behind a checkout somebody else holds", () => {
         });
         assert.ok(queued.ok, JSON.stringify(queued));
 
-        // Many times longer than the ~50 ms in which the worker used to fail
-        // both rows, and the head row says what it is waiting on.
-        const held = await settle(queued.batchId, 2_000);
+        // Two looks after the row said what it waits on: the worker that used
+        // to fail both rows did it at its first.
+        const held = await settleWaiting(queued.batchId, waiting);
         assertEvery(held, "queued");
         assert.match(held[0].message ?? "", waiting);
 
@@ -955,14 +994,18 @@ describe("the merge worker behind a checkout somebody else holds", () => {
       await holdAt("merge");
       const queued = mergeQueue.enqueue(["wwwwwwww"], { strategy: "merge", autoResolve: false });
       assert.ok(queued.ok, JSON.stringify(queued));
-      const [waiting] = await settle(queued.batchId, 2_000);
+      const [waiting] = await settleWaiting(queued.batchId, /^Waiting — /);
       assert.match(waiting.message ?? "", /^Waiting — /, `${waiting.status}: ${waiting.message ?? ""}`);
 
       assert.equal(mergeQueue.cancelBatch(queued.batchId), 1);
       release("merge");
       await pressed;
-      // Two looks of the wait, for a worker that went on to land it anyway.
-      await new Promise((r) => setTimeout(r, 2_500));
+      // Until the worker has nothing left to look at, for one that went on to
+      // land it anyway.
+      for (const deadline = Date.now() + 30_000; mergeQueue.isWorking(); ) {
+        assert.ok(Date.now() <= deadline, "the worker was still working 30 s after the Cancel");
+        await new Promise((r) => setTimeout(r, 10));
+      }
       const [row] = mergeQueue.batchRows(queued.batchId);
       assert.equal(row.status, "cancelled", `${row.status}: ${row.message ?? ""}`);
       assert.throws(() => git(repo, "cat-file", "-e", "main:wwwwwwww.txt"));
@@ -992,6 +1035,11 @@ describe("the merge worker behind a checkout somebody else holds", () => {
       });
       assert.ok(queued.ok, JSON.stringify(queued));
 
+      // The one waiting case that keeps its two seconds of clock as well as its
+      // looks: a hundred shortened looks pass in them, and a worker that gave up
+      // on a clock of its own, which `HELD_POLL_MS`'s comment says there is not,
+      // would be seen by nothing that only counts looks.
+      await settleWaiting(queued.batchId, /Run uuuuuuuu is working in this folder/);
       const held = await settle(queued.batchId, 2_000);
       assertEvery(held, "queued");
       assert.match(held[0].message ?? "", /Run uuuuuuuu is working in this folder/);

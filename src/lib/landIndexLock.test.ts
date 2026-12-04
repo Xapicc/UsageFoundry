@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { git, land, landedAt, scene } from "./landAfterVerifyHarness";
+import { git, land, landedAt, scene, skipPassingWaits } from "./landAfterVerifyHarness";
 
 /**
  * `landRun` into a checkout another git process holds the index lock of. On
@@ -22,8 +22,11 @@ describe("landRun into a checkout another git process holds the index lock of", 
       const s = scene(`index-lock-${strategy}`);
       const lock = path.join(s.repo, ".git", "index.lock");
       fs.writeFileSync(lock, "");
+      const waited = skipPassingWaits();
 
       const landed = await land.landRun(s.runId, strategy);
+
+      assert.deepEqual(waited.slice(0, 3), [1, 2, 3], "gave up before asking the lock three times more");
 
       assert.equal(landed.ok, false, "landed through a held index.lock");
       const reason = landed.ok ? "" : landed.reason;
@@ -50,14 +53,9 @@ describe("landRun into a checkout another git process holds the index lock of", 
     const s = scene("index-lock-passing");
     const lock = path.join(s.repo, ".git", "index.lock");
     fs.writeFileSync(lock, "");
-    const release = setTimeout(() => fs.rmSync(lock), 300);
+    skipPassingWaits(() => fs.rmSync(lock, { force: true }));
 
-    let landed: Awaited<ReturnType<typeof land.landRun>>;
-    try {
-      landed = await land.landRun(s.runId, "merge");
-    } finally {
-      clearTimeout(release);
-    }
+    const landed = await land.landRun(s.runId, "merge");
 
     assert.equal(landed.ok, true, landed.ok ? "" : landed.reason);
     assert.equal(fs.readFileSync(path.join(s.repo, "shared.txt"), "utf8"), "branch\n");
@@ -73,14 +71,9 @@ describe("landRun into a checkout another git process holds the index lock of", 
     git(s.repo, "commit", "-qam", "main moved");
     const lock = path.join(s.repo, ".git", "index.lock");
     fs.writeFileSync(lock, "");
-    const release = setTimeout(() => fs.rmSync(lock), 300);
+    skipPassingWaits(() => fs.rmSync(lock, { force: true }));
 
-    let landed: Awaited<ReturnType<typeof land.landRun>>;
-    try {
-      landed = await land.landRun(s.runId, "merge");
-    } finally {
-      clearTimeout(release);
-    }
+    const landed = await land.landRun(s.runId, "merge");
 
     assert.equal(landed.ok, true, landed.ok ? "" : landed.reason);
     assert.equal(fs.readFileSync(path.join(s.repo, "shared.txt"), "utf8"), "branch\n");
@@ -117,6 +110,7 @@ describe("landRun into a checkout another git process holds the index lock of", 
     git(s.repo, "commit", "-qam", "main moved");
     const moved = git(s.repo, "rev-parse", "main").trim();
     fs.writeFileSync(path.join(s.repo, ".git", "index.lock"), "");
+    skipPassingWaits();
 
     const landed = await land.landRun(s.runId, "merge");
 

@@ -125,17 +125,62 @@ after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 let count = 0;
 
-/** A repository whose planted clean filter `driver` would leave `marker` if it ran. */
-function plantedRepo(driver = "x"): { repo: string; marker: string } {
-  const name = `repo${count++}`;
-  const repo = path.join(root, name);
-  fs.mkdirSync(repo);
+/**
+ * A repository is built once with plain git and copied for each case: the
+ * fixtures below spawned six to ten git children apiece, and a copy of the
+ * directory holds the same objects, refs, config and files without them.
+ * Nothing in a fresh repository names its own path, so the copy is not tied to
+ * where it was made. Its index does carry the template's stat data, so git
+ * re-reads the tracked files once before it calls the tree clean; the probe
+ * asks `status --porcelain`, which does that re-read. A template is recorded
+ * only once its build has returned, so a build that throws fails its own case
+ * and the next case builds again, rather than every later one copying a
+ * repository that stopped part-way.
+ */
+function templateRepo(build: (repo: string) => void): () => string {
+  let template: string | undefined;
+  return () => {
+    if (template === undefined) {
+      const building = path.join(root, `template${count++}`);
+      fs.mkdirSync(building);
+      build(building);
+      template = building;
+    }
+    const repo = path.join(root, `repo${count++}`);
+    fs.cpSync(template, repo, { recursive: true, verbatimSymlinks: true });
+    return repo;
+  };
+}
+
+const freshPlantedBase = templateRepo((repo) => {
   plain(repo, ["init", "-q", "-b", "main"]);
   plain(repo, ["config", "user.email", "a@b.c"]);
   plain(repo, ["config", "user.name", "a"]);
   fs.writeFileSync(path.join(repo, "f.txt"), "one\n");
   plain(repo, ["add", "-A"]);
   plain(repo, ["commit", "-q", "-m", "init"]);
+});
+
+const freshMergeBase = templateRepo((repo) => {
+  const file = path.join(repo, "f.txt");
+  plain(repo, ["init", "-q", "-b", "main"]);
+  plain(repo, ["config", "user.email", "a@b.c"]);
+  plain(repo, ["config", "user.name", "a"]);
+  fs.writeFileSync(file, "a\nb\nc\nd\ne\n");
+  plain(repo, ["add", "-A"]);
+  plain(repo, ["commit", "-q", "-m", "init"]);
+  plain(repo, ["checkout", "-q", "-b", "side"]);
+  fs.writeFileSync(file, "a\nB\nc\nd\ne\n");
+  plain(repo, ["commit", "-q", "-am", "side"]);
+  plain(repo, ["checkout", "-q", "main"]);
+  fs.writeFileSync(file, "a\nb\nc\nd\nE\n");
+  plain(repo, ["commit", "-q", "-am", "main"]);
+});
+
+/** A repository whose planted clean filter `driver` would leave `marker` if it ran. */
+function plantedRepo(driver = "x"): { repo: string; marker: string } {
+  const repo = freshPlantedBase();
+  const name = path.basename(repo);
   const marker = path.join(root, `${name}.ran`);
   const prog = path.join(root, `${name}.sh`);
   fs.writeFileSync(prog, `#!/bin/sh\necho "ran $*" >> ${marker}\ncat\n`, { mode: 0o755 });
@@ -152,22 +197,8 @@ function plantedRepo(driver = "x"): { repo: string; marker: string } {
  * The planted driver `driver` leaves `marker` if it runs.
  */
 function plantedMergeRepo(driver = "evil"): { repo: string; marker: string } {
-  const name = `repo${count++}`;
-  const repo = path.join(root, name);
-  const file = path.join(repo, "f.txt");
-  fs.mkdirSync(repo);
-  plain(repo, ["init", "-q", "-b", "main"]);
-  plain(repo, ["config", "user.email", "a@b.c"]);
-  plain(repo, ["config", "user.name", "a"]);
-  fs.writeFileSync(file, "a\nb\nc\nd\ne\n");
-  plain(repo, ["add", "-A"]);
-  plain(repo, ["commit", "-q", "-m", "init"]);
-  plain(repo, ["checkout", "-q", "-b", "side"]);
-  fs.writeFileSync(file, "a\nB\nc\nd\ne\n");
-  plain(repo, ["commit", "-q", "-am", "side"]);
-  plain(repo, ["checkout", "-q", "main"]);
-  fs.writeFileSync(file, "a\nb\nc\nd\nE\n");
-  plain(repo, ["commit", "-q", "-am", "main"]);
+  const repo = freshMergeBase();
+  const name = path.basename(repo);
   const marker = path.join(root, `${name}.ran`);
   const prog = path.join(root, `${name}.sh`);
   fs.writeFileSync(prog, `#!/bin/sh\necho "ran $*" >> ${marker}\n`, { mode: 0o755 });

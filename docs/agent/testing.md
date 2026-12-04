@@ -422,6 +422,10 @@ Units that are about no test file in the tree:
 
 - Four more files and 91 cases across thirteen of them landed with the audit pass that added the two spawn-side token levers, the install-limit bounding and the gzip helper — counted as `git diff …
 
+## [Waits and scene templates](testing/waits-and-scene-templates.md)
+
+How a case passes a production timer without sleeping it, what a copied git scene differs in, and when a slow file is split. It holds no test file's grounds; the tests it names are listed under their own sections.
+
 ## Checking this page is complete
 
 Every test file is named in the paragraph that holds its grounds, in the topic file for its area — by basename, or by path for the `route.test.ts` files, which all share one — and that name is the whole of what the check below looks for. It reads the topic files and never this page. The tables above, and those in [testing-git-and-landing.md](testing-git-and-landing.md) and [testing-edges-and-pages.md](testing-edges-and-pages.md), name every test file by design, so a check that read them would pass a test whose row was added and whose paragraph never was, which is how it once printed nothing while four files had no grounds anywhere. For the same reason a paragraph that names only its subject, a function or a module, is invisible to it: when you write one, put the file's name in it too.

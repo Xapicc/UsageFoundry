@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { Task } from "./tasks";
+import { shortenSleep } from "./timerHarness";
 
 /**
  * A run closing several tasks while one is being checked.
@@ -228,16 +229,23 @@ describe("a second complete_task while the first is being checked", () => {
 
     // The boundary has to wait out the queue as well as the check reading, or
     // the run would end with the second verdict still to come.
+    // Its two-second poll is shortened: the wait still ends only when the
+    // queue has emptied, which is what the case asserts, not after a clock.
+    const poll = shortenSleep({ ms: 2_000, calledBy: "validationAtBoundary" });
     let boundaryDone = false;
-    const boundary = validation
-      .validationAtBoundary(runId, since, () => false)
-      .then((answer) => {
-        boundaryDone = true;
-        return answer;
-      });
+    try {
+      const boundary = validation
+        .validationAtBoundary(runId, since, () => false)
+        .then((answer) => {
+          boundaryDone = true;
+          return answer;
+        });
 
-    fs.writeFileSync(control("answer"), "");
-    assert.equal(await boundary, null);
+      fs.writeFileSync(control("answer"), "");
+      assert.equal(await boundary, null);
+    } finally {
+      poll.restore();
+    }
     assert.ok(boundaryDone);
 
     for (const task of [first, second]) {

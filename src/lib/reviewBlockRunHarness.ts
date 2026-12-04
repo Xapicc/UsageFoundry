@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before } from "node:test";
+import { assertEntered, type ShortenedSleep, shortenSleep } from "./timerHarness";
 
 /**
  * What `reviewBlockRun.test.ts`, `reviewBlockGuards.test.ts` and
@@ -27,6 +28,18 @@ export let base: string;
 
 /** How long the stub takes over a `SLOW-ONE` brief: long enough to halt inside. */
 export const SLOW_REVIEW_MS = 3_000;
+
+/** Written beside the stub, it ends every `HELD-ONE` review at its next look. */
+export const HELD_RELEASE_FILE = "release-held";
+
+/**
+ * How long a `HELD-ONE` stub outlives a test process that never released it,
+ * before it exits without an answer. Past every deadline of the case that holds
+ * one (two `until`s of 20 s and a `settledWithin` of 30 s), so no run of that
+ * case that is still going can meet it: the case decides when the review ends,
+ * and this only keeps a killed run from leaving a stub polling for ever.
+ */
+const HELD_ORPHAN_MS = 120_000;
 
 /**
  * What a snapshot read does for the case running now. Fields of one object
@@ -71,6 +84,28 @@ function meetAtSnapshot(): Promise<void> {
     if (meeting.length >= 2) release();
     else meetingTimer ??= setTimeout(release, MEETING_MS);
   });
+}
+
+/**
+ * The shortened review-block poll, `workflows.ts`'s `pause()`: its `entered`
+ * counts how often a wait has gone round, which a case can wait on in place of a clock.
+ */
+export let reviewPoll: ShortenedSleep;
+const pollSleeps: ShortenedSleep[] = [];
+
+/**
+ * Re-time the review block's poll for a case whose premise is that the poll is
+ * still asleep when something lands (a halt just after a review ends), which a
+ * 20 ms poll cannot promise. The counter carries on from where it was, so the
+ * `after` check on it still sees every earlier entry.
+ */
+export function retuneReviewPoll(to: number): void {
+  const carried = reviewPoll.entered;
+  reviewPoll.restore();
+  pollSleeps.splice(pollSleeps.indexOf(reviewPoll), 1);
+  reviewPoll = shortenSleep({ ms: 2_000, calledBy: "pause" }, to);
+  reviewPoll.entered = carried;
+  pollSleeps.push(reviewPoll);
 }
 
 export const MOUNT_DIR = "review-block-mount";
@@ -129,6 +164,7 @@ function writeStub(dir: string): string {
   fs.writeFileSync(
     stub,
     `#!/usr/bin/env node
+const RELEASE_FILE = "${HELD_RELEASE_FILE}";
 const args = process.argv.slice(2);
 // A review's prompt is on stdin: see AssistRequest.promptOnStdin.
 const prompt = args.includes("--") ? args[args.indexOf("--") + 1] : require("node:fs").readFileSync(0, "utf8");
@@ -139,12 +175,22 @@ const asksForVerdict = prompt.includes("## Verdict");
 const result = "## Summary\\nRead it.\\n\\n## Look at this first\\nsrc\\n\\n## Risks\\nnone\\n" +
   (asksForVerdict ? "\\n## Verdict\\n" + verdict + "\\n" : "");
 process.stdout.write(JSON.stringify({ type: "system", subtype: "init" }) + "\\n");
-setTimeout(() => {
-  process.stdout.write(JSON.stringify({
-    type: "result", subtype: "success", is_error: false, result,
-    total_cost_usd: 0.02, usage: { input_tokens: 10, output_tokens: 5 },
-  }) + "\\n");
-}, prompt.includes("SLOW-ONE") ? ${SLOW_REVIEW_MS} : 0);
+const report = () => process.stdout.write(JSON.stringify({
+  type: "result", subtype: "success", is_error: false, result,
+  total_cost_usd: 0.02, usage: { input_tokens: 10, output_tokens: 5 },
+}) + "\\n");
+if (!prompt.includes("HELD-ONE")) setTimeout(report, prompt.includes("SLOW-ONE") ? ${SLOW_REVIEW_MS} : 0);
+else {
+  // No clock of its own: it ends when the case writes the release file, so the
+  // case that waits for a review to end decides when that is.
+  const started = Date.now();
+  const poll = setInterval(() => {
+    if (require("node:fs").existsSync(require("node:path").join(__dirname, RELEASE_FILE))) {
+      clearInterval(poll);
+      report();
+    } else if (Date.now() - started > ${HELD_ORPHAN_MS}) process.exit(1);
+  }, 20);
+}
 `,
     { mode: 0o755 },
   );
@@ -152,6 +198,11 @@ setTimeout(() => {
 }
 
 before(async () => {
+  // The poll these cases wait out is 2 s in the app (`MERGE_POLL_MS`). Most
+  // cases here end on one or more of them and assert nothing about the length;
+  // a few never reach it (a status verdict, a limit already spent), and the one
+  // whose premise is the real length puts it back with `retuneReviewPoll`.
+  pollSleeps.push((reviewPoll = shortenSleep({ ms: 2_000, calledBy: "pause" })));
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-review-block-")));
   process.env.DATA_DIR = path.join(root, "data");
   process.env.CLAUDE_HOME = path.join(root, "claude");
@@ -262,10 +313,12 @@ before(async () => {
 });
 
 after(() => {
+  for (const sleep of pollSleeps.splice(0)) sleep.restore();
   const open = (globalThis as { __ufDb?: { close(): void } }).__ufDb;
   open?.close();
   fs.rmSync(root, { recursive: true, force: true });
 });
+after(() => assertEntered(reviewPoll, "workflows.ts's pause() (MERGE_POLL_MS, 2 s)"));
 
 /* ------------------------------------------------------------------ */
 /* A review block under a halt and under its instance's limit           */

@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 
+import { seedScene } from "./deliverSceneTemplate";
+
 /**
  * What `deliverRun` pushes, and what the card remembers afterwards.
  *
@@ -222,18 +224,8 @@ function scene(
   baseFiles: Record<string, string> = {},
 ): Scene {
   const repo = path.join(root, MOUNT_DIR, name);
-  fs.mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(repo, "shared.txt"), "base\n");
-  for (const [file, content] of Object.entries(baseFiles)) {
-    fs.writeFileSync(path.join(repo, file), content);
-  }
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "base");
-  const base = git(repo, "rev-parse", "main").trim();
-
   const remote = path.join(remotes, `${name}.git`);
-  git(root, "init", "-q", "--bare", remote);
+  const base = seedScene(root, git, repo, remote, baseFiles);
   const url = githubRemote(name);
   git(repo, "remote", "add", "origin", url);
   // The guard every scene stands on: the push URL is GitHub's, and a push to it

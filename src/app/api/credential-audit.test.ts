@@ -64,8 +64,9 @@ let dbMod: typeof import("../../lib/db");
  *
  * Each keeps its credential in a file, so a status read reports what the last
  * sign-in or sign-out actually did — and reads it at spawn, so a read held open
- * by `STUB_STATUS_DELAY_MS` answers with the state from before a change made
- * while it waited, which is what a status poll already in flight does.
+ * through `STUB_STATUS_HOLD`, until the case releases it, answers with the state
+ * from before a change made while it waited, which is what a status poll
+ * already in flight does.
  */
 function writeStubs(dir: string): { claude: string; codex: string } {
   const claude = path.join(dir, "claude-stub.js");
@@ -73,6 +74,19 @@ function writeStubs(dir: string): { claude: string; codex: string } {
     claude,
     `#!/usr/bin/env node
 const fs = require("node:fs");
+const hold = process.env.STUB_STATUS_HOLD;
+// Answers once the test says so, or after 1.5 s: a status read a buggy route
+// joined would otherwise wait for a release that only comes after its answer.
+function answerWhenReleased(answer) {
+  if (!hold) return answer();
+  fs.writeFileSync(hold + ".ready", "1");
+  const began = Date.now();
+  const poll = setInterval(() => {
+    if (!fs.existsSync(hold + ".release") && Date.now() - began < 1500) return;
+    clearInterval(poll);
+    answer();
+  }, 5);
+}
 const args = process.argv.slice(2);
 // The real CLI takes its program options (--settings, --setting-sources) ahead of
 // the subcommand, and refuses them behind it, so "auth" is not always args[0].
@@ -85,12 +99,12 @@ if (sub === "status") {
     process.stdout.write("segfault-ish garbage\\n");
     process.exit(1);
   }
-  setTimeout(() => {
+  answerWhenReleased(() => {
     process.stdout.write(
       JSON.stringify({ loggedIn, authMethod: loggedIn ? "claude.ai" : "none" }) + "\\n",
     );
     process.exit(0);
-  }, Number(process.env.STUB_STATUS_DELAY_MS || 0));
+  });
   return;
 }
 if (sub === "logout") {
@@ -131,6 +145,19 @@ process.exit(0);
     `#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
+const hold = process.env.STUB_STATUS_HOLD;
+// Answers once the test says so, or after 1.5 s: a status read a buggy route
+// joined would otherwise wait for a release that only comes after its answer.
+function answerWhenReleased(answer) {
+  if (!hold) return answer();
+  fs.writeFileSync(hold + ".ready", "1");
+  const began = Date.now();
+  const poll = setInterval(() => {
+    if (!fs.existsSync(hold + ".release") && Date.now() - began < 1500) return;
+    clearInterval(poll);
+    answer();
+  }, 5);
+}
 const args = process.argv.slice(2);
 // Past the \`-c\` pins every codexAuth.ts child leads with, as the real CLI reads them.
 while (args[0] === "-c") args.splice(0, 2);
@@ -148,10 +175,10 @@ if (args[0] === "login" && args[1] === "status") {
       : stored.includes("apikey")
         ? "Logged in using an API key - sk-proj-***12345"
         : "Logged in using ChatGPT");
-  setTimeout(() => {
+  answerWhenReleased(() => {
     process.stdout.write(answer + "\\n");
     process.exit(0);
-  }, Number(process.env.STUB_STATUS_DELAY_MS || 0));
+  });
   return;
 }
 if (args[0] === "logout") {
@@ -246,7 +273,7 @@ beforeEach(() => {
   delete process.env.CODEX_STUB_STATUS;
   delete process.env.CODEX_STUB_DEVICE;
   delete process.env.CLAUDE_STUB_EXCHANGE;
-  delete process.env.STUB_STATUS_DELAY_MS;
+  delete process.env.STUB_STATUS_HOLD;
   delete process.env.STUB_STATUS_FAIL;
   fs.rmSync(claudeCredential(), { force: true });
   fs.rmSync(path.join(process.env.CODEX_HOME as string, "auth.json"), { force: true });
@@ -488,18 +515,21 @@ describe("a provider credential that changed leaves a durable row", () => {
  * before a change and still running after it: a second tab, a script, or the
  * Settings block's own reload. The stubs read their credential at spawn.
  */
+let heldReads = 0;
 async function readInFlight(
   read: () => Promise<unknown>,
-): Promise<{ done: Promise<unknown> }> {
-  process.env.STUB_STATUS_DELAY_MS = "1500";
-  // Both modules spawn synchronously inside the call, so the delay is in this
+): Promise<{ done: Promise<unknown>; release: () => void }> {
+  const hold = path.join(root, `status-hold-${++heldReads}`);
+  process.env.STUB_STATUS_HOLD = hold;
+  // Both modules spawn synchronously inside the call, so the hold is in this
   // child's environment and in no later one's.
   const done = read();
-  delete process.env.STUB_STATUS_DELAY_MS;
-  // Long enough for the child to boot and read its credential. Without it the
-  // change can land first, and the read answers for the state after it.
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  return { done };
+  delete process.env.STUB_STATUS_HOLD;
+  // The child writes this once it has read its credential, so the change below
+  // cannot land first and have the read answer for the state after it. This was
+  // a fixed 400 ms guess at how long that takes.
+  await until(() => fs.existsSync(`${hold}.ready`), "the status stub to read its credential");
+  return { done, release: () => fs.writeFileSync(`${hold}.release`, "1") };
 }
 
 /**
@@ -514,6 +544,7 @@ describe("a status read already in flight does not answer for a change made afte
     const res = await codexApiKey.POST(
       post("http://localhost/api/codex-auth/api-key", { apiKey: API_KEY }),
     );
+    poll.release();
     await poll.done;
     assert.ok(fs.existsSync(path.join(process.env.CODEX_HOME as string, "auth.json")));
     assert.equal(res.status, 200);
@@ -530,6 +561,7 @@ describe("a status read already in flight does not answer for a change made afte
       post("http://localhost/api/claude-auth/login/code", { code: CODE, loginId }),
     );
     const body = (await res.json()) as { auth?: { loggedIn: boolean } };
+    poll.release();
     await poll.done;
     assert.ok(fs.existsSync(claudeCredential()));
     assert.equal(res.status, 200);
@@ -548,6 +580,7 @@ describe("a status read already in flight does not answer for a change made afte
     const poll = await readInFlight(() => codexAuth.readAuthStatus());
     const res = await codexLogout.POST(post("http://localhost/api/codex-auth/logout"));
     const body = (await res.json()) as { auth?: { loggedIn: boolean } };
+    poll.release();
     await poll.done;
     assert.equal(res.status, 200);
     assert.equal(body.auth?.loggedIn, false);
@@ -564,6 +597,7 @@ describe("a status read already in flight does not answer for a change made afte
     // still running, must not be handed that read either.
     const later = await claudeAuth.readAuthStatus();
     assert.ok(later.ok && !later.value.loggedIn, JSON.stringify(later));
+    poll.release();
     await poll.done;
   });
 });
