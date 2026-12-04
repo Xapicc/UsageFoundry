@@ -3007,6 +3007,10 @@ function migrate(db: Database.Database) {
   // owed message has to outlive the segment that owes it, or the run resumes
   // on the plain continuation prompt with its once-per-run look already spent
   // and nothing to show for it.
+  //
+  // NULL also means "nothing owed", which is the second half of what the run's
+  // ending claims: a row with the flag set and this still set has been granted
+  // its look and not given it, and `closeRun` must not say otherwise.
   addColumn(db, "runs", "second_guess_prompt", "TEXT");
 
   // The taskboard: one board across every mount, holding units of work that a

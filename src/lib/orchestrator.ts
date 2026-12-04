@@ -8548,7 +8548,14 @@ interface RunState {
    * can never both be pending: a held boundary never buys a second guess.
    */
   pendingSecondGuess: string | null;
-  /** Whether this segment was given its second-guessing cycle. */
+  /**
+   * Whether the cycle Second Guessing bought actually opened.
+   *
+   * Set where that cycle is charged and nowhere before, and read by `closeRun`
+   * alone: the grant is a promise and this is its keeping, and an ending that
+   * says a run looked its own work over when a guard ended it first is the one
+   * sentence this app must not write about its own feature.
+   */
   secondGuessRan: boolean;
   verdictsUnreadSince: number | null;
   stopReason: string;
@@ -8725,8 +8732,16 @@ function hydrateRunState(id: string): RunState | null {
   let pendingSecondGuess: string | null = run.second_guess_prompt ?? null;
   // Seeded from the row rather than from nothing, so a run that parks after its
   // second guess and resumes still ends saying one ran: the fact is about the
-  // run, and `runs.second_guess` is where that fact lives.
-  let secondGuessRan = (run.second_guess ?? 0) !== 0;
+  // run, and the row is where that fact lives.
+  //
+  // Both halves of it, because `second_guess` alone says the look was *granted*
+  // and that is not the claim `closeRun` makes. A guard can end the run in the
+  // pass between the grant and the cycle it pays for, and "this run was given
+  // one extra work cycle to look its own work over" over a run that never
+  // looked is a sentence about a feature this app invented. The prompt is
+  // cleared where that cycle is charged, so its absence is what says it opened.
+  let secondGuessRan =
+    (run.second_guess ?? 0) !== 0 && run.second_guess_prompt === null;
   /**
    * Where the next boundary starts reading verdicts from: the start of the
    * earliest cycle no boundary has read for, or null when the last one did.
@@ -8921,8 +8936,10 @@ function handBack(state: RunState, m: HandedMessage) {
   // The second guess goes back on the row beside the frame, for the same reason
   // `follow_up` does: the cycle that took it did no work, so a park before the
   // retry's spawn would otherwise resume with the look spent and nothing to show
-  // for it.
+  // for it. `secondGuessRan` comes back with it: the claim is about a cycle that
+  // ran, and this one did not.
   if (m.pendingSecondGuess !== null) {
+    state.secondGuessRan = false;
     db()
       .prepare("UPDATE runs SET second_guess_prompt = ? WHERE id = ?")
       .run(m.pendingSecondGuess, id);
@@ -9901,10 +9918,14 @@ async function chargeAndBuildCycle(
   // that has already acted on it. Except a cycle that did no work, which
   // delivered nothing and gives `handed` back to its replacement.
   state.pendingPushback = null;
-  // Beside it, because the row's copy is the one a park would otherwise resume
-  // from.
+  // Beside it, and with one thing added: the row's copy goes with the frame's,
+  // and the cycle opening is the moment `secondGuessRan` becomes true. Between
+  // the grant at the boundary and here a guard can end the run, and the ending
+  // said the run had been given a cycle to look its own work over having never
+  // given it one.
   if (state.pendingSecondGuess !== null) {
     state.pendingSecondGuess = null;
+    state.secondGuessRan = true;
     db().prepare("UPDATE runs SET second_guess_prompt = NULL WHERE id = ?").run(id);
   }
   if (state.followUp !== null) {
@@ -11398,7 +11419,9 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
         .prepare("UPDATE runs SET second_guess = 1, second_guess_prompt = ? WHERE id = ?")
         .run(segment.settings.secondGuessPrompt, id);
       state.pendingSecondGuess = segment.settings.secondGuessPrompt;
-      state.secondGuessRan = true;
+      // `secondGuessRan` is deliberately not set here, and this is the case it
+      // exists for: every other guard still reads before that cycle opens, and
+      // one of them can end the run first.
       log(
         id,
         `Agent reported the task complete, and this run is set to take one more work cycle to look its own work over before it ends — Second Guessing is on for this run's provider (${run.provider ?? "claude"}). Every other guard still reads before that cycle opens.`,
