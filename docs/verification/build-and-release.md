@@ -4,6 +4,22 @@
 
 ## Verified
 
+- **`npm test` on the tmpfs from inside real work cycles, 2026-12-04.** The
+  container recreated from `b21efc43`, `/tmp/uf-test` a tmpfs `rw,nosuid,nodev`
+  of 2 GiB, mode 1777. One Claude cycle (run `8f3a7b50`, `claude-opus-5-5[1m]`,
+  the CLI's own sandbox, `TMPDIR=/tmp/claude-1000`) and one local cycle (run
+  `1d6207da`, Pi under bubblewrap, `TMPDIR` unset), each in an isolated
+  worktree with `node_modules` already there, each told to run `npm test` once:
+  both printed `run-tests: temp files in /tmp/uf-test/r-…, which is memory`,
+  both ended `exit=0` in **19 s** with 6,516 tests and 0 failures, and both
+  listed the mount twice in `/proc/self/mountinfo`, read-only then writable, as
+  the hand-written bubblewrap argv had. So the Claude CLI's sandbox does carry
+  the mount writable under `/tmp`. Caveats: one cycle each; the 19 s is all of
+  `npm test` on the worktree's mount, the prune and `tsc` included and not
+  timed apart, so it is not the 13 s of the throwaway container's disk; a first
+  local run (`846ce069`) measured nothing because its prompt wrote its log to
+  `$TMPDIR`, which a local cycle does not have.
+
 - **`npm test` with its temp files on the tmpfs compose now mounts, 2026-12-04.**
   A throwaway container of the live image under the compose seccomp profile, tini
   as pid 1, the tmpfs mounted `exec,mode=1777` at `/tmp/uf-test`, uid 1000, 30
@@ -100,14 +116,10 @@
 
 ## Not yet verified by hand
 
-- **The tmpfs in the running container, and from inside a Claude cycle's own
-  sandbox.** The measurements above are a throwaway container and a hand-written
-  bubblewrap argv; the Claude CLI builds its own, and that it binds `/tmp` with
-  the mounts below it was read off `writeSet`, not run. Settle after
-  `docker compose up -d` has recreated the container: `docker exec usagefoundry
-  grep ' /tmp/uf-test ' /proc/self/mountinfo` shows a tmpfs without `noexec`,
-  and a work cycle of each provider asked to run `npm test` prints
-  `run-tests: temp files in /tmp/uf-test/r-…` as its first line.
+- **The tmpfs from inside a Codex cycle.** A Claude cycle and a local cycle
+  were measured on 2026-12-04 (above); no Codex cycle was run. Settle with a
+  Codex work cycle asked to run `npm test`: its first line of output is
+  `run-tests: temp files in /tmp/uf-test/r-…`.
 
 - **`docker compose up --build` after the H3 fix.** The image runs the same
   `next build` and the load-first sweep covers the mechanism, but the image
