@@ -2224,7 +2224,10 @@ describe("rate limits, apart from the rest", () => {
     const localResume = exitStopReason("local", 2, "sess-1");
     assert.match(localResume, /^Could not resume this run's Pi session \(exit 2\)\./);
     assert.match(localResume, /pi --session \S+\/sessions\/\*\/\*_sess-1\.jsonl$/);
-    assert.doesNotMatch(localResume, /claude/i);
+    // The command quotes a path under this file's `tmp`, and an agent sandbox's
+    // `$TMPDIR` is `/tmp/claude-<uid>`. Only that root is the environment's;
+    // everything after it is the code's, a Pi store under `CLAUDE_HOME` included.
+    assert.doesNotMatch(localResume.replaceAll(tmp, "<tmp>"), /claude/i);
 
     // The Claude sentences are unchanged, and neither is sent to the Codex CLI.
     for (const provider of ["claude", null] as const) {
