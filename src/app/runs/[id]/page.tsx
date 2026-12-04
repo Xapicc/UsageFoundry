@@ -268,7 +268,7 @@ function describeQueued(run: RunDTO): RunState {
 }
 
 function grantedCyclesNote(granted: number): string {
-  return `includes ${granted} granted by the check on its task`;
+  return `includes ${granted} granted past its limit`;
 }
 
 /**
@@ -1742,10 +1742,15 @@ export default function RunDetail({
   const tokenFigures = runTokenFigures(run);
   const bars = guardBars(run, nowTick);
   const cyclesGranted = grantedCycles(run);
-  // The column itself rather than `grantedCycles`: `reopenRun` adds it to
-  // whatever limit is typed, so a run picked up from no cap still gets its
-  // grants on top, though no cap was there for them to widen when it ran.
-  const reopenGranted = run.validation_cycles ?? 0;
+  // The columns themselves rather than `grantedCycles`: `reopenRun` adds them
+  // to whatever limit is typed, so a run picked up from no cap still gets its
+  // grants on top, though no cap was there for them to widen when it ran. Both
+  // of them, because that is the sum it widens by — a hint counting only the
+  // task check's would tell the operator a smaller number than the server
+  // admits, and the pick-up would be refused against a figure the page never
+  // showed.
+  const reopenGranted =
+    (run.validation_cycles ?? 0) + (run.second_guess ?? 0);
   // Read by the card and by the scroll box inside it, which has to cancel the
   // padding this picks — one local so the two cannot disagree.
   const inspectorEmphasis: CardEmphasis = active ? "primary" : "default";
@@ -2093,8 +2098,8 @@ export default function RunDetail({
                   {reopenGranted > 0 ? (
                     <Hint>
                       Includes {run.iterations - reopenGranted} of the{" "}
-                      {run.iterations} it has had; the {reopenGranted} its task&apos;s
-                      check granted {reopenGranted === 1 ? "is" : "are"} added on
+                      {run.iterations} it has had; the {reopenGranted} granted to it{" "}
+                      past that limit {reopenGranted === 1 ? "is" : "are"} added on
                       top; blank means no cycle limit, which needs a time limit
                     </Hint>
                   ) : (
