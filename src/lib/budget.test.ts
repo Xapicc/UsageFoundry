@@ -750,7 +750,7 @@ describe("evaluateBudget", () => {
     assert.equal(spent.allowed === false && spent.code, "iterations");
     assert.match(
       spent.allowed === false ? spent.reason : "",
-      /Used all 2 work cycles .* the 1 it was given and 1 more the check on its task granted/,
+      /Used all 2 work cycles .* the 1 it was given and 1 more granted to it past that limit/,
     );
   });
 

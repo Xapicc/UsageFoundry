@@ -189,7 +189,7 @@ describe("a work cycle a task check granted past the cycle cap", () => {
     assert.equal(row.status, "completed");
     assert.match(
       row.stop_reason ?? "",
-      /Used all 2 work cycles .* the 1 it was given and 1 more the check on its task granted/,
+      /Used all 2 work cycles .* the 1 it was given and 1 more granted to it past that limit/,
     );
   });
 
@@ -268,7 +268,7 @@ describe("picking up a run a task check granted cycles to", () => {
     assert.equal(row.validation_cycles, 1, "the pick-up carried the grant rather than resetting it");
     assert.match(
       row.stop_reason ?? "",
-      /Used all 3 work cycles .* the 2 it was given and 1 more the check on its task granted/,
+      /Used all 3 work cycles .* the 2 it was given and 1 more granted to it past that limit/,
     );
   });
 });
