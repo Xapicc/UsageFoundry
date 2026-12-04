@@ -1226,6 +1226,12 @@ export interface RunDTO {
    */
   validation_cycles?: number;
   /**
+   * Whether Second Guessing bought this run one more work cycle past
+   * `max_iterations`, 0 or 1 — once per run, so a flag rather than a count.
+   * Added into the cap exactly as `validation_cycles` is; see `grantedCycles`.
+   */
+  second_guess?: number;
+  /**
    * The work cycle open right now, or null when no child is running. Read
    * through `fmtCycleInFlight`, which also refuses to trust it on a row that is
    * no longer running.
@@ -1612,6 +1618,8 @@ export interface LiveRunDTO {
   active_iteration: number | null;
   max_iterations: number;
   validation_cycles: number;
+  /** `RunDTO.second_guess`: 0 or 1, and added into the cap beside it. */
+  second_guess: number;
   /** Finished cycles only, as the CLI's `result` events reported them. */
   spent_usd: number;
   /** Finished cycles' tokens — the only spend a Codex tile can show. */
@@ -2721,6 +2729,8 @@ export interface WorkflowInstanceNodeDTO {
     maxIterations: number;
     /** `RunDTO.validation_cycles`: the cap drawn here is the sum of the two. */
     validationCycles: number;
+    /** `RunDTO.second_guess`, and in the same sum. */
+    secondGuess: number;
     /** The cycle open right now. See `fmtCycleInFlight` — never added to the count. */
     activeIteration: number | null;
     startedAt: number | null;

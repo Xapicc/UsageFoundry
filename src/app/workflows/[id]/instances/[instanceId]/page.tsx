@@ -249,6 +249,7 @@ function RunRows({
               status: n.run.status,
               max_iterations: n.run.maxIterations,
               validation_cycles: n.run.validationCycles,
+              second_guess: n.run.secondGuess,
               active_iteration: n.run.activeIteration,
             }
           : null;

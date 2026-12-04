@@ -8985,6 +8985,7 @@ export function runStateOf(runId: string): {
   iterations: number;
   maxIterations: number;
   validationCycles: number;
+  secondGuess: number;
   activeIteration: number | null;
   startedAt: number | null;
   mountLabel: string | null;
@@ -9000,6 +9001,7 @@ export function runStateOf(runId: string): {
     iterations: run.iterations,
     maxIterations: run.max_iterations,
     validationCycles: run.validation_cycles,
+    secondGuess: run.second_guess ?? 0,
     activeIteration: run.active_iteration,
     startedAt: run.started_at,
     mountLabel,

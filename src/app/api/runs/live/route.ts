@@ -71,6 +71,7 @@ function liveRun(r: RunRow): LiveRunDTO {
     active_iteration: r.active_iteration,
     max_iterations: r.max_iterations,
     validation_cycles: r.validation_cycles,
+    second_guess: r.second_guess ?? 0,
     spent_usd: r.spent_usd,
     spent_tokens: r.spent_tokens,
     spent_tokens_est: r.spent_tokens_est,
