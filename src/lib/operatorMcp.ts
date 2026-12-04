@@ -26,6 +26,7 @@ export type OperatorRoute =
   | "agents"
   | "usage"
   | "runs"
+  | "runs.watch"
   | "run"
   | "run.resume"
   | "run.diff"
@@ -217,7 +218,7 @@ const TOOLS: readonly OperatorTool[] = [
   {
     name: "start_run",
     description:
-      "Start a run: a headless, billed agent working in a mounted folder. It is admitted or queued at once and works on in the background; poll get_run. " +
+      "Start a run: a headless, billed agent working in a mounted folder. It is admitted or queued at once and works on in the background; poll get_run, or call watch_runs to be woken when it stops. " +
       "Limits left out of budget take the install's defaults; one with neither maxIterations (work cycles) nor maxDurationMinutes is refused. " +
       "Runs default to the install's permission mode, which writes files. " +
       "A local run reads its own tasks with get_my_task; it has no get_task.",
@@ -265,6 +266,24 @@ const TOOLS: readonly OperatorTool[] = [
       ["prompt", "folder"],
     ),
     toCall: (args) => ({ ok: true, call: { route: "runs", method: "POST", body: args } }),
+  },
+  {
+    name: "watch_runs",
+    description:
+      "Be woken when runs stop working. Answers with a one-use shell command to start in the background at once: " +
+      "it exits, printing which runs stopped and how, when the first of them completes, fails, is stopped, needs review or parks for a stack, " +
+      "and that exit is what brings the session back.",
+    inputSchema: schema(
+      {
+        runIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Full run ids, as start_run or list_runs gives them. At most 50.",
+        },
+      },
+      ["runIds"],
+    ),
+    toCall: (args) => ({ ok: true, call: { route: "runs.watch", method: "POST", body: args } }),
   },
   {
     name: "stop_run",
@@ -559,6 +578,7 @@ const ROUTE_PATHS: Record<OperatorRoute, (id: string) => string> = {
   agents: () => "/api/agents",
   usage: () => "/api/usage/remaining",
   runs: () => "/api/runs",
+  "runs.watch": () => "/api/runs/watch",
   run: (id) => `/api/runs/${id}`,
   "run.resume": (id) => `/api/runs/${id}/resume`,
   "run.diff": (id) => `/api/runs/${id}/diff`,

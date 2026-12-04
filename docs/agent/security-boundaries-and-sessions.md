@@ -126,6 +126,17 @@ This page is the second part of the index at [security.md](security.md), which s
 - The session cookie is a handle, and the master token is what it is deliberately not. (was line 31)
 - `/api/operator/mcp` is gated rather than exempted, and grants nothing a bearer does not already hold.
 
+## [An operator session's wait on its runs](security/operator-run-waits.md)
+
+- The wait carries a capability, never `UF_AUTH_TOKEN`, because the command it rides in is written into the operator's shell and the session's transcript.
+- A capability is spent when its wait connects, and one never connected dies after ten minutes.
+- `/api/runs/wait` is exempted from the edge gate and checks its own credential, and `/api/runs/watch`, which mints it, is not exempted.
+- The answer is run ids and statuses, and never a title.
+- The command's address is the `Host` the caller dialled, which is why the operator MCP forwards `host` to the handler it calls.
+- `paused` does not end a wait, and `waiting-for-stack` does.
+- A held wait reads its runs again every 30 seconds, as well as on each status event.
+- What is not established: that an idle interactive session wakes on the exit.
+
 ## [An install with no token](security/no-token-installs.md)
 
 - With no token the gate still refuses a change the browser marks as from elsewhere, because that check is about where a request came from and needs no credential.

@@ -274,6 +274,20 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
+  // The same exemption, for the same reason, for an operator session's wait on
+  // its runs. The credential is a one-use capability `POST /api/runs/watch`
+  // minted behind this gate and keeps in module state, so the edge runtime
+  // cannot check it. What it opens is the statuses of the runs it names, once,
+  // and that is why the wait's `curl` may carry it where it may not carry the
+  // master token: in the operator's shell and in the session's transcript.
+  //
+  // Exemption from *this* gate, not from authentication: the route checks the
+  // capability itself. If that check is ever removed, this line makes any run's
+  // status openly readable — keep the two together.
+  if (pathname === "/api/runs/wait") {
+    return NextResponse.next();
+  }
+
   // The container's own liveness probe, which has to work before anyone has a
   // credential and from a `HEALTHCHECK` that has no way to hold one. It is safe
   // to leave open because of what it answers with and only that: counts of runs

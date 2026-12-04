@@ -368,3 +368,15 @@ test("the right bearer does not refill the budget", async () => {
   assert.equal((await bearer("last-wrong")).status, 401);
   assert.equal((await bearer("one-too-many")).status, 429);
 });
+
+test("an operator session's run wait is exempt from the gate, and the watch that mints its credential is not", async () => {
+  startClean();
+  // The wait's `curl` carries a capability and never the token, so the gate has
+  // to let it reach the route that checks it.
+  const wait = await gate("/api/runs/wait", { "x-uf-run-wait": "anything" }, { method: "GET" });
+  assert.equal(wait.passed, true, "the run wait was refused before its route could check the capability");
+
+  const watch = await gate("/api/runs/watch", { "content-type": "application/json" });
+  assert.equal(watch.passed, false, "a wait was minted with no credential");
+  assert.equal(watch.status, 401);
+});

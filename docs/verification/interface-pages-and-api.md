@@ -254,7 +254,26 @@ What `npm run smoke-pages` has drawn of the dashboard (`/`) is in
   pass is 144/144. **Caveat:** the size cost was not re-measured on a live
   install. The figures in the 15.5.23 entry above are the last ones taken.
 
+- **`watch_runs` wakes on a run's ending through the operator MCP, 2026-12-04.**
+  A standalone build of `292feb63` plus the change, on macOS, against a
+  throwaway install on port 3123 whose `CLAUDE_BIN` sleeps 15 s and exits 1.
+  A run started through `POST /api/runs` read `running`; `watch_runs`
+  called through `/api/operator/mcp` with the bearer answered a command
+  dialling `http://127.0.0.1:3123/api/runs/wait`, the `Host` the client
+  used, not the bind address. Run as given, it held 14,940 ms and exited 0
+  printing `{"finished":[{"runId":…,"status":"failed"}],"stillWorking":[]}`.
+  The same command run again exited 22 with the 401 sentence. **Caveat:**
+  curl was run by hand, not by a Claude Code session, and the build was not
+  the container image.
+
 ## Not yet verified by hand
+
+- **Whether an idle interactive Claude Code session takes a turn when a
+  wait's background command exits.** The server half is the entry above.
+  Claude Code's documentation states it for `-p` only. To settle it, in an
+  interactive session on the host, call `watch_runs` on a run, start the
+  command with Bash `run_in_background`, leave the prompt idle, and see
+  whether a turn starts when the run ends.
 
 - **No after-change payload from the 2026-08-23 pass has been read from a
   server.** The "after" sizes (graph 734,233 bytes, workflow list 471) are

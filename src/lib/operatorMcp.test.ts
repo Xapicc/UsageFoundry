@@ -32,6 +32,12 @@ describe("operatorCall", () => {
     assert.equal(operatorCallPath(result), "/api/runs");
   });
 
+  it("hands watch_runs' run ids to POST /api/runs/watch", () => {
+    const result = call("watch_runs", { runIds: ["r1", "r2"] });
+    assert.deepEqual(result, { route: "runs.watch", method: "POST", body: { runIds: ["r1", "r2"] } });
+    assert.equal(operatorCallPath(result), "/api/runs/watch");
+  });
+
   it("refuses an argument the schema does not name rather than dropping it", () => {
     const reading = operatorCall("start_run", {
       prompt: "x",

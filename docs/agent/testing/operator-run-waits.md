@@ -1,0 +1,9 @@
+# An operator session's wait on its runs
+
+[← testing index](../testing.md)
+
+Read before adding or editing tests of `src/lib/runWait.ts`, `GET /api/runs/wait` or `POST /api/runs/watch`. The rules they pin are in [security/operator-run-waits.md](../security/operator-run-waits.md).
+
+`src/app/api/runs/wait/route.test.ts` drives both routes against a real database, because every way the wait can be wrong is silence. A wait that misses its run's ending never returns, and the session it was meant to wake looks exactly like one whose run is still going. One that returns on a pause wakes a session with nothing to do. A capability that opens a second wait is a credential left working in a transcript. A listener left on the bus by a dropped connection is invisible, because the bus has `setMaxListeners(0)`. So the cases are: a run already stopped answers at once and names the others as still working; a running run holds the wait through `paused` and answers on `needs-review`, with the stream closed and its listener gone; every terminal status and `waiting-for-stack` ends a wait, and `waiting`, `queued`, `running` and `paused` do not; a capability opens one wait, and an unknown, absent or expired one opens none; an aborted wait leaves no listener; the watch's command dials the `Host` the caller used rather than the bind address in `req.url`, and its capability opens the wait; and an unknown run is refused by id. The 30-second re-read is not pinned, because only a test that waits 30 seconds could reach it.
+
+`operatorMcp.test.ts` pins that `watch_runs` reaches `POST /api/runs/watch` with its run ids, and `src/middleware.test.ts` that the edge gate passes `/api/runs/wait` with no credential and refuses `/api/runs/watch` without one. The first half is what lets a wait reach the route that checks it, and the second is what keeps minting behind the token.

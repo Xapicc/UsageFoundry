@@ -453,6 +453,17 @@ unlanded commits and has no undo, so it requires the branch's exact name, as
 the page's button does. `resolve_conflicts`, `start_review` and
 `queue_landings` with `autoResolve` start billed agents.
 
+`watch_runs` lets a session be woken when its runs stop, without polling. It
+answers with a one-use `curl` for the session to start as a background
+command. That command exits as soon as the first of the named runs completes,
+fails, is stopped, needs review or parks for a stack, and its exit is what
+wakes the session. Whether an idle interactive session takes a turn on that by
+itself is still listed as unverified in
+[docs/verification/interface-pages-and-api.md](docs/verification/interface-pages-and-api.md).
+The command carries a
+credential minted for that one wait rather than your token, so it works with a
+`headersHelper` registration and leaves nothing reusable in the transcript.
+
 ## Read this before you trust a number
 
 Your 5-hour and weekly limits are **shared across every Claude surface**, but

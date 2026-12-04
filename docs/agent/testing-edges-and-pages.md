@@ -84,14 +84,14 @@ Units that are about no test file in the tree:
 | `requestLog.test.ts` |  |
 | `sessionToken.test.ts` |  |
 | `src/app/api/login/route.test.ts` | [sign-in], [bodies] |
-| `src/middleware.test.ts` | [sign-in] |
+| `src/middleware.test.ts` | [sign-in], [run-waits] |
 
 ## [Request bodies, settings, the run streams and the run doors](testing/request-bodies-settings-and-run-streams.md)
 
 | Test file | Also in |
 |---|---|
 | `http.test.ts` | [harnesses] |
-| `operatorMcp.test.ts` |  |
+| `operatorMcp.test.ts` | [run-waits] |
 | `otlp.test.ts` |  |
 | `settings.test.ts` |  |
 | `src/app/api/fleet/route.test.ts` |  |
@@ -244,6 +244,12 @@ Units that are about no test file in the tree:
 |---|---|
 | `tokenEconomizer.test.ts` |  |
 
+## [An operator session's wait on its runs](testing/operator-run-waits.md)
+
+| Test file | Also in |
+|---|---|
+| `src/app/api/runs/wait/route.test.ts` |  |
+
 [queue]: testing/run-queue-and-admission.md
 [cycle]: testing/work-cycle-prompts-and-endings.md
 [budgets]: testing/budgets-and-spend.md
@@ -267,3 +273,4 @@ Units that are about no test file in the tree:
 [workflows]: testing/workflow-instances.md
 [local]: testing/local-provider.md
 [local-review]: testing/local-review-blocks.md
+[run-waits]: testing/operator-run-waits.md

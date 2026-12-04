@@ -12,6 +12,7 @@ import { GET as listFolders } from "../../folders/route";
 import { GET as listAgents } from "../../agents/route";
 import { GET as usageRemaining } from "../../usage/remaining/route";
 import { GET as listRuns, POST as startRun } from "../../runs/route";
+import { POST as watchRuns } from "../../runs/watch/route";
 import { GET as getRun, DELETE as stopRun } from "../../runs/[id]/route";
 import { POST as resumeRun } from "../../runs/[id]/resume/route";
 import { GET as runDiff } from "../../runs/[id]/diff/route";
@@ -84,6 +85,7 @@ const HANDLERS: Record<OperatorRoute, Partial<Record<OperatorMethod, Handler>>> 
   agents: { GET: listAgents },
   usage: { GET: usageRemaining },
   runs: { GET: listRuns, POST: startRun },
+  "runs.watch": { POST: watchRuns },
   run: { GET: getRun, DELETE: stopRun },
   "run.resume": { POST: resumeRun },
   "run.diff": { GET: runDiff },
@@ -103,11 +105,13 @@ const HANDLERS: Record<OperatorRoute, Partial<Record<OperatorMethod, Handler>>> 
 
 /**
  * The headers the inner request keeps: the credential and the source address,
- * so its audit row names the same actor and address the outer request had.
+ * so its audit row names the same actor and address the outer request had, and
+ * `host`, because `watch_runs` answers with a command the caller runs itself
+ * and the address the caller dialled is the only one that command can use.
  * `accept-encoding` is deliberately not one of them — this reply is read here,
  * as text, so nothing may ask for it to come back encoded.
  */
-const FORWARDED_HEADERS = ["authorization", "cookie", "x-forwarded-for", "x-real-ip"];
+const FORWARDED_HEADERS = ["authorization", "cookie", "x-forwarded-for", "x-real-ip", "host"];
 
 type JsonRpcRequest = {
   id?: string | number | null;
