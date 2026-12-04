@@ -124,17 +124,15 @@ describe("a review that dies saying why on stderr", () => {
 
   it("keeps the end of what it said, and only the end", async () => {
     const run = orchestrator.getRun(runRow())!;
-    const started_assist = review.startAssist({
+    const assist = review.startAssist({
       run,
       kind: "review",
       cwd: root,
       permissionMode: "plan",
       prompt: "review this diff",
     });
-    assert.ok(
-      started_assist.ok,
-      `the review did not start: ${started_assist.ok ? "" : started_assist.reason}`,
-    );
+    if (!assist.ok) assert.fail(`the review did not start: ${assist.reason}`);
+
 
     // `spawnAssist` reaches `spawn` a microtask after `startAssist` returns.
     const deadline = Date.now() + 5_000;
@@ -152,12 +150,12 @@ describe("a review that dies saying why on stderr", () => {
 
     const settled = Date.now() + 5_000;
     while (
-      review.getAssist(started_assist.id)?.status === "running" &&
+      review.getAssist(assist.id)?.status === "running" &&
       Date.now() < settled
     ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    const row = review.getAssist(started_assist.id);
+    const row = review.getAssist(assist.id);
     assert.equal(row?.status, "failed", `the review row is still ${row?.status}`);
     const error = row?.error ?? "";
 
