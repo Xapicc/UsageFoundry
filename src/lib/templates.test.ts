@@ -252,6 +252,10 @@ describe("normalizeTemplateInput — budget", () => {
       ["maxSessionFraction", "half"],
       ["maxWeeklyFraction", true],
       ["maxWeeklyFraction", -0.5],
+      // A window guard that is not a number at all: `Number(["2"])` is 2, which
+      // the above-1 check would have called a percentage, but this check runs
+      // first and refuses it for what it is rather than for what it reads as.
+      ["maxSessionFraction", ["2"]],
     ] as const) {
       const message = error({ ...OK, budget: { ...OK.budget, [key]: sent } });
       assert.ok(
