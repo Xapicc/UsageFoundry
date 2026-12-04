@@ -125,8 +125,10 @@ const WIDTHS = [390, 1280];
  * the skin on.
  *
  * It doubles the pass. That is affordable here and nowhere else: `CLAUDE.md`
- * keeps this file out of `npm test` and out of CI on purpose, so the minutes
- * are paid by whoever runs it by hand and never by a push.
+ * keeps this file out of `npm test` and out of CI on purpose, so the time is
+ * paid by whoever runs it by hand and never by a push. It was five minutes while
+ * the loads ran one after another, and is about forty seconds since their
+ * settles overlap (`CONCURRENT_LOADS`).
  *
  * The standard skin sets nothing, because that is what it *is*: `SkinToggle`
  * removes the key rather than writing "standard", and the pre-paint script in
@@ -150,6 +152,26 @@ const SKINS = [
  * loudly rather than silently checking an empty page.
  */
 const SETTLE_MS = 2000;
+
+/**
+ * How many page loads are in flight at once.
+ *
+ * A load is two seconds of `SETTLE_MS` for about a hundred milliseconds of work,
+ * so run one after another the pass is mostly a browser asleep, and the settle
+ * is what is overlapped here. The bound exists so that a slow machine is not
+ * asked to render the whole set at once, and so that the pass stays inside
+ * what a work cycle is budgeted to weigh: every load in flight is a renderer
+ * process. Measured 2026-12-04 in the app's container, as the pass's seconds
+ * and the peak of its process tree's summed RSS: one load at a time 303 s and
+ * 864 MB over 9 processes, four 76 s and 1,476 MB, eight 39 s and 2,095 MB over
+ * 16, ten 32 s and 2,377 to 2,443 MB, sixteen 21 s and 3,324 MB over 24. Eight
+ * is the most that stays clear of the 2.5 GB the operator set as the ceiling,
+ * with room for the pages still to be added; a higher number buys seconds with
+ * the memory of every cycle that runs this at once.
+ *
+ * Only the *navigation* of a load is serialised (`navigate`), never its settle.
+ */
+const CONCURRENT_LOADS = 8;
 
 const NAV_TIMEOUT_MS = 30_000;
 const BOOT_TIMEOUT_MS = 60_000;
@@ -290,8 +312,8 @@ function makeSandbox() {
  * here rather than committing one: the session window is the five hours after
  * the first turn inside it, so a fixture dated at commit time would be a
  * finished window by the time anyone ran this, and `/` would draw an idle
- * session. The newest turn is ten minutes old and a pass takes a few minutes, so
- * the window is open for all of it. The oldest turn is 30 hours back, in its own
+ * session. The newest turn is ten minutes old and a pass takes well under five
+ * minutes, so the window is open for all of it. The oldest turn is 30 hours back, in its own
  * session, so the weekly window holds more than the session one does — two
  * meters reading the same number would hide a mix-up between them.
  *
@@ -1737,6 +1759,32 @@ async function serveFixture(page, pathname, build) {
   return served;
 }
 
+/**
+ * Navigations take turns; the two seconds that follow each one do not.
+ *
+ * Measured on 2026-12-04 in the app's container: with several documents being
+ * requested at once, a load fails assertion 2 with "Minified React error #418"
+ * (a hydration mismatch) on a random page in roughly one run in three, and when
+ * React discards the server's markup the pre-paint attribute goes with it, so
+ * the skin check fails beside it. Ten runs at 12 and ten at 24 concurrent loads
+ * with the navigations in a queue had none; four runs one load at a time never
+ * showed it either. That is a finding about the app that this file does
+ * not hide and does not fix — it checks only that the loads it makes do not
+ * provoke it — and the queue costs about a tenth of a second a load.
+ */
+let navigating = Promise.resolve();
+async function navigate(page, url) {
+  const turn = navigating;
+  let done;
+  navigating = new Promise((resolve) => (done = resolve));
+  await turn;
+  try {
+    return await page.goto(url, { waitUntil: "load", timeout: NAV_TIMEOUT_MS });
+  } finally {
+    done();
+  }
+}
+
 async function checkPage(context, baseUrl, route, width, skin, fixture = null) {
   const page = await context.newPage();
   const problems = [];
@@ -1753,10 +1801,7 @@ async function checkPage(context, baseUrl, route, width, skin, fixture = null) {
   });
 
   try {
-    const response = await page.goto(`${baseUrl}${route}`, {
-      waitUntil: "load",
-      timeout: NAV_TIMEOUT_MS,
-    });
+    const response = await navigate(page, `${baseUrl}${route}`);
     if (response === null) {
       problems.push("no response");
     } else if (response.status() !== 200) {
@@ -1998,6 +2043,12 @@ async function main() {
         `against ${baseUrl}\n`,
     );
 
+    // One context per skin and width, as before: pages of one context share its
+    // `localStorage`, and the only keys a page load writes (`KnowledgeGraphView`'s
+    // settings, `WorkflowEditor`'s layout per workflow id) are each written by
+    // one page and read by the same one, so which pages are open at once cannot
+    // change what any of them sees. The skin key is written only on a click.
+    const contexts = new Map();
     for (const skin of SKINS) {
       for (const width of WIDTHS) {
         const context = await browser.newContext({
@@ -2015,20 +2066,58 @@ async function main() {
             [storageKey, skin.attribute],
           );
         }
-        for (const { pattern: name, url, fixture } of pages) {
-          const result = await checkPage(context, baseUrl, url, width, skin, fixture ?? null);
-          checked += 1;
-          const where = `${skin.name.padEnd(8)} ${String(width).padEnd(5)}`;
-          if (result.problems.length === 0) {
-            console.log(`  ok    ${where} ${name}`);
-          } else {
-            console.log(`  FAIL  ${where} ${name}`);
-            for (const problem of result.problems) console.log(`          ${problem}`);
-            failures.push({ skin: skin.name, width, name, problems: result.problems });
-          }
-        }
-        await context.close();
+        contexts.set(`${skin.name}/${width}`, context);
       }
+    }
+
+    // Every load in the order the pass has always run them, so the output reads
+    // the same: results print in this order as soon as everything before them is
+    // in, however the loads interleave.
+    const loads = [];
+    for (const skin of SKINS) {
+      for (const width of WIDTHS) {
+        for (const { pattern: name, url, fixture } of pages) {
+          loads.push({ skin, width, name, url, fixture: fixture ?? null });
+        }
+      }
+    }
+    const results = new Array(loads.length);
+    let nextToStart = 0;
+    let nextToPrint = 0;
+    let aborted = false;
+    const report = (load, result) => {
+      checked += 1;
+      const where = `${load.skin.name.padEnd(8)} ${String(load.width).padEnd(5)}`;
+      if (result.problems.length === 0) {
+        console.log(`  ok    ${where} ${load.name}`);
+      } else {
+        console.log(`  FAIL  ${where} ${load.name}`);
+        for (const problem of result.problems) console.log(`          ${problem}`);
+        failures.push({ skin: load.skin.name, width: load.width, name: load.name, problems: result.problems });
+      }
+    };
+    const worker = async () => {
+      while (!aborted && nextToStart < loads.length) {
+        const index = nextToStart++;
+        const load = loads[index];
+        try {
+          const context = contexts.get(`${load.skin.name}/${load.width}`);
+          results[index] = await checkPage(context, baseUrl, load.url, load.width, load.skin, load.fixture);
+        } catch (error) {
+          aborted = true;
+          throw error;
+        }
+        while (nextToPrint < loads.length && results[nextToPrint] !== undefined) {
+          report(loads[nextToPrint], results[nextToPrint]);
+          nextToPrint += 1;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENT_LOADS, loads.length) }, worker));
+    // The pool hands out indexes and prints in order, so a load it lost would
+    // otherwise only make the totals below smaller.
+    if (checked !== loads.length) {
+      throw new Error(`smoke-pages: ${checked} of ${loads.length} page loads were reported`);
     }
   } finally {
     await browser.close();

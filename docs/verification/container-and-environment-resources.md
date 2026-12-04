@@ -4,6 +4,21 @@
 
 ## Verified
 
+- **What `npm run smoke-pages` weighs once its page loads overlap, 2026-12-04.** In
+  this install's container (30 CPUs, Node 22.23.5, Chromium 1243), on the uncommitted
+  tree of branch `test-speed` over `56cc8d3b`, against a standalone build: the pass's
+  wall time and the peak of `VmRSS` summed over its process tree, sampled every 0.4 s,
+  for each number of loads in flight. One load at a time **303 s, 864 MB over 9
+  processes**; four 76 s, 1,476 MB over 12; five 61 s, 1,627 MB over 13; six 51 s,
+  1,795 MB over 14; **eight 39 s, 2,095 MB over 16**; nine 35 and 37 s, 2,295 and
+  2,312 MB over 17; ten 32 s, 2,377 and 2,443 MB over 18; sixteen 21 s, 3,324 MB over
+  24. Every run was 144 of 144 loads clean. The script ships eight, the most that
+  stays clear of the 2.5 GB the operator set as its ceiling. Caveats: one run per
+  number except nine and ten (two each); summed RSS counts pages Chromium's processes
+  share more than once, so these read high; other test runs were loading the machine
+  during them; and the pass is now as heavy a phase as `next build` (1,749 MB on
+  2026-09-16, below), which the entry of that date calls the heaviest.
+
 - **`MALLOC_ARENA_MAX=2` is not the lever; the mmap and trim thresholds are, 2026-09-16.**
   The running server could not be used for this — it serves this install — so the
   measurement is a second server built from the same tree and started beside it on a free
