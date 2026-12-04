@@ -244,12 +244,12 @@ export default function SettingsPage() {
    */
   const goToField = useCallback(
     (hit: FieldHit) => {
-      // The four prompts are behind folds, and `textContent` reads a closed one
-      // — so a match can be somewhere the reader cannot see. Set open rather
+      // The prompt fields are behind folds, and `textContent` reads a closed
+      // one — so a match can be somewhere the reader cannot see. Set open rather
       // than leaving them at the summary: `Disclosure` passes `open` only when
-      // a caller controls it, and these four pass `defaultOpen`, so React
-      // writes the attribute when that prop changes and never again. Nothing
-      // reads the DOM back, so this cannot disagree with any state.
+      // a caller controls it, and these pass `defaultOpen`, so React writes the
+      // attribute when that prop changes and never again. Nothing reads the DOM
+      // back, so this cannot disagree with any state.
       const fold = hit.el.closest("details");
       if (fold && !fold.open) fold.open = true;
       const control = hit.controlId

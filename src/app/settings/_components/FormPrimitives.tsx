@@ -210,8 +210,8 @@ function FormField({
 /**
  * One prompt behind its own fold.
  *
- * Four independent folds and deliberately not an accordion: opening one must
- * not close another, which would be a second state machine nothing else in this
+ * Independent folds and deliberately not an accordion: opening one must not
+ * close another, which would be a second state machine nothing else in this
  * app has, and a lost scroll position each time.
  *
  * The summary carries the label, so the field inside renders none — a
@@ -224,7 +224,7 @@ function FormField({
  * sit in the same gutter column, so an open fold reads as one stroke down its
  * label and its text box rather than as two marks for two settings.
  *
- * Factored for the reason `SettingRow` is: four call sites repeat it verbatim,
+ * Factored for the reason `SettingRow` is: the call sites repeat it verbatim,
  * and the label is stated once here rather than twice at each of them.
  */
 function PromptFold({

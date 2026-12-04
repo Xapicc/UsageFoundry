@@ -254,6 +254,24 @@ What `npm run smoke-pages` has drawn of the dashboard (`/`) is in
   pass is 144/144. **Caveat:** the size cost was not re-measured on a live
   install. The figures in the 15.5.23 entry above are the last ones taken.
 
+- **The Second Guessing card renders and its reset works, in a browser against
+  the production bundle, 2026-12-04** (branch
+  `uf/usagefoundry-721638d11c0b-4-d19ad2df`). A scratch Playwright script over
+  `.next/standalone/server.js` with a throwaway `DATA_DIR`, default skin,
+  1280×900. `section#secondguess` drew its heading, three `[data-setting-name]`
+  rows — Claude Code, Codex and local model — and the prompt fold, all three
+  switches `aria-checked="false"`, and the cost sentence under the box. Flipping
+  the Codex switch read "1 unsaved change, marked in the margin"; opening the
+  fold, overwriting the prompt and pressing *Reset to default* restored the
+  shipped text and left the button disabled at it, with the save bar still
+  counting the switch. The nav carried a `Second guessing` chip between
+  *Unattended runs* and *Token use*, and the console stayed clean. Separately,
+  `npm run smoke-pages` was 144/144 on the same build. **Caveat:** one toggle
+  and the prompt were driven, no Save was pressed and nothing was read back
+  from `GET /api/settings`, so the round trip rests on
+  `src/app/api/settings/route.test.ts`; 390px and the ascii skin rest on
+  smoke-pages, which asserts load and nothing about interaction.
+
 ## Not yet verified by hand
 
 - **No after-change payload from the 2026-08-23 pass has been read from a
