@@ -1101,6 +1101,11 @@ function notHeldByRun(tool: "complete_task" | "release_task", taskId: string, ru
  * told to wait: it is told the task is not closed yet, and what to do about a
  * reading it disagrees with. A tool result that said "this will be confirmed
  * shortly" would have the model call `list_my_tasks` in a loop to find out.
+ * The last sentence is an instruction rather than a permission for the same
+ * reason: "you do not need to call this tool again" read as optional to a local
+ * model, and on 2026-12-04 three of the seven local runs that closed a task
+ * called `complete_task` again within seconds, one six times for two tasks,
+ * reasoning that "it seems it requires a second attempt".
  */
 export async function completeTaskForRun(args: Record<string, unknown>, runId: string) {
   const notString = nonStringArg(args, "taskId");
@@ -1157,9 +1162,10 @@ export async function completeTaskForRun(args: Record<string, unknown>, runId: s
         "closes by itself if that reading finds everything there.\n\n" +
         "Two things follow. Anything you have changed but not committed is not " +
         "on the branch and cannot be seen, so commit it now if it is part of " +
-        "the work. And if the reading comes back saying something is missing, " +
-        "you will be told what, and the task stays yours — you do not need to " +
-        "call this tool again to find out.",
+        "the work. And do not call complete_task for this task again unless you " +
+        "commit more work for it: while this reading runs, asking again gets this " +
+        "same answer. If the reading finds something missing, you will be told " +
+        "what, and the task stays yours.",
     );
   }
 
