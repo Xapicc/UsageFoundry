@@ -468,6 +468,15 @@ export interface RunRow {
    */
   validation_cycles: number;
   /**
+   * Whether this run has already had its Second Guessing cycle, 0 or 1.
+   *
+   * A flag rather than a count, because it is once per run and the row is the
+   * only thing that carries that past an ending: `runs.second_guess` is written
+   * before the cycle it pays for opens, so a restart or a pick-up cannot grant
+   * it again. Counted into the cycle cap wherever `validation_cycles` is.
+   */
+  second_guess: number;
+  /**
    * The start of the earliest work cycle whose boundary never read the task
    * checks' verdicts, because the loop left above it — a park or a guard. The
    * first boundary after the pick-up reads from here rather

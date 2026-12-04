@@ -2984,6 +2984,20 @@ function migrate(db: Database.Database) {
   // destroys nothing, and `SCHEMA_VERSION` records that a *rebuild* finished.
   addColumn(db, "runs", "provider", "TEXT");
 
+  // Whether this run has already had its Second Guessing cycle — the one extra
+  // cycle a `DONE` buys when the operator turned that on for the run's
+  // provider. A flag rather than `validation_cycles`' counter, because it is
+  // once per run and there is no second one to count to: a reopened run does
+  // not get another, so the row has to carry the fact past the ending.
+  //
+  // Counted into the cycle cap the way `validation_cycles` is, at every site
+  // that reads it, and for the same reason — `maxIterations` and
+  // `maxDurationMinutes` are the only two monotone termini and a grant that
+  // resets on a restart is a cap nothing enforces. Written before the cycle it
+  // pays for opens, `recordValidationCycle`'s rule, so a restart cannot hand a
+  // run its second guess back.
+  addColumn(db, "runs", "second_guess", "INTEGER NOT NULL DEFAULT 0");
+
   // The taskboard: one board across every mount, holding units of work that a
   // chat turn, an orchestrator block or a work cycle can read and write.
   //
