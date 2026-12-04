@@ -93,21 +93,8 @@ export async function register() {
       console.log(`[usagefoundry] stacks export ${exported.sort().join(", ")} to every agent.`);
     }
 
-    const { backfillTaskSignatures, reconcileOnBoot, releaseStackWaits, shutdownRuns } =
+    const { reconcileOnBoot, releaseStackWaits, shutdownRuns } =
       await import("./lib/orchestrator");
-
-    // Once, at boot, and idempotent. Without it the relative cost guard is
-    // silent on an install that already has the history to speak from - which
-    // is the operator most likely to try the feature and conclude it does
-    // nothing. Bounded, so a very large `runs` table costs one bounded pass
-    // per boot rather than one long one.
-    const backfilled = backfillTaskSignatures();
-    if (backfilled) {
-      console.log(
-        `[usagefoundry] gave ${backfilled} existing run(s) a task signature, ` +
-          `so the relative cost guard can read their history.`,
-      );
-    }
 
     // Which arrangement this install is in, said once, before anything spawns.
     // The unseparated case is a *silent* absence of a boundary — the app looks
@@ -152,6 +139,27 @@ export async function register() {
     // moment it acts on it, everywhere. A captured boot-time answer was how the
     // heartbeat came to restamp a lock that had changed hands.
     if (ownsDataDir()) {
+      // Once, at boot, and idempotent. Without it the relative cost guard is
+      // silent on an install that already has the history to speak from - which
+      // is the operator most likely to try the feature and conclude it does
+      // nothing. Bounded, so a very large `runs` table costs one bounded pass
+      // per boot rather than one long one.
+      //
+      // This used to run *above* the claim, which made it the only thing in
+      // this function that opened the database before this process was told
+      // whether it owns it — an `UPDATE` over another server's rows, and, for a
+      // server held off by `scripts/restore-db.mjs`, a cached connection to the
+      // file the restore is about to rename away. See
+      // `docs/agent/concurrency-and-ownership/server-lock.md`.
+      const { backfillTaskSignatures } = await import("./lib/orchestrator");
+      const backfilled = backfillTaskSignatures();
+      if (backfilled) {
+        console.log(
+          `[usagefoundry] gave ${backfilled} existing run(s) a task signature, ` +
+            `so the relative cost guard can read their history.`,
+        );
+      }
+
       // What this boot's stacks did not install, into the archive a restart
       // does not erase. The boot log already said it and the boot log is a
       // scrollback buffer the restart destroys — `db.ts:182-184`, and the

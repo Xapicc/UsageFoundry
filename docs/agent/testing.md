@@ -97,6 +97,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 
 | Test file | Also in |
 |---|---|
+| `bootWithoutOwnership.test.ts` |  |
 | `dataDirClaim.test.ts` |  |
 | `holdoutExport.test.ts` |  |
 | `holdoutInference.test.ts` |  |
