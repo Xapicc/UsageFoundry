@@ -321,4 +321,27 @@ describe("a chat approval under the install's window limit", () => {
     assert.equal(started.started.length, 1);
     assert.equal(statusOf(localProposal.id), "approved");
   });
+
+  it("refuses a click that fetched no Claude reading, rather than passing it", async () => {
+    // `approvalGuardWindows` is what names that reading, and the route is the only
+    // caller that asks it — so this pins the other half: a caller that hands the
+    // door no readings is refused for want of one instead of being let through on
+    // the strength of none. `runOrigin.test.ts` calls this same function directly
+    // and passes, because an install that never set a limit is not asked.
+    const session = chat.createChat();
+    const claude = chat.createProposal(session.id, {
+      templateId: null,
+      title: "Claude run",
+      task: "do the thing",
+      promptOverride: null,
+      mountId: "scratch",
+      folder: "project",
+    });
+
+    const outcome = chat.approveProposal(claude.id);
+    assert.equal(outcome.ok, false);
+    assert.match(!outcome.ok && outcome.reason ? outcome.reason : "", /not taken for this click/);
+    assert.equal(count("runs"), 0);
+    assert.equal(statusOf(claude.id), "pending", "and the card is not spent on it");
+  });
 });
