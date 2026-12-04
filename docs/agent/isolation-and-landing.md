@@ -18,6 +18,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 - `repo_root` is the repository a checkout was cut from, and is null on a run that was not given one.
 - A slot outlives the run that worked in it, so anything read from one has to prove the slot still holds that run's branch first.
 - The new-run form says a run will not get a checkout of its own before it starts, from the probe's own test.
+- No agent may prune git's list of worktrees, and an isolated run is told the operator's checkout is not its own.
 
 ## [Branch chains](isolation-and-landing/branch-chains.md)
 

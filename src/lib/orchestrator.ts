@@ -261,6 +261,7 @@ import {
   startupFailureSentence,
   buildPiArgs,
   piCycleDenials,
+  PI_GATE_REASONS,
   piSystemPrompt,
   type CycleAdapter,
   type IterationResult,
@@ -10278,7 +10279,7 @@ async function chargeAndBuildCycle(
       placeholderToken: LOCAL_TOKEN_PLACEHOLDER,
       mcpToken: taskboard.kind === "pi" ? taskboard.token : null,
       appendedPrompt: piSystemPrompt(argOptions, taskboard.kind === "pi", state.workDir),
-      gateRules: piGateRules(piCycleDenials(argOptions)),
+      gateRules: piGateRules(piCycleDenials(argOptions), PI_GATE_REASONS),
       skippedRules: piSkippedRuleNames,
       mgvault: mgvault.kind === "ready" ? { baseUrl: mgvault.baseUrl, resumed: sessionFile !== null } : null,
     });

@@ -346,6 +346,8 @@ export interface PiGateRule {
   words: string[];
   /** `Bash(pkill:*)`: any command that starts with the words. Otherwise the exact command. */
   prefix: boolean;
+  /** What the refusal says instead of pointing at the appended system prompt, for a rule it says nothing about. */
+  reason?: string;
 }
 
 /**
@@ -356,7 +358,7 @@ export interface PiGateRule {
  * Rules naming any other tool are dropped here: the vault's `Edit` deny is a
  * read-only bind in the sandbox instead, which binds the file tools too.
  */
-export function piGateRules(rules: readonly string[]): PiGateRule[] {
+export function piGateRules(rules: readonly string[], reasons: Readonly<Record<string, string>> = {}): PiGateRule[] {
   const out = new Map<string, PiGateRule>();
   for (const rule of rules) {
     const m = /^Bash\((.*)\)$/.exec(rule.trim());
@@ -365,7 +367,8 @@ export function piGateRules(rules: readonly string[]): PiGateRule[] {
     const prefix = body.endsWith(":*");
     const words = (prefix ? body.slice(0, -2) : body).trim().split(/\s+/).filter(Boolean);
     if (words.length === 0) continue;
-    out.set(JSON.stringify([words, prefix]), { words, prefix });
+    const reason = Object.hasOwn(reasons, rule.trim()) ? reasons[rule.trim()] : undefined;
+    out.set(JSON.stringify([words, prefix]), reason === undefined ? { words, prefix } : { words, prefix, reason });
   }
   return [...out.values()];
 }
@@ -380,7 +383,9 @@ export function piGateRules(rules: readonly string[]): PiGateRule[] {
  * string: quotes and backslashes are removed before a word is compared, each
  * `;`, `&`, `|`, newline, subshell and command substitution starts a command,
  * a quoted here-document's body and a redirection's target are not commands,
- * and a leading `NAME=value`, shell keyword or path is looked past. A wrapper
+ * and a leading `NAME=value`, shell keyword or path is looked past, as are
+ * git's own options ahead of its subcommand (`git -C <dir> worktree prune`,
+ * the spelling these models use for a checkout not their own). A wrapper
  * (`sudo`, `env`, `timeout`, `xargs` …) takes options this does not model, so
  * the command it runs is looked for at every word after it, and `sh -c` and
  * `eval` are read through. The string match it replaces refused a commit
@@ -506,13 +511,22 @@ export const PI_GATE_MATCHER_SOURCE = String.raw`function refusedBy(command, rul
     endCommand();
     return commands;
   };
-  const matches = (words) =>
-    rules.some(
+  const GIT_VALUED = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--super-prefix"]);
+  const gitCommand = (words) => {
+    if (base(words[0]) !== "git") return words;
+    let k = 1;
+    while (k < words.length && words[k].startsWith("-")) k += GIT_VALUED.has(words[k]) ? 2 : 1;
+    return [words[0], ...words.slice(k)];
+  };
+  const matches = (all) => {
+    const words = gitCommand(all);
+    return rules.some(
       (rule) =>
         words.length >= rule.words.length &&
         (rule.prefix || words.length === rule.words.length) &&
         rule.words.every((want, k) => (k === 0 ? base(words[0]) : words[k]) === want),
     );
+  };
   const direct = (words) => {
     if (words.length === 0) return false;
     if (matches(words)) return true;
@@ -681,9 +695,12 @@ export function piGateExtensionSource(rules: readonly PiGateRule[], boardToolPre
     '  pi.on("tool_call", async (event) => {',
     '    if (event.toolName !== "bash") return undefined;',
     '    if (refusedBy(event.input?.command ?? "", RULES)) {',
+    // Asked rule by rule only once the whole list refused, so a rule with a
+    // reason of its own says it, and every other keeps the sentence it had.
+    '      const own = RULES.find((rule) => rule.reason && refusedBy(event.input?.command ?? "", [rule]));',
     "      return {",
     "        block: true,",
-    '        reason: "UsageFoundry refuses this command for every work cycle. The appended system prompt says why and what to use instead.",',
+    '        reason: "UsageFoundry refuses this command for every work cycle. " + (own ? own.reason : "The appended system prompt says why and what to use instead."),',
     "      };",
     "    }",
     '    const logPath = keepPrefix + ++keptCount + ".log";',

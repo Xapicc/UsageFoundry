@@ -194,8 +194,8 @@ const { authEnv } = require("./claudeAuth") as typeof import("./claudeAuth");
 const { verifyEnv } = require("./landGate") as typeof import("./landGate");
 const { gitEnv } = require("./git") as typeof import("./git");
 const { cycleOutputs } = require("./cycles") as typeof import("./cycles");
-const { piCycleEnv } = require("./piCycle") as typeof import("./piCycle");
-const { cycleEnvPins, PINNED_CYCLE_ENV } =
+const { piCycleEnv, piGateRules } = require("./piCycle") as typeof import("./piCycle");
+const { cycleEnvPins, PINNED_CYCLE_ENV, PI_GATE_REASONS, piCycleDenials } =
   require("./cycleInvocation") as typeof import("./cycleInvocation");
 
 const clash = (a: string, b: string) => overlaps(conflictKey(a), conflictKey(b));
@@ -1288,6 +1288,15 @@ describe("prompt for the next work cycle", () => {
     });
     assert.match(isolated, /refs\/stash/);
     assert.match(isolated, /stash@\{n\}/);
+    // The operator's checkout, which task prompts name the repository by, and
+    // the prune its sandbox makes destructive: three local runs went into the
+    // first, and one run's prune took two siblings' checkouts out of git.
+    assert.match(isolated, /operator's own checkout/);
+    assert.match(isolated, /`git worktree prune` is refused/);
+    assert.ok(isolated.indexOf("refs/stash") < isolated.indexOf("operator's own checkout"));
+    // No path: the task prompt is on a Claude cycle's argv, where any literal is
+    // a pattern a sibling's `pgrep -f` can match.
+    assert.doesNotMatch(isolated.slice(isolated.indexOf("operator's own checkout")), /\/workspace|\.uf-worktrees/);
     // A run in the operator's own checkout has no sibling worktree to collide
     // with, and gets neither the preamble nor this.
     assert.equal(nextPrompt({ ...base, sessionId: null }), wall("TASK"));
@@ -2964,6 +2973,7 @@ describe("buildArgs", () => {
     assert.deepEqual(disallowedToolValues(args), [
       "Bash(pkill:*)",
       "Bash(killall:*)",
+      "Bash(git worktree prune:*)",
       "Bash(terraform apply:*)",
     ]);
     assert.equal(args.filter((a) => a === "--disallowedTools").length, 1);
@@ -3272,7 +3282,7 @@ describe("buildArgs", () => {
       assert.deepEqual(workingDirsOf(args), []);
       assert.equal(args.includes("--plugin-dir"), false);
       // And no deny for a vault it was never offered: the argv it had before.
-      assert.deepEqual(disallowedToolValues(args), ["Bash(pkill:*)", "Bash(killall:*)"]);
+      assert.deepEqual(disallowedToolValues(args), ["Bash(pkill:*)", "Bash(killall:*)", "Bash(git worktree prune:*)"]);
     }
   });
 
@@ -3332,7 +3342,7 @@ describe("buildArgs", () => {
       writableRoots: ["/vault/.uf-worktrees/vault-1", "/vault/.git"],
     });
     assert.deepEqual(workingDirsOf(args), ["/vault"]);
-    assert.deepEqual(disallowedToolValues(args), ["Bash(pkill:*)", "Bash(killall:*)"]);
+    assert.deepEqual(disallowedToolValues(args), ["Bash(pkill:*)", "Bash(killall:*)", "Bash(git worktree prune:*)"]);
     const overlay = JSON.parse(args[args.indexOf("--settings") + 1]);
     assert.deepEqual(overlay.sandbox.filesystem, {
       allowWrite: ["/vault/.uf-worktrees/vault-1", "/vault/.git"],
@@ -4672,7 +4682,7 @@ describe("buildCodexArgs", () => {
     assert.equal(args.includes("--output-last-message"), false);
   });
 
-  it("denies the same two commands the Claude argv denies", () => {
+  it("denies the same commands the Claude argv denies", () => {
     // The cross-provider parity this app's safety rests on, and the reason it
     // is asserted from both sides in one place. Claude gets the denial as a
     // per-spawn flag; Codex cannot, so it gets an execpolicy file. A third
@@ -4685,16 +4695,23 @@ describe("buildCodexArgs", () => {
     const rest = claudeArgs.slice(at + 1);
     const end = rest.findIndex((a) => a.startsWith("--"));
     const denied = end === -1 ? rest : rest.slice(0, end);
-    const commands = denied.map((v) => /^Bash\((\w+):/.exec(v)?.[1] ?? v);
+    const commands = denied.map((v) => /^Bash\((.+):\*\)$/.exec(v)?.[1] ?? v);
     assert.deepEqual(commands, [...CODEX_FORBIDDEN_COMMANDS]);
     const rules = codexRulesText();
     for (const command of commands) {
+      const pattern = command.split(" ").map((word) => `"${word}"`).join(", ");
       assert.equal(
-        rules.includes(`prefix_rule(pattern=["${command}"], decision="forbidden")`),
+        rules.includes(`prefix_rule(pattern=[${pattern}], decision="forbidden")`),
         true,
         `${command} is denied on the Claude path and not on the Codex one`,
       );
     }
+    // And the Pi gate, the third provider, from the same list. The prune's
+    // refusal says why, because Pi's appended system prompt does not.
+    const gate = piGateRules(piCycleDenials({}), PI_GATE_REASONS);
+    assert.deepEqual(gate.map((rule) => rule.words.join(" ")), commands);
+    assert.match(gate.find((rule) => rule.words[0] === "git")?.reason ?? "", /look deleted/);
+    assert.equal(gate.filter((rule) => rule.reason !== undefined).length, 1);
   });
 
   it("routes a Codex run to the Codex adapter and nothing else to it", () => {

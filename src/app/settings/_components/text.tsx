@@ -27,8 +27,9 @@ function permissionNote(
           <>
             No approval for anything — the agent also gets the network and{" "}
             <span className="mono">rm</span>. Only{" "}
-            <span className="mono">pkill</span> and{" "}
-            <span className="mono">killall</span> stay refused
+            <span className="mono">pkill</span>,{" "}
+            <span className="mono">killall</span> and{" "}
+            <span className="mono">git worktree prune</span> stay refused
           </>
         ),
         tone: "danger",

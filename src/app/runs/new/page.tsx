@@ -2131,9 +2131,10 @@ export default function NewRunPage() {
                   )}
                   {permissionMode === "bypassPermissions" && (
                     <>
-                      <span className="mono">pkill</span> and{" "}
-                      <span className="mono">killall</span> stay refused even
-                      here.
+                      <span className="mono">pkill</span>,{" "}
+                      <span className="mono">killall</span> and{" "}
+                      <span className="mono">git worktree prune</span> stay
+                      refused even here.
                     </>
                   )}
                 </>

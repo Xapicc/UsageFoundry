@@ -64,10 +64,14 @@ describe("codexRulesText", () => {
       mod.codexRulesText(),
       [
         "# Written by UsageFoundry. Deleting this file lets an agent it spawns kill",
-        "# the server process that supervises it, which fails every run in flight.",
+        "# the server process that supervises it, which fails every run in flight,",
+        "# and take the checkouts of the runs beside it out of git.",
         "",
         'prefix_rule(pattern=["pkill"], decision="forbidden")',
         'prefix_rule(pattern=["killall"], decision="forbidden")',
+        // One string per word, the form measured against codex-cli 0.153.4 to
+        // forbid `git worktree prune -v` and leave `git worktree list` alone.
+        'prefix_rule(pattern=["git", "worktree", "prune"], decision="forbidden")',
         "",
       ].join("\n"),
     );
@@ -78,12 +82,12 @@ describe("codexRulesText", () => {
     // to `CODEX_FORBIDDEN_COMMANDS` must produce a third rule rather than a
     // file that mentions it in a comment. `orchestrator.test.ts` holds the
     // other half of this, which is that the list matches the Claude argv's.
-    const text = mod.codexRulesText(["pkill", "killall", "skill"]);
+    const text = mod.codexRulesText(["pkill", "killall", "skill", "git worktree prune"]);
     const rules = text
       .split("\n")
       .filter((l) => l.startsWith("prefix_rule("))
-      .map((l) => /pattern=\["([^"]+)"\]/.exec(l)?.[1]);
-    assert.deepEqual(rules, ["pkill", "killall", "skill"]);
+      .map((l) => JSON.parse(/pattern=(\[[^\]]*\])/.exec(l)?.[1] ?? "null"));
+    assert.deepEqual(rules, [["pkill"], ["killall"], ["skill"], ["git", "worktree", "prune"]]);
     for (const line of text.split("\n").filter((l) => l.startsWith("prefix_rule("))) {
       assert.equal(line.includes('decision="forbidden"'), true);
     }

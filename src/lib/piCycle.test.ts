@@ -271,6 +271,46 @@ describe("the gate", () => {
     assert.match(mod.piGateExtensionSource([], null), /const BOARD_TOOL_PREFIX = null;/);
     assert.ok(source.includes(mod.PI_KEEP_OUTPUT_SOURCE));
   });
+
+  it("refuses a git command past git's own options, and only that command", () => {
+    // From inside a cycle's sandbox every sibling's checkout looks deleted, so
+    // a prune takes them all out of git; `-C <dir>` is how these models name a
+    // checkout that is not theirs.
+    const prune = (command: string) => refusedBy()(command, mod.piGateRules(["Bash(git worktree prune:*)"]));
+    for (const c of [
+      "git worktree prune", "git worktree prune -v", "git -C /workspace/repo worktree prune",
+      "cd /w && git worktree remove --force /tmp/x && git worktree prune", "git -c core.x=y --no-pager worktree prune",
+      "/usr/bin/git --git-dir=/w/.git worktree prune", "sh -c 'git -C /w worktree prune'",
+    ]) {
+      assert.equal(prune(c), true, c);
+    }
+    for (const c of [
+      "git worktree list", "git worktree remove --force /tmp/x", "git -C /w worktree list", "echo git worktree prune",
+      "git log --grep 'worktree prune'", "git -C worktree prune", "git commit -m 'git worktree prune is refused'",
+    ]) {
+      assert.equal(prune(c), false, c);
+    }
+  });
+
+  it("says a rule's own reason when it has one, and the old sentence otherwise", async () => {
+    const rules = mod.piGateRules(["Bash(pkill:*)", "Bash(git worktree prune:*)"], { "Bash(git worktree prune:*)": "Siblings vanish." });
+    assert.deepEqual(rules, [
+      { words: ["pkill"], prefix: true },
+      { words: ["git", "worktree", "prune"], prefix: true, reason: "Siblings vanish." },
+    ]);
+    type Call = { block: boolean; reason: string } | undefined;
+    const hooks: { toolCall?: (event: unknown) => Promise<Call> } = {};
+    const source = mod.piGateExtensionSource(rules, null).replace("export default function (pi)", "return function (pi)");
+    (new Function(source)() as (pi: unknown) => void)({
+      on: (name: string, handler: (event: unknown) => Promise<Call>) => {
+        if (name === "tool_call") hooks.toolCall = handler;
+      },
+    });
+    const ask = (command: string) => hooks.toolCall!({ toolName: "bash", toolCallId: "c", input: { command } });
+    assert.equal((await ask("git -C /w worktree prune"))?.reason, "UsageFoundry refuses this command for every work cycle. Siblings vanish.");
+    assert.match((await ask("pkill node"))?.reason ?? "", /The appended system prompt says why/);
+    assert.equal(await ask("git worktree list"), undefined);
+  });
 });
 
 describe("keeping a command's output", () => {

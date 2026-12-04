@@ -537,6 +537,7 @@ export function nextPrompt(o: {
     return [
       o.isolationPreamble,
       o.isolationPreamble ? SHARED_CHECKOUT_NOTICE : null,
+      o.isolationPreamble ? OPERATOR_CHECKOUT_NOTICE : null,
       // Ahead of the prior-work notice, and both can apply: this one is about
       // the branch's whole history, that one about this run's own earlier
       // attempt at the task. Read in the other order the agent meets "carry on
@@ -933,6 +934,29 @@ const SHARED_CHECKOUT_NOTICE =
   "directory named for your branch rather than at a name a sibling would pick.";
 
 /**
+ * What an isolated run is told about the operator's checkout, and about the
+ * one git command its sandbox makes destructive.
+ *
+ * Task prompts name a repository by the operator's checkout ("Repository
+ * /workspace/UsageFoundry …"), and runs went there: on 2026-12-04 three local
+ * runs ran `cd` into it, reading the operator's tree rather than their branch,
+ * and one wrote a worktree's registration into its `.git` by hand. The second
+ * half is `WORKTREE_PRUNE_DENIAL`'s reason, said here because a Claude cycle's
+ * refusal names no reason and a Pi cycle's only reaches a run that tried.
+ *
+ * No path in it: the task prompt is on a Claude cycle's argv, and a literal
+ * there is a pattern every `pgrep -f` on the machine can match. Sent where
+ * `SHARED_CHECKOUT_NOTICE` is, and generated beside it for the same reason.
+ */
+const OPERATOR_CHECKOUT_NOTICE =
+  "The task may name this repository by the operator's own checkout. That checkout is " +
+  "theirs and holds none of your work, so read, run and edit only in your own working " +
+  "directory, where the same files are; for what main holds, ask git there (`git log " +
+  "main`, `git show main:<path>`). And `git worktree prune` is refused: from inside your " +
+  "sandbox the other runs' checkouts look deleted, and it would delete git's record of " +
+  "them. Remove a worktree you added with `git worktree remove <path>`.";
+
+/**
  * The two commands an isolated run is *ordered* to use, granted to it.
  *
  * `acceptEdits` auto-approves file edits and read-only shell, and holds
@@ -1064,6 +1088,39 @@ const CYCLE_SEARCH_TOOLS = ["Grep(./**)", "Glob(./**)"];
  * `bypassPermissions` session is still refused these.
  */
 const PROCESS_KILLERS = ["Bash(pkill:*)", "Bash(killall:*)"];
+
+/**
+ * The one git command that reaches every sibling's checkout from inside a
+ * cycle's sandbox, denied to every agent for that reason.
+ *
+ * The read boundary covers every other slot of the store, so from inside it
+ * each sibling's worktree reads as deleted and `git worktree prune` drops its
+ * registration from the repository's shared `.git/worktrees`. Measured
+ * 2026-12-04, not reasoned: local run `c96144a0` added a scratch worktree,
+ * removed it and pruned, and within 50 seconds two runs beside it failed every
+ * git command with "not a git repository"; one rebuilt its registration by
+ * hand with `printf` into the operator's `.git`. Not a lock on every slot,
+ * which would have stopped it at git's end: a lock already means a checkout
+ * cut off mid-creation to `finishCutOffCheckout`, and every `worktree remove`
+ * on the landing and retention paths would have had to unlock first.
+ *
+ * The app prunes for itself at every run start (`ensureWorktree`), outside any
+ * sandbox, so an agent never needs to. Like `PROCESS_KILLERS` this is a gate
+ * and not a boundary: `git -C <dir> worktree prune` passes Claude's own
+ * matcher, though not the Pi gate's (`PI_GATE_MATCHER_SOURCE`).
+ */
+const WORKTREE_PRUNE_DENIAL = ["Bash(git worktree prune:*)"];
+
+/**
+ * What a Pi cycle's gate says when it refuses a rule the appended system prompt
+ * does not explain, keyed by the rule as `--disallowedTools` spells it.
+ */
+export const PI_GATE_REASONS: Readonly<Record<string, string>> = Object.freeze({
+  "Bash(git worktree prune:*)":
+    "From inside this cycle's sandbox the other runs' checkouts look deleted, so `git worktree prune` " +
+    "would delete git's record of every one of them and fail their next git command. Remove a worktree " +
+    "you added with `git worktree remove <path>`; this app prunes the rest itself.",
+});
 
 /**
  * What every agent is told about the process it is running inside.
@@ -2042,6 +2099,7 @@ export function buildArgs(opts: {
   args.push(
     "--disallowedTools",
     ...PROCESS_KILLERS,
+    ...WORKTREE_PRUNE_DENIAL,
     ...(opts.stackGrants?.deny ?? []),
     ...(vaultReadOnly ? [`Edit(/${vaultReadOnly}/**)`] : []),
   );
@@ -2560,7 +2618,7 @@ export const PI_TOOLS: Readonly<Record<PermissionMode, readonly string[]>> = Obj
  * file tools as well as `bash`, where the rule held only the file tools.
  */
 export function piCycleDenials(opts: Pick<Parameters<typeof buildArgs>[0], "stackGrants">): string[] {
-  return [...PROCESS_KILLERS, ...(opts.stackGrants?.deny ?? [])];
+  return [...PROCESS_KILLERS, ...WORKTREE_PRUNE_DENIAL, ...(opts.stackGrants?.deny ?? [])];
 }
 
 /**

@@ -46,13 +46,16 @@ import { privilegeSeparated } from "./privsep";
 /**
  * The commands a work cycle may not run, and the reason each is on the list.
  *
- * Deliberately the same two names as `PROCESS_KILLERS`, in the same order, so
- * that the two providers deny the same set and a third name added to one is a
- * visibly missing name in the other. The incident behind it is recorded there
- * and not repeated here: a run's `pkill -f "next-server|next dev"` matched the
- * supervisor it was running inside and marked fourteen runs failed.
+ * Deliberately the same commands as `PROCESS_KILLERS` and then
+ * `WORKTREE_PRUNE_DENIAL`, in the same order, so that the two providers deny
+ * the same set and a command added to one is a visibly missing one in the
+ * other. The incidents behind them are recorded there and not repeated here: a
+ * run's `pkill -f "next-server|next dev"` matched the supervisor it was running
+ * inside and marked fourteen runs failed, and a run's `git worktree prune` took
+ * two siblings' checkouts out of git. The file keeps its old name, because a
+ * renamed one would leave the old file in the directory Codex globs.
  */
-export const CODEX_FORBIDDEN_COMMANDS = ["pkill", "killall"] as const;
+export const CODEX_FORBIDDEN_COMMANDS = ["pkill", "killall", "git worktree prune"] as const;
 
 /** Where the rules this app owns live, inside the directory Codex reads. */
 export const CODEX_RULES_FILE = path.join(
@@ -66,7 +69,9 @@ export const CODEX_RULES_FILE = path.join(
  *
  * `prefix_rule` with a one-word pattern is what was measured to work:
  * `codex execpolicy check -r <file> pkill node` answers
- * `{"decision":"forbidden"}`. `rule` and `define_program` do not exist in this
+ * `{"decision":"forbidden"}`, and so does a pattern of one string per word for
+ * `git worktree prune -v` (codex-cli 0.153.4, 2026-12-04), while `git worktree
+ * list` and `git -C <dir> worktree prune` match nothing. `rule` and `define_program` do not exist in this
  * version, so a file written against either dialect loads as zero rules — and
  * *that* is the failure this function's test exists to catch, because a rules
  * file that fails to parse denies nothing while looking exactly like one that
@@ -80,11 +85,12 @@ export function codexRulesText(
 ): string {
   return [
     "# Written by UsageFoundry. Deleting this file lets an agent it spawns kill",
-    "# the server process that supervises it, which fails every run in flight.",
+    "# the server process that supervises it, which fails every run in flight,",
+    "# and take the checkouts of the runs beside it out of git.",
     "",
     ...commands.map(
       (command) =>
-        `prefix_rule(pattern=["${command}"], decision="forbidden")`,
+        `prefix_rule(pattern=[${command.split(/\s+/).map((word) => `"${word}"`).join(", ")}], decision="forbidden")`,
     ),
     "",
   ].join("\n");
