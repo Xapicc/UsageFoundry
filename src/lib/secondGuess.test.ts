@@ -36,18 +36,20 @@ import { after, describe, it } from "node:test";
  *   `validationAtBoundary` answers `not-finished` for nobody and `heldBack` is
  *   null on every boundary. Stubbing it would buy nothing and would put a fake
  *   between the loop and the one other grant that widens the same cap.
- * - **The park between the grant and the cycle it pays for is not driven, and
- *   cannot be from here.** `runs.second_guess_prompt` exists for that one window
- *   and these cases pin both of its ends — written at the grant and owed while
- *   the cycle is unopened, cleared where the cycle is charged — but not the
- *   hand-over across a resume, because nothing in this harness can land an
- *   interrupt inside it. `decideCycleOutcome` reads the interrupt map before the
- *   boundary, so a cut scripted by the fake child parks the run *before* the
- *   grant (`parksAndRefunds.test.ts`'s device), and a real park needs the
- *   5-hour window over its guard, which needs a transcript reading and a
- *   ceiling this file does not have. Writing one from inside the boundary's own
- *   await would produce a state the loop cannot reach: the live watch is gone by
- *   then, which is why that comment says a guard cannot be written there.
+ * - **A guard that ends the run between the grant and the cycle it pays for is
+ *   driven, and a real interrupt inside that window is not.** `runs.second_guess_prompt`
+ *   exists for that one window and these cases pin both of its ends: the
+ *   spending limit stops a run with the prompt owed, and `reopenRun` picks it
+ *   back up with a note, which is the shape that rebuilds the loop's state from
+ *   the row and is where a look used to be spent on a cycle that never carried
+ *   it. A *park* — the other way into that window — cannot be scripted from
+ *   here: `decideCycleOutcome` reads the interrupt map before the boundary, so
+ *   a cut scripted by the fake child parks the run *before* the grant
+ *   (`parksAndRefunds.test.ts`'s device), and a real park needs the 5-hour
+ *   window over its guard, which needs a transcript reading and a ceiling this
+ *   file does not have. Writing one from inside the boundary's own await would
+ *   produce a state the loop cannot reach: the live watch is gone by then,
+ *   which is why that comment says a guard cannot be written there.
  *
  * Its own file with the environment set before anything is required, because
  * `config.ts` fixes `DATA_DIR` and `CLAUDE_HOME` at module load and this runs
@@ -75,7 +77,7 @@ assert.equal(
     "run against the real database",
 );
 
-const { createRun, getRun } = require("./orchestrator") as typeof import("./orchestrator");
+const { createRun, getRun, reopenRun } = require("./orchestrator") as typeof import("./orchestrator");
 const { saveSettings } = require("./settings") as typeof import("./settings");
 
 /**
@@ -94,6 +96,16 @@ let replies: string[] = [];
 let prompts: string[] = [];
 /** What each cycle reports as its cost, one entry per spawn; 0 when short. */
 let costs: number[] = [];
+/**
+ * The conversation the fake child claims, `null` for no session at all.
+ *
+ * Named by a case rather than by all of them, because a run with no session
+ * takes `nextPrompt`'s `sessionId === null` branch, which joins every message
+ * into the one argument: the note and the second guess travel together there
+ * and nothing is ever outranked. The ordering that can lose an owed look lives
+ * on the resume branch alone, so only a case that is about it needs one.
+ */
+let sessionId: string | null = null;
 let spawned = 0;
 
 const childProcess = require("node:child_process") as Record<string, unknown>;
@@ -131,6 +143,7 @@ childProcess.spawn = (command: string, ...rest: unknown[]) => {
         is_error: false,
         result: reply,
         total_cost_usd: cost,
+        ...(sessionId === null ? {} : { session_id: sessionId }),
       })}\n`,
     );
     stdout.end();
@@ -263,6 +276,71 @@ describe("the work cycle Second Guessing buys", () => {
       `the stop reason blamed a task check: ${row.stop_reason}`,
     );
     assert.match(row.stop_reason ?? "", /Second Guessing/);
+  });
+
+  it("carries an owed look on the cycle after a pick-up with a note", async () => {
+    spawned = 0;
+    prompts = [];
+    // Cycle one says DONE and is stopped by the spending limit before the cycle
+    // the grant bought opens; the pick-up below then resumes the conversation
+    // that grant was made in, and a resumed conversation is sent the
+    // operator's note alone.
+    replies = ["DONE", "Still working.", "DONE"];
+    sessionId = "fake-session";
+    // Named in the projects tree, so the first cycle of the new segment reads
+    // it as present. Absent, `rescanSession` clears the session and the run
+    // restarts through `nextPrompt`'s join instead — where the note and the
+    // owed look travel together and nothing is outranked.
+    fs.writeFileSync(path.join(tmp, "claude", "projects", `${sessionId}.jsonl`), "");
+
+    try {
+      const stopped = await settle({ maxIterations: 1, maxRunCostUSD: 1 }, [5]);
+      assert.equal(stopped.status, "stopped");
+      assert.equal(
+        stopped.second_guess_prompt,
+        SECOND_GUESS_PROMPT,
+        "precondition: the look is owed on the row",
+      );
+      assert.equal(
+        stopped.session_id,
+        "fake-session",
+        "precondition: the run is resumable, so the pick-up resumes rather than restarting",
+      );
+
+      const reopened = reopenRun(stopped.id, { maxIterations: 5, maxRunCostUSD: 100 }, "carry on");
+      assert.equal(reopened.ok, true, JSON.stringify(reopened));
+      const note = getRun(stopped.id)!.follow_up!;
+      assert.ok(note.includes("carry on"), `the note did not reach the row: ${note}`);
+
+      const row = await settled(stopped.id);
+      assert.equal(spawned, 3, `the run spawned ${spawned} cycles`);
+      assert.equal(
+        prompts[1],
+        note,
+        "the pick-up's cycle was sent something other than the operator's own words",
+      );
+      assert.ok(
+        !prompts[1].includes(SECOND_GUESS_PROMPT),
+        `the note's cycle spent the owed look instead of carrying it: ${prompts[1]}`,
+      );
+      assert.ok(
+        prompts[2].includes(SECOND_GUESS_PROMPT),
+        `the owed look was dropped rather than carried on the next cycle; the ` +
+          `cycles were: ${prompts.join(" | ")}`,
+      );
+      assert.equal(
+        row.second_guess_prompt,
+        null,
+        "the look is spent once the cycle that carries it opens",
+      );
+      assert.match(
+        row.stop_reason ?? "",
+        /Second Guessing/,
+        "the ending has to say a look ran, because by the end one did",
+      );
+    } finally {
+      sessionId = null;
+    }
   });
 
   it("says nothing about a look it never gave", async () => {

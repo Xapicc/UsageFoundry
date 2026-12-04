@@ -9789,7 +9789,11 @@ async function chargeAndBuildCycle(
       ["The continued-work prompt", settings.continuedWorkPrompt],
       ["The continuation prompt", settings.continuationPrompt],
       ["The done-pushback prompt", settings.donePushbackPrompt],
-      ["The second-guess prompt", settings.secondGuessPrompt],
+      // The owed text and never `settings.secondGuessPrompt`: the cycle is sent
+      // `state.pendingSecondGuess`, copied onto the row when the look was
+      // granted, and an edit to the setting in between makes the two differ. A
+      // check on the setting would test text this cycle does not carry.
+      ["The second-guess prompt", state.pendingSecondGuess],
     ] as const
   ).find(([, text]) => text?.includes("\0"));
   if (nulText) {
@@ -9917,13 +9921,27 @@ async function chargeAndBuildCycle(
   // the next pick-up would say the same thing twice into a conversation
   // that has already acted on it. Except a cycle that did no work, which
   // delivered nothing and gives `handed` back to its replacement.
+  //
+  // The second guess beside it, and with one thing added: what makes the look
+  // *spent* is that this cycle carried it, which `nextPrompt` does not always
+  // do. On a resumed conversation it returns the operator's note alone when
+  // `followUp` is set, and the validator's `validation` outranks the second
+  // guess, so a look owed across a park — a pick-up that came with a note is
+  // exactly that — is carried by a later cycle instead. Spending it here would
+  // drop the owed prompt, send the note into the cycle the look widened the cap
+  // for, and end the run saying a look had happened that never did. Between the
+  // grant at the boundary and here a guard can also end the run outright, and
+  // the same sentence would be false of it.
+  //
+  // Above both clears, because the two it reads are the values `nextPrompt` was
+  // handed and are what it decided from.
+  const secondGuessCarried =
+    state.pendingSecondGuess !== null &&
+    (state.sessionId === null ||
+      (state.followUp === null && state.pendingPushback === null));
+
   state.pendingPushback = null;
-  // Beside it, and with one thing added: the row's copy goes with the frame's,
-  // and the cycle opening is the moment `secondGuessRan` becomes true. Between
-  // the grant at the boundary and here a guard can end the run, and the ending
-  // said the run had been given a cycle to look its own work over having never
-  // given it one.
-  if (state.pendingSecondGuess !== null) {
+  if (secondGuessCarried) {
     state.pendingSecondGuess = null;
     state.secondGuessRan = true;
     db().prepare("UPDATE runs SET second_guess_prompt = NULL WHERE id = ?").run(id);

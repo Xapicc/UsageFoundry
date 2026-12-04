@@ -1758,7 +1758,9 @@ describe("whether a run gets its second-guessing cycle", () => {
   it("fires on the boundary where DONE would end the run completed", () => {
     // No cycle-count input, and deliberately: the grant is what widens the cap
     // by one, so a one-cycle run — whose cap is already spent at the boundary
-    // that grants this — still gets its second look.
+    // that grants this — is not refused by it. Whether such a run ever reaches
+    // here is a different question and answered elsewhere: it is not told the
+    // token, so a look is rare rather than impossible.
     assert.equal(asks({}), true);
   });
 

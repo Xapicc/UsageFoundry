@@ -546,6 +546,15 @@ export function nextPrompt(o: {
    * `continueAfterDone`, where the run is set to carry on regardless and
    * `donePushbackPrompt` tells the agent so in as many words; a cycle-1 notice
    * saying the opposite is a contradiction the agent meets on every later cycle.
+   *
+   * Second Guessing takes the first reason's premise away for a run whose
+   * provider has it on: there a `DONE` no longer ends the run either way, it
+   * buys one more work cycle. The notice is still withheld, and the cost is
+   * stated rather than absorbed — such a run is not taught the token, so it
+   * says DONE only if it does so unprompted, and that is how rarely it gets
+   * its look. Teaching it here would be a promise this flag cannot keep: the
+   * notice says a `DONE` ends the run, and under Second Guessing it does not,
+   * it earns the run one more look at its own work.
    */
   endsOnDone: boolean;
 }): string {
@@ -690,8 +699,12 @@ export function secondGuessEnabledFor(
  * top of the next pass exactly as it did, so a granted second guess is
  * permission to *ask* for a cycle rather than permission to have one, the way a
  * validator's grant is. The cap is not decided here either: granting one widens
- * it by one, which is why a one-cycle run still gets its second look, and the
- * widening is counted off the row the way `validation_cycles` is.
+ * it by one, so the limit a one-cycle run was given does not refuse the cycle
+ * it bought, and the widening is counted off the row the way `validation_cycles`
+ * is. Reaching this rung at all is the rarer half of that sentence — a
+ * one-cycle run is not told the token, because `endsOnDone` withholds
+ * `COMPLETION_NOTICE` at `maxIterations === 1`, so it says DONE only if it does
+ * so unprompted.
  */
 export function shouldSecondGuess(o: {
   /** Which CLI this run's cycles are spawned as; null is a row no door named. */
