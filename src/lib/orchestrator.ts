@@ -73,12 +73,18 @@ import {
   evaluateBudget,
   fractionGuardRefusal,
   guardEnding,
+  installWindowResumeAt,
+  installWindowVerdictForRun,
   guardWindowsOf,
   normalizePolicy,
   planReadingAgeMs,
   tighterHeadroom,
 } from "./budget";
-import { installBudgetReading, installBudgetRefusal } from "./installBudget";
+import {
+  installBudgetReading,
+  installBudgetRefusal,
+  installWindowPolicy,
+} from "./installBudget";
 import {
   lastScanReadFailures,
   readCompactions,
@@ -9329,6 +9335,64 @@ async function passCycleGuards(state: RunState, segment: Segment): Promise<Cycle
     return null;
   }
 
+  // Then the install's own ceiling on Claude's windows, and Claude runs only
+  // — `installWindowVerdictForRun` holds that line, because a local or Codex
+  // run spends no part of a Claude subscription and would otherwise be stopped
+  // by a limit over a window it never touches. Judged on the snapshot read at
+  // the top of this function rather than a second one: it is the same reading
+  // the run's own fraction guards were just judged on, and a second scan here
+  // could answer with a different figure than the verdict above it used.
+  //
+  // After the dollar limit and not before, so where both are reached the run is
+  // stopped on the money. Both are install-wide, both are enforceable and both
+  // end the run here; the order decides only which sentence the operator reads,
+  // and the rolling dollar one is the older of the two. It sits ahead of the
+  // workflow guard for `enforceInstanceBudget`'s reason one scope wider still.
+  const installWindow = installWindowVerdictForRun(
+    run.provider,
+    installWindowPolicy(),
+    snapshot,
+  );
+  if (installWindow && !installWindow.allowed) {
+    const enforceable = enforceableForRun(installWindow);
+    // Read before the event, because a park is emitted as `pause` and both
+    // consumers of that field — `stopCause` and the notify latch — credit a
+    // `stop` verdict to the run that was ended by it.
+    const resumeAt = enforceable
+      ? installWindowResumeAt(policy.enforcement, installWindow, snapshot.session)
+      : null;
+    emit({
+      runId: id,
+      ts: Date.now(),
+      kind: "budget",
+      payload: {
+        allowed: false,
+        scope: "install",
+        code: installWindow.code,
+        reason: installWindow.reason,
+        disposition: resumeAt === null ? "stop" : "pause",
+        enforceable,
+        meters: installWindow.meters,
+      },
+    });
+    if (enforceable) {
+      state.stopReason = installWindow.reason;
+      if (resumeAt !== null) {
+        // The 5-hour limit under `live-resume` parks the run exactly as the
+        // run's own `maxSessionFraction` does under that mode.
+        state.finalStatus = "paused";
+        state.pausedUntil = resumeAt;
+      } else {
+        state.finalStatus = everWorked(state) ? "stopped" : "blocked";
+        state.endingCode = guardEnding(installWindow.code);
+      }
+      return null;
+    }
+    // `no_ceiling` — the window this limit measures against had no reading. The
+    // one verdict nothing acts on (`RUN_ENFORCEABLE_CODES`), and the run carries
+    // on under its own guards, recorded by the `enforceable: false` above.
+  }
+
   // This run's own guards said yes; the workflow it belongs to may still
   // say no. Evaluated here, off the snapshot that was just read, because
   // this is the one moment a member is about to commit to spending and
@@ -12084,15 +12148,47 @@ export async function liveGuardTick(): Promise<void> {
       // the other provider's windows if it ever happens.
       if (!windows) continue;
       const verdict = evaluateBudget(guard.policy, windows, guard.progress(), now);
-      if (verdict.allowed) continue;
-      if (!LIVE_ENFORCEABLE_CODES.includes(verdict.code)) continue;
-
+      if (!verdict.allowed && LIVE_ENFORCEABLE_CODES.includes(verdict.code)) {
+        interruptRun(id, {
+          kind: "guard",
+          reason: verdict.reason,
+          code: verdict.code,
+          pause: verdict.disposition === "pause",
+          resumeAt: verdict.disposition === "pause" ? verdict.resumeAt : undefined,
+          at: now,
+        });
+        continue;
+      }
+      // Then the install's own ceiling on Claude's windows, off the Claude
+      // snapshot this tick already read for the run's own fraction guards. A
+      // verdict the run's own guards returned but that is not live-enforceable
+      // — `no_ceiling`, a reading that went away — falls through to here, for
+      // the pre-cycle ladder's reason: the run carries past it, and a limit set
+      // on the install still has its say.
+      if (!snapshot) continue;
+      const installVerdict = installWindowVerdictForRun(
+        providerOf(id),
+        installWindowPolicy(),
+        snapshot,
+      );
+      if (
+        !installVerdict ||
+        installVerdict.allowed ||
+        !LIVE_ENFORCEABLE_CODES.includes(installVerdict.code)
+      ) {
+        continue;
+      }
+      const resumeAt = installWindowResumeAt(
+        guard.policy.enforcement,
+        installVerdict,
+        snapshot.session,
+      );
       interruptRun(id, {
         kind: "guard",
-        reason: verdict.reason,
-        code: verdict.code,
-        pause: verdict.disposition === "pause",
-        resumeAt: verdict.disposition === "pause" ? verdict.resumeAt : undefined,
+        reason: installVerdict.reason,
+        code: installVerdict.code,
+        pause: resumeAt !== null,
+        resumeAt: resumeAt ?? undefined,
         at: now,
       });
     }

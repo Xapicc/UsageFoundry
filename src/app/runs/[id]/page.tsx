@@ -475,6 +475,19 @@ function describeRun(
               </>
             ),
           };
+        case "install_window_limit":
+          return {
+            tone: "neutral",
+            headline: "Stopped by the install's window limit",
+            detail: (
+              <>
+                The share of Claude's window this install stops spending at is set
+                in Settings, not on this run:{" "}
+                <Link href="/settings#guards">Install 5-hour and weekly guards</Link>. Raise
+                them, or wait for the window to fall back below the one that tripped, before resuming.
+              </>
+            ),
+          };
         case "workflow_limit":
           return {
             tone: "neutral",

@@ -984,9 +984,15 @@ export function parkTrigger(events: readonly RunEventDTO[]): ParkTrigger | null 
 
 /**
  * Whether a run was ended by a window guard, by one of its own limits, or by a
- * limit set somewhere other than on this run: the install's, or the workflow's.
+ * limit set somewhere other than on this run: the install's rolling dollar
+ * limit, the install's ceiling on Claude's own windows, or the workflow's.
  */
-export type StopCause = "guard" | "limit" | "install_limit" | "workflow_limit";
+export type StopCause =
+  | "guard"
+  | "limit"
+  | "install_limit"
+  | "install_window_limit"
+  | "workflow_limit";
 
 const WINDOW_GUARD_CODES: ReadonlySet<unknown> = new Set([
   "weekly_fraction",
@@ -1027,6 +1033,12 @@ export function stopCause(events: readonly RunEventDTO[]): StopCause | null {
     ) {
       if (WINDOW_GUARD_CODES.has(p.code)) return "guard";
       if (p.code === "install_cost") return "install_limit";
+      // The install's ceiling on Claude's two windows, and not `install_limit`:
+      // that card says the spend will age out of a 24-hour window, which nothing
+      // about a window percentage does.
+      if (p.code === "install_session" || p.code === "install_weekly") {
+        return "install_window_limit";
+      }
       if (p.code === "instance_cost") return "workflow_limit";
       return "limit";
     }

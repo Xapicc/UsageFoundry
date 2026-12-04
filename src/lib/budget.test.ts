@@ -6,6 +6,7 @@ import {
   type InstallWindowPolicy,
   INSTANCE_ENFORCEABLE_CODES,
   LIVE_ENFORCEABLE_CODES,
+  RESUME_MARGIN_MS,
   RUN_ENFORCEABLE_CODES,
   enforceableForRun,
   evaluateBudget,
@@ -14,6 +15,8 @@ import {
   installBudgetIsOff,
   evaluateInstallWindowGuard,
   installWindowPolicyIsOff,
+  installWindowResumeAt,
+  installWindowVerdictForRun,
   fractionAboveOneRefusal,
   normalizeInstallWindowPolicy,
   instanceBudgetIsOff,
@@ -466,6 +469,8 @@ describe("evaluateBudget", () => {
       "iterations",
       "duration",
       "instance_cost",
+      "install_session",
+      "install_weekly",
       "no_terminus",
     ] as const) {
       assert.equal(RUN_ENFORCEABLE_CODES.includes(code), true, code);
@@ -493,6 +498,24 @@ describe("evaluateBudget", () => {
       enforceableForRun(evaluateBudget(base, snapshot(null, null), noProgress, 0)),
       true,
     );
+  });
+
+  /**
+   * The install's window ceiling is cut mid-cycle exactly as a run's own window
+   * guard is, and it moves on the reading the ticker already takes.
+   *
+   * On both lists, and `no_ceiling` still on neither: a window this install's
+   * limit measures against having no reading is a reading that went away, not a
+   * window that filled, and ending every Claude run on a provider outage is the
+   * failure `RUN_ENFORCEABLE_CODES` argues out at length.
+   */
+  it("acts on the install's window ceiling mid-cycle, and never on an unreadable one", () => {
+    for (const code of ["install_session", "install_weekly"] as const) {
+      assert.equal(RUN_ENFORCEABLE_CODES.includes(code), true, code);
+      assert.equal(LIVE_ENFORCEABLE_CODES.includes(code), true, code);
+    }
+    assert.equal(LIVE_ENFORCEABLE_CODES.includes("no_ceiling"), false);
+    assert.equal(RUN_ENFORCEABLE_CODES.includes("no_ceiling"), false);
   });
 
   /**
@@ -1709,6 +1732,117 @@ describe("evaluateInstallWindowGuard — the install's ceiling on Claude's windo
       normalizeInstallWindowPolicy({ maxSessionFraction: 80 }).maxSessionFraction,
       0.8,
     );
+  });
+});
+
+/**
+ * The two functions the doors that act on this limit go through.
+ *
+ * Both are pure, and both carry a decision that is silent when wrong in a way
+ * the verdict below cannot be: `installWindowVerdictForRun` is the only place
+ * the provider gate is held, so a caller that asked `evaluateInstallWindowGuard`
+ * directly would stop local and Codex runs on a limit over Claude's windows,
+ * and `installWindowResumeAt` is the only place the `live-resume` park is
+ * decided, so a caller that ended a run on it instead would end a run that was
+ * meant to wait out the window.
+ */
+describe("installWindowVerdictForRun — whose windows this limit measures", () => {
+  const SESSION_ENDS_AT = 1_700_000_123_000;
+  const windows = (session: number | null, weekly: number | null) => ({
+    session: window(session, SESSION_ENDS_AT),
+    weekly: window(weekly),
+  });
+  const on: InstallWindowPolicy = { maxSessionFraction: 0.6, maxWeeklyFraction: null };
+  const off: InstallWindowPolicy = {
+    maxSessionFraction: null,
+    maxWeeklyFraction: null,
+  };
+
+  it("says nothing at all for a provider that spends none of Claude's windows", () => {
+    // The whole of the exclusion, and the reason it is here rather than in the
+    // verdict: the reading is built from this machine's transcripts, so a local
+    // run — which writes no Claude transcript at all — would be refused by a
+    // limit over a window it is not in, and there is no code anywhere that can
+    // tell the two apart once the snapshot is in hand.
+    for (const provider of ["local", "codex"] as const) {
+      assert.equal(
+        installWindowVerdictForRun(provider, on, windows(0.99, 0.99)),
+        null,
+        provider,
+      );
+    }
+  });
+
+  it("judges a Claude run, and a row with no provider recorded as one", () => {
+    // `null` is a row nobody named a provider for rather than a claim of
+    // anything; `providerTerminusRefusal` reads it the same way, and this build
+    // writes one only at a door that would have refused it.
+    const claude = installWindowVerdictForRun("claude", on, windows(0.7, null));
+    const unnamed = installWindowVerdictForRun(null, on, windows(0.7, null));
+    assert.equal(claude?.allowed, false);
+    assert.equal(claude && !claude.allowed && claude.code, "install_session");
+    assert.deepEqual(unnamed, claude);
+  });
+
+  it("says nothing when the limit is off, however full the windows are", () => {
+    assert.equal(installWindowVerdictForRun("claude", off, windows(0.99, 0.99)), null);
+    // `null` on one setting switches that one off and leaves the other binding:
+    // `installWindowPolicyIsOff` is an AND, not an OR, so a 5-hour window at 99%
+    // says nothing while only the weekly limit is set and under it.
+    assert.equal(
+      installWindowVerdictForRun("claude", { ...off, maxWeeklyFraction: 0.8 }, windows(0.99, 0.5))
+        ?.allowed,
+      true,
+    );
+  });
+
+  it("still returns the held `no_ceiling` verdict for a window it cannot read", () => {
+    // Held rather than swallowed, and not actionable: the caller reads
+    // `enforceableForRun`, and this is the one code off that list. Returning it
+    // where it is found inside the verdict would switch the other window's
+    // limit off for the install for as long as the provider stayed down.
+    const verdict = installWindowVerdictForRun(
+      "claude",
+      { maxSessionFraction: 0.6, maxWeeklyFraction: 0.8 },
+      windows(0.4, null),
+    );
+    assert.equal(verdict?.allowed, false);
+    assert.equal(verdict && !verdict.allowed && verdict.code, "no_ceiling");
+    assert.equal(verdict ? enforceableForRun(verdict) : true, false);
+  });
+});
+
+describe("installWindowResumeAt — which install refusals a live-resume run waits out", () => {
+  const SESSION_ENDS_AT = 1_700_000_000_000;
+  const session = window(0.9, SESSION_ENDS_AT);
+  const policy: InstallWindowPolicy = { maxSessionFraction: 0.6, maxWeeklyFraction: 0.8 };
+  const overSession = evaluateInstallWindowGuard(policy, session, window(0.1));
+  const overWeekly = evaluateInstallWindowGuard(policy, session, window(0.9));
+
+  it("parks on the 5-hour limit under live-resume, and only there", () => {
+    assert.equal(overSession.allowed, false);
+    assert.equal(
+      installWindowResumeAt("live-resume", overSession, session),
+      SESSION_ENDS_AT + RESUME_MARGIN_MS,
+    );
+    // The other two modes end the run, which is what the per-run
+    // `maxSessionFraction` does under them too.
+    assert.equal(installWindowResumeAt("between-cycles", overSession, session), null);
+    assert.equal(installWindowResumeAt("live", overSession, session), null);
+  });
+
+  it("never parks on the weekly limit, which has no reset instant", () => {
+    // `evaluateInstallWindowGuard` checks the weekly window first, so a run over
+    // both is stopped here exactly as `evaluateBudget`'s order stops a run over
+    // both: a wait on a window that decays over days is not a wait.
+    assert.equal(overWeekly.allowed === false && overWeekly.code, "install_weekly");
+    assert.equal(installWindowResumeAt("live-resume", overWeekly, session), null);
+  });
+
+  it("parks nothing that was allowed", () => {
+    const under = evaluateInstallWindowGuard(policy, window(0.1), window(0.1));
+    assert.equal(under.allowed, true);
+    assert.equal(installWindowResumeAt("live-resume", under, session), null);
   });
 });
 

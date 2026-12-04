@@ -296,6 +296,13 @@ export const LIVE_ENFORCEABLE_CODES: readonly BudgetStopCode[] = [
   "run_tokens",
   "weekly_fraction",
   "session_fraction",
+  // The install's own ceiling on the same two windows, and on the tick for the
+  // same reason the two above are: the figure moves off a fresh
+  // `currentSnapshot()`, which the ticker already takes once for every run in
+  // flight, so a Claude run is cut mid-cycle when the install's percentage is
+  // reached rather than only at its next cycle boundary.
+  "install_session",
+  "install_weekly",
 ];
 
 /**
@@ -347,6 +354,13 @@ export const RUN_ENFORCEABLE_CODES: readonly BudgetStopCode[] = [
   "iterations",
   "instance_cost",
   "install_cost",
+  // The install's window ceiling, Claude runs only — the gate is
+  // `installWindowVerdictForRun`, not this list. On it because it is a fact
+  // about a window that was read, in the same way `install_cost` is a fact
+  // about money that was spent: `no_ceiling`, which the same verdict returns
+  // for a window it could not read, is not on it and never reaches here.
+  "install_session",
+  "install_weekly",
   "no_terminus",
 ];
 
@@ -1659,6 +1673,71 @@ export function normalizeInstallWindowPolicy(
     maxSessionFraction: frac(o.maxSessionFraction),
     maxWeeklyFraction: frac(o.maxWeeklyFraction),
   };
+}
+
+/**
+ * The install's window verdict for one run, or `null` when there is nothing to
+ * judge.
+ *
+ * Two things are folded in here so that the doors that act on this limit
+ * cannot each get one of them wrong, and both are silent when wrong:
+ *
+ * **The provider gate, which nothing below can hold.** A `local` or a `codex`
+ * run spends no part of a Claude subscription, so a limit over Claude's
+ * windows must not stop them — and `evaluateInstallWindowGuard` is judged on a
+ * reading built from this machine's transcripts, which is Claude's usage and no
+ * other's, so asking it about a local run would refuse work that costs nothing
+ * against the limit. `null` is a row with no provider recorded rather than a
+ * claim of anything, and is treated as Claude here for the reason
+ * `providerTerminusRefusal` gives: this build writes one only at the same door
+ * that would have refused it.
+ *
+ * **The off check**, so a caller reads the setting, calls this, and acts on what
+ * comes back without having to remember that `null` on both is "no limit" rather
+ * than "nothing to say". It is `null` for an off limit and for a non-Claude run,
+ * which is the same answer either way: nothing to act on.
+ */
+export function installWindowVerdictForRun(
+  provider: RunProviderDTO | null,
+  policy: InstallWindowPolicy,
+  snapshot: Pick<UsageSnapshot, "session" | "weekly">,
+): BudgetVerdict | null {
+  if (provider !== null && provider !== "claude") return null;
+  if (installWindowPolicyIsOff(policy)) return null;
+  return evaluateInstallWindowGuard(policy, snapshot.session, snapshot.weekly);
+}
+
+/**
+ * When a `live-resume` run may look again at an install window refusal, or
+ * `null` for "do not park this one".
+ *
+ * The treatment a run's own `maxSessionFraction` gets, and only that one code
+ * gets it: the 5-hour window is the sole quantity here that refills on its own,
+ * on a schedule, with no configuration — which is `RESUME_MARGIN_MS`' reason and
+ * `evaluateBudget`'s, and the weekly limit has no reset instant at all in its
+ * default rolling mode. `install_weekly` is checked ahead of the 5-hour one by
+ * `evaluateInstallWindowGuard`, so a run over both is stopped rather than parked
+ * here too, exactly as `evaluateBudget`'s order does for a run over both.
+ *
+ * The margin is the same one and for the same reason: the boundary comes from
+ * transcripts that are flushed as turns complete, so waking exactly at `endsAt`
+ * reads the closing window one last time.
+ *
+ * `evaluateInstallWindowGuard` deliberately returns no `pause` disposition —
+ * parking is a decision about a run and there is no run in a pure verdict — so
+ * this is where that decision is taken, and both sites that act on the verdict
+ * take it here rather than spelling `code === "install_session" &&
+ * enforcement === "live-resume"` out twice.
+ */
+export function installWindowResumeAt(
+  enforcement: EnforcementMode,
+  verdict: BudgetVerdict,
+  session: WindowState,
+): number | null {
+  if (verdict.allowed) return null;
+  if (verdict.code !== "install_session") return null;
+  if (enforcement !== "live-resume") return null;
+  return session.endsAt + RESUME_MARGIN_MS;
 }
 
 /**

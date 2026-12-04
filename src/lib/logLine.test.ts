@@ -520,6 +520,28 @@ describe("stopCause — whether a window guard or a limit ended a run", () => {
     assert.equal(stopCause([stop("run_cost"), stop("install_cost")]), "install_limit");
   });
 
+  it("names the install's window ceiling apart from its spending limit", () => {
+    // Its own answer rather than `install_limit`, whose card says the spend will
+    // age out of a rolling 24-hour window — which nothing about a share of
+    // Claude's 5-hour or weekly window does. Both codes are that limit; the
+    // window that tripped is named in `stop_reason`, which is prose.
+    assert.equal(stopCause([stop("install_session", { scope: "install" })]), "install_window_limit");
+    assert.equal(stopCause([stop("install_weekly", { scope: "install" })]), "install_window_limit");
+    assert.equal(
+      stopCause([stop("run_cost"), stop("install_weekly", { scope: "install" })]),
+      "install_window_limit",
+    );
+    // A park is not an ending, and a window that had no reading is neither.
+    assert.equal(
+      stopCause([stop("install_session", { scope: "install", disposition: "pause" })]),
+      null,
+    );
+    assert.equal(
+      stopCause([stop("no_ceiling", { scope: "install", enforceable: false })]),
+      null,
+    );
+  });
+
   it("does not credit anything with a verdict the run carried past", () => {
     // A `no_ceiling` stop verdict is recorded with `enforceable: false` and the
     // next cycle starts anyway, so a later operator stop is nobody's guard.
