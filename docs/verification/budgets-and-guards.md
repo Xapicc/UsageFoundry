@@ -222,3 +222,21 @@
 - **A workflow-wide budget tripping against real spend.** No instance has been
   halted by a guard; `instanceSpend` has never summed a real `otlp_requests`
   row.
+- **A Claude run stopping at the install's window limit, under each enforcement
+  mode (added 2026-12-04).** Nothing has been stopped by it in a browser.
+  `budget.test.ts` covers the verdict, the provider gate
+  (`installWindowVerdictForRun`) and which refusal a `live-resume` run waits out
+  (`installWindowResumeAt`), and `orchestrator.test.ts` covers the live tick
+  cutting a Claude run on `install_session` and leaving a `local` run alone,
+  against a snapshot handed in through the test seam. Not measured: that a real
+  run reaches it on a real reading, that the window percentages the dashboard
+  draws are the figures the guard compares, and that the Settings fields say what
+  the guard does. Settle: *Install 5-hour guard* in Settings at a few points
+  below the 5-hour percentage `/` is showing, then start one run under each of
+  `between-cycles`, `live` and `live-resume` — the first two should end `stopped`
+  on `guard:install_session` with the install's sentence, the third should go
+  `paused` naming the instant the next window opens; then start a **local** run
+  under the same setting, which must cycle as though the limit were not there.
+  A `live` run started before the window filled should be cut mid-cycle on the
+  operator's own interval, and the run page's stopped card should name Settings
+  rather than the rolling spending limit.
