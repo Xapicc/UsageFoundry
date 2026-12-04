@@ -6312,7 +6312,8 @@ export function earlierPassSection(instance: WorkflowInstance, nodeId: string): 
  * The gate in front of it is a chat turn's, and one thing more: the host
  * process budget — taken at `advanceInstance`'s claim rather than here, so a
  * shortage defers this turn instead of failing it — `windowRefusal()`, the
- * operator's own configured ceiling already spent, `installBudgetRefusal()`,
+ * operator's ceiling on Claude's own windows, which is the install's setting
+ * where one is set and 100% of the window where none is, `installBudgetRefusal()`,
  * the install-wide rolling-day limit, which this is one of the places to ask
  * (`docs/agent/budgets-and-guards/concurrency-and-install-ceiling.md` lists
  * them all), and
@@ -6444,6 +6445,12 @@ async function startBlockTurn(
   // claim: it bounds what the whole install spends in a rolling day rather than
   // how many children exist, so nothing upstream has already asked it on this
   // block's behalf and a block holding its slot must still be refused by it.
+  //
+  // `windowRefusal` is the install's ceiling on Claude's windows where the
+  // operator has set one, and asks it by nothing but the reading — a deciding
+  // turn spends Claude usage whatever the block's provider is, which is why it is
+  // not put through `installWindowVerdictForRun`'s provider gate the way the
+  // creation doors are.
   const refusal = (await windowRefusal()) ?? installBudgetRefusal();
   if (refusal) {
     settleBlock(instanceId, nodeId, { status: "failed", error: refusal, costUSD: 0 });
