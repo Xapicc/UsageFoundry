@@ -726,6 +726,44 @@ export interface Settings {
    */
   donePushbackPrompt: string;
   /**
+   * Give a run one more work cycle to look over its own work before its `DONE`
+   * ends it — Claude's runs, Codex's and local ones each by their own switch.
+   *
+   * Off by default, `validateTaskCompletion`'s reason: this app does not ship
+   * things that spend on their own. It is one extra cycle per run, spent with
+   * no limit in sight — the run has said it is finished — and it extends the
+   * cap the operator set by one.
+   *
+   * Three switches rather than one because they are three providers with three
+   * bills. `secondGuessCodex` is the cheapest of the three to want (a Codex
+   * cycle reports no cost this app can price) and `secondGuessClaude` the most
+   * expensive, so a single flag would make an operator who will not pay for one
+   * on Claude pay for it there too.
+   *
+   * Read as `=== true`, `continueAfterDone`'s rule: a string `"false"` off the
+   * wire has to fail safe. It is read per cycle off `getSettings()`, like every
+   * other switch here, so switching it off reaches runs already in flight — but
+   * only up to the boundary, since `runs.second_guess` records that a run has
+   * already had its one.
+   */
+  secondGuessClaude: boolean;
+  secondGuessCodex: boolean;
+  secondGuessLocal: boolean;
+  /**
+   * Sent when a run is given its second-guessing cycle.
+   *
+   * `donePushbackPrompt`'s shape and its reason — a cycle whose prompt is a
+   * *reply* to what the agent just said — with the opposite ending. That one
+   * exists because the run is being told it is *not* over; this one is a
+   * deliberate second look at work the run believes is finished, so it names
+   * `DONE` as the answer when the look finds nothing and the run does end on
+   * it. Feeding it `continuationPrompt` instead would ask an agent that has
+   * just said it was finished to carry on with the task.
+   *
+   * Blank keeps what is stored, the rule the four prompts above share.
+   */
+  secondGuessPrompt: string;
+  /**
    * How often a live-enforced run re-reads usage during a work cycle.
    *
    * A cadence, not a ceiling, so the no-default-numbers rule above does not
@@ -1106,6 +1144,39 @@ export const DEFAULT_DONE_PUSHBACK_PROMPT =
  * reads the task, sees the files half-changed, and either redoes the work or
  * reverts it as leftovers. Both are billed and both look like progress.
  */
+/**
+ * A second look rather than a pushback, and it has to say so.
+ *
+ * The agent is told it reported the task complete, because a cycle that arrives
+ * out of nowhere with "check your work" reads as a correction and invites the
+ * agent to redo what it did. What it is — this app spending one more cycle on
+ * purpose — is the fact that keeps it from doing that.
+ *
+ * Biased the same way `DEFAULT_DONE_PUSHBACK_PROMPT` is, for the same reason:
+ * an agent told to look for problems in finished work will otherwise invent
+ * features, refactor working code and churn dependencies, and on a run that is
+ * not isolated that lands in the operator's own checkout. The prohibition is
+ * therefore stated rather than assumed.
+ *
+ * The diff is named against the base branch because that is the only thing that
+ * distinguishes *this run's* work from the branch's history, and a run in the
+ * operator's own folder has no such boundary — hence both shapes in one
+ * sentence rather than a generated one, which would put a fact about isolation
+ * into a prompt the three providers share verbatim.
+ */
+export const DEFAULT_SECOND_GUESS_PROMPT =
+  "You reported the task complete. This is a deliberate second look: this run " +
+  "has one more work cycle, spent checking your own work before it ends. " +
+  "Re-read the original task, then read the diff of what you changed — the " +
+  "diff against the base branch your work started from, for a run in its own " +
+  "worktree; otherwise your own commits and the working tree. " +
+  "Look specifically for bugs, wrong edge cases, unhandled errors, tests that " +
+  "are broken or missing, type errors, and documentation your change made " +
+  "wrong. Where this project has a typecheck or a test suite, run them. Fix " +
+  "what you find and commit it. Do not start new features and do not refactor " +
+  "working code for its own sake. If you find nothing wrong, say so, make no " +
+  "changes, and reply with exactly DONE.";
+
 export const DEFAULT_CONTINUED_WORK_PROMPT =
   "Read what is already on this branch before you change anything, and treat " +
   "it as deliberate: extend it, fix what is wrong with it, and finish what it " +
@@ -1210,6 +1281,10 @@ export const DEFAULTS: Settings = {
   validationBudgetUSD: 1,
   maxValidationCycles: 2,
   donePushbackPrompt: DEFAULT_DONE_PUSHBACK_PROMPT,
+  secondGuessClaude: false,
+  secondGuessCodex: false,
+  secondGuessLocal: false,
+  secondGuessPrompt: DEFAULT_SECOND_GUESS_PROMPT,
   liveGuardIntervalSeconds: 60,
   maxCycleSilenceMinutes: 120,
   resumeGraceHours: 24,

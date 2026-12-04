@@ -853,6 +853,29 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
     if (v) patch.donePushbackPrompt = v;
   }
 
+  // Three switches rather than one, `Settings.secondGuessClaude`'s reason. A
+  // stray string must not switch one on, which is what `booleanField` is for.
+  if ("secondGuessClaude" in body) {
+    patch.secondGuessClaude = booleanField("secondGuessClaude");
+  }
+
+  if ("secondGuessCodex" in body) {
+    patch.secondGuessCodex = booleanField("secondGuessCodex");
+  }
+
+  if ("secondGuessLocal" in body) {
+    patch.secondGuessLocal = booleanField("secondGuessLocal");
+  }
+
+  if ("secondGuessPrompt" in body) {
+    // Blank keeps what is stored, `donePushbackPrompt`'s rule: emptying it
+    // would leave a second-guessing cycle with a contract and no instruction,
+    // and the agent would be told to check its own work with nothing said about
+    // what to look for or what it may not change.
+    const v = textField("secondGuessPrompt").trim();
+    if (v) patch.secondGuessPrompt = v;
+  }
+
   if ("liveGuardIntervalSeconds" in body) {
     const n = optionalNumber("liveGuardIntervalSeconds", body.liveGuardIntervalSeconds, false);
     // Blank restores the default rather than meaning "no limit", unlike

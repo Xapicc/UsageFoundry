@@ -154,6 +154,10 @@ const PROBES: Record<keyof Settings, Probe> = {
   validationBudgetUSD: { send: 4 },
   maxValidationCycles: { send: 3 },
   donePushbackPrompt: { send: "CHANGED pushback" },
+  secondGuessClaude: { send: true },
+  secondGuessCodex: { send: true },
+  secondGuessLocal: { send: true },
+  secondGuessPrompt: { send: "CHANGED second guess" },
   liveGuardIntervalSeconds: { send: 90 },
   maxCycleSilenceMinutes: { send: 45 },
   resumeGraceHours: { send: 12 },
@@ -358,15 +362,16 @@ test("PUT /api/settings refuses a TokenEconomizer mode the plugin does not know"
 });
 
 test("a blank prompt keeps whatever is stored", async () => {
-  // The rule `continuationPrompt`, `isolationPreamble`, `donePushbackPrompt`
-  // and `continuedWorkPrompt` share: emptying one would silently remove
-  // instructions an agent depends on, so the stored text stands until it is
-  // replaced by other text.
+  // The rule `continuationPrompt`, `isolationPreamble`, `donePushbackPrompt`,
+  // `continuedWorkPrompt` and `secondGuessPrompt` share: emptying one would
+  // silently remove instructions an agent depends on, so the stored text stands
+  // until it is replaced by other text.
   const prompts = [
     "continuationPrompt",
     "isolationPreamble",
     "donePushbackPrompt",
     "continuedWorkPrompt",
+    "secondGuessPrompt",
   ] as const;
 
   for (const key of prompts) {
