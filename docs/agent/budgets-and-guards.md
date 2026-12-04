@@ -61,7 +61,9 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - The run loop asks it, and asks it by provider.
 - Each enforcement mode does what the per-run guard does.
 - A run ended on either says which limit it was.
-- The two Settings fields sit beside the install's dollar limit, in `GuardsSection`'s *Spending limits* group; the creation doors do not ask it yet.
+- Five doors ask it, each by provider: the run form, the chat's approval click and `startWorkflow` per block, all off a reading they fetched before their `await`-free call — `createRun` cannot ask, and the later creators of workflow members still do not.
+- The assists reach it through `windowRefusal`, which answers `null` to a window it cannot read and keeps a chat card `pending` under either window.
+- The two Settings fields sit beside the install's dollar limit, in `GuardsSection`'s *Spending limits* group, and every refusal sentence names that path.
 
 ## [The doors that ask `windowGuardRefusal`, and the ones that do not](budgets-and-guards/window-guard-doors.md)
 

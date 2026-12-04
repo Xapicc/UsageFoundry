@@ -117,6 +117,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 | `costSplit.test.ts` |  |
 | `installSpend.test.ts` | [chat], [harnesses] |
 | `instanceBudget.test.ts` |  |
+| `installWindowDoors.test.ts` |  |
 | `parksAndRefunds.test.ts` | [cycle] |
 | `resumedCycleSpend.test.ts` |  |
 | `validationGrant.test.ts` | [cycle] |

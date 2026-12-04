@@ -240,3 +240,33 @@
   A `live` run started before the window filled should be cut mid-cycle on the
   operator's own interval, and the run page's stopped card should name Settings
   rather than the rolling spending limit.
+
+- **The creation doors have never refused a real press in a browser (added
+  2026-12-04).** Nothing has been refused by the install's window limit at a
+  door. `installWindowDoors.test.ts` drives a press of Run and a chat approval
+  against a fabricated snapshot with `guardFraction` over the limit: the press is
+  refused with the Claude block named and creates no run and no instance, a
+  `local` block in the same graph starts, the click of both cards leaves every
+  card `pending`, and a click of only the local card approves. `budget.test.ts`
+  holds `installWindowDoorRefusal`'s provider gate, its refusal of a window it
+  cannot read and the sentence's two claims. Not measured: any of it against a
+  real reading, that the percentages `/` draws are the figures the doors
+  compare, what a review or a chat turn says at the same limit, and that a card
+  refused this way is still `pending` an hour later. Settle, in one sitting with
+  *Install 5-hour guard* set a few points below the 5-hour percentage `/` shows
+  (and, for the second half, *Install weekly guard* set below the weekly one):
+
+  1. Ask the orchestrator chat to run something, then press Approve on the card.
+     It must answer 400 with the install's sentence and the card must still be
+     `pending`; wait for the window to fall back under the limit and press again
+     — the same card must start a run.
+  2. Press Run on a workflow holding one Claude block and one `local` block. It
+     must answer 400 naming the Claude block, and the workflow page must show no
+     instance.
+  3. Open a finished run and ask for a review. It must be refused with the
+     install's sentence, and the same press must succeed once the setting is
+     cleared.
+  4. Start a **local** run from the run form under the same setting. It must be
+     admitted, queue and cycle as though the limit were not there — this is the
+     control, and the case that fails if a door ever asks the limit without
+     asking whose windows it measures.
