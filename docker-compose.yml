@@ -595,6 +595,33 @@ services:
       # under it, because that is the one breach nothing else would catch.
       - usagefoundry-stacks:/var/lib/uf-stacks
 
+    # Memory for the test suite's temp files, and nothing else is pointed at it.
+    # Nearly every case of this repository's `npm test` builds a git repository
+    # or a SQLite file under its temp directory, and on the image's overlay that
+    # was most of what the suite still cost once it stopped waiting on timers:
+    # measured 2026-12-04 on 30 CPUs, 18.8 s there against 11.1 s here, the same
+    # 6,507 tests. `scripts/run-tests.mjs` gives each run a directory of its
+    # own in here and removes it; `deployment.test.ts` holds its path to this
+    # line.
+    #
+    # Under /tmp because that is what a work cycle's sandbox binds writable: a
+    # tmpfs anywhere else is in the cycle's view and read-only. `exec` because
+    # Docker mounts a tmpfs `noexec` and the cases spawn stubs they write
+    # there (362 of them fail on a `noexec` /dev/shm). 1777 because the agent
+    # uid and root both run the suite.
+    #
+    # What is in it is this container's memory, counted against `mem_limit`
+    # below. A run held 191 MB at its fullest and nothing once it ended, which
+    # beside `npm test`'s 784-815 MB of processes is still inside the 1.5 GiB
+    # a work cycle is budgeted, so the arithmetic below does not move. `size`
+    # is a ceiling and not a reservation: it bounds what killed runs can strand
+    # in the five minutes before a later run removes it, and with the 256 MB
+    # the script keeps free for each run it is how many suites run in memory at
+    # once, eight; a ninth goes back to the disk rather than fill the mount
+    # under the others.
+    tmpfs:
+      - /tmp/uf-test:exec,mode=1777,size=2g
+
     # ------------------------------------------------------------------------
     # What this container may ask the kernel for — commented out, and the whole
     # of what UF_SANDBOX above needs from the host.

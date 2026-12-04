@@ -3067,3 +3067,163 @@ describe("a work cycle cannot take the Codex denial's directory away from root",
     }
   });
 });
+
+/**
+ * `npm test` keeps its temp files in memory where the container offers it,
+ * and the two halves of that are in files nothing else reads together:
+ * `docker-compose.yml` mounts a tmpfs and `scripts/run-tests.mjs` looks for
+ * one. Measured 2026-12-04, it is 11 s against 19 s for the suite.
+ *
+ * Every way of breaking it is silent in one of two directions. Rename the path
+ * on either side, or mount it outside what a cycle's sandbox binds writable,
+ * and the suite runs on the disk again with every test passing, which reads as
+ * nothing having happened. Drop `exec`, which is not Docker's default for a
+ * tmpfs, and the launcher's own check is all that keeps hundreds of cases from
+ * failing on a stub they cannot spawn — so that check is held here too, with
+ * the one about which mount is in force: inside bubblewrap the path is listed
+ * twice, read-only from the root's bind and then writable from `/tmp`'s.
+ *
+ * And the launcher's three decisions are held as the functions they are. Lose
+ * `TMPDIR` from the environment it builds and the suite is on the disk again;
+ * admit a run the mount has no room for and every suite in it fails on
+ * `ENOSPC` (measured: three runs into 394 MB); stop removing what killed runs
+ * left and the mount fills with memory nobody is using. What the launcher does
+ * around them — the run's own directory removed at its end — needs the mount
+ * and is in `docs/verification/build-and-release.md`.
+ */
+describe("the test suite's temp directory in memory", () => {
+  const launcher = require(path.join(root, "scripts/run-tests.mjs")) as {
+    FAST_TEMP_ROOT: string;
+    RUN_RESERVE_BYTES: number;
+    STALE_RUN_MS: number;
+    fastTempMount(mountinfo: string, root: string): null | { usable: true } | { usable: false; reason: string };
+    hasRoom(freeBytes: number, runs: number): boolean;
+    testEnvironment(env: Record<string, string>, dir: string | null): Record<string, string>;
+    removeStaleRuns(root: string, now: number): void;
+  };
+
+  /** Compose's `tmpfs:` entries, as the path and its mount options. */
+  function tmpfsMounts(): { target: string; options: string[] }[] {
+    const block = /^ {4}tmpfs:\n((?: {6}- \S+\n)+)/m.exec(compose);
+    assert.ok(block, "docker-compose.yml no longer has a tmpfs: list on the service");
+    return block[1]
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const [target, options = ""] = line.trim().replace(/^- /, "").split(":");
+        return { target, options: options.split(",") };
+      });
+  }
+
+  /** One `/proc/self/mountinfo` line for a mount at `target`. */
+  const mounted = (target: string, options: string, type = "tmpfs") =>
+    `951 950 0:185 / ${target} ${options} - ${type} ${type} rw,size=1048576k`;
+
+  it("mounts the directory the launcher looks for", () => {
+    assert.deepEqual(
+      tmpfsMounts().map((mount) => mount.target),
+      [launcher.FAST_TEMP_ROOT],
+      "docker-compose.yml's tmpfs and scripts/run-tests.mjs's FAST_TEMP_ROOT name different " +
+        "directories, so the suite's temp files are on the disk again and nothing says so",
+    );
+  });
+
+  it("mounts it where a work cycle's sandbox writes, executable, with room for the shipped fleet", () => {
+    const [mount] = tmpfsMounts();
+    // `writeSet` in sandboxOverlay.ts names `os.tmpdir()`, and a bind carries
+    // the mounts below it: anywhere else the cycle sees the tmpfs read-only.
+    assert.equal(path.dirname(mount.target), "/tmp", `${mount.target} is not directly under /tmp`);
+    assert.ok(mount.options.includes("exec"), "the tmpfs is not mounted exec, and Docker's default is noexec");
+    const size = /^size=(\d+)g$/.exec(mount.options.find((option) => option.startsWith("size=")) ?? "");
+    assert.ok(size, `the tmpfs has no size in whole gibibytes: ${mount.options.join(",")}`);
+    // `maxConcurrentRuns` ships as 4, and each cycle may be in the suite at once.
+    assert.ok(
+      launcher.hasRoom(Number(size[1]) * 2 ** 30, 4),
+      "the tmpfs has no room for four runs at the launcher's reserve, so part of the shipped fleet always tests on the disk",
+    );
+  });
+
+  it("is what npm test ends in", () => {
+    const scripts = (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as { scripts: Record<string, string> })
+      .scripts;
+    assert.match(scripts.test, /&& node scripts\/run-tests\.mjs$/, `npm test no longer runs the launcher: ${scripts.test}`);
+  });
+
+  it("uses a writable, executable tmpfs and says nothing where none is mounted", () => {
+    const at = launcher.FAST_TEMP_ROOT;
+    const elsewhere = [mounted("/tmp", "rw,relatime", "overlay"), mounted(`${at}-other`, "rw"), mounted(`${at}/below`, "rw")];
+    assert.equal(launcher.fastTempMount(elsewhere.join("\n"), at), null);
+    assert.deepEqual(launcher.fastTempMount([...elsewhere, mounted(at, "rw,nosuid,nodev,relatime")].join("\n"), at), {
+      usable: true,
+    });
+  });
+
+  it("refuses one it could not run the suite on, with the reason", () => {
+    const at = launcher.FAST_TEMP_ROOT;
+    const refusal = (line: string) => {
+      const mount = launcher.fastTempMount(line, at);
+      assert.ok(mount !== null && !mount.usable, `${line} was taken`);
+      return mount.reason;
+    };
+    assert.match(refusal(mounted(at, "rw,nosuid,nodev,noexec,relatime")), /noexec/);
+    assert.match(refusal(mounted(at, "ro,nosuid,nodev,relatime")), /read-only/);
+    assert.match(refusal(mounted(at, "rw,relatime", "overlay")), /overlay, not a tmpfs/);
+  });
+
+  it("points the tests at the run's directory over an inherited TMPDIR, and leaves the rest alone", () => {
+    const inherited = { PATH: "/usr/bin", TMPDIR: "/tmp/claude-1000" };
+    assert.deepEqual(launcher.testEnvironment(inherited, `${launcher.FAST_TEMP_ROOT}/r-abc`), {
+      PATH: "/usr/bin",
+      TMPDIR: `${launcher.FAST_TEMP_ROOT}/r-abc`,
+    });
+    assert.equal(launcher.testEnvironment(inherited, null), inherited);
+  });
+
+  it("admits a run only while every run in the mount has its reserve", () => {
+    const reserve = launcher.RUN_RESERVE_BYTES;
+    assert.equal(launcher.hasRoom(reserve, 1), true);
+    assert.equal(launcher.hasRoom(reserve - 1, 1), false);
+    // Three starting together into room for one and a half: none is admitted,
+    // where a check of the free space alone admitted all three.
+    assert.equal(launcher.hasRoom(reserve + reserve / 2, 3), false);
+    assert.equal(launcher.hasRoom(3 * reserve, 3), true);
+  });
+
+  it("removes a run directory gone unstamped past the limit, and nothing else", () => {
+    const mount = fs.mkdtempSync(path.join(os.tmpdir(), "uf-fast-temp-"));
+    try {
+      const now = Date.now();
+      const aged = (name: string, ageMs: number) => {
+        fs.mkdirSync(path.join(mount, name));
+        fs.writeFileSync(path.join(mount, name, "left"), "x");
+        const at = new Date(now - ageMs);
+        fs.utimesSync(path.join(mount, name), at, at);
+      };
+      aged("r-killed", launcher.STALE_RUN_MS + 1_000);
+      aged("r-live", launcher.STALE_RUN_MS - 60_000);
+      aged("not-a-run", launcher.STALE_RUN_MS + 1_000);
+      // A link under a run's name is removed as a link: what it names is not a run's to lose.
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), "uf-fast-temp-outside-"));
+      fs.writeFileSync(path.join(outside, "kept"), "x");
+      fs.symlinkSync(outside, path.join(mount, "r-link"));
+      fs.lutimesSync(path.join(mount, "r-link"), new Date(now - 2 * launcher.STALE_RUN_MS), new Date(now - 2 * launcher.STALE_RUN_MS));
+      try {
+        launcher.removeStaleRuns(mount, now);
+        assert.deepEqual(fs.readdirSync(mount).sort(), ["not-a-run", "r-live"]);
+        assert.deepEqual(fs.readdirSync(outside), ["kept"]);
+      } finally {
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(mount, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the last mount at the path, which is the one in force", () => {
+    const at = launcher.FAST_TEMP_ROOT;
+    const readOnly = mounted(at, "ro,nosuid,nodev,relatime");
+    const writable = mounted(at, "rw,nosuid,nodev,relatime");
+    assert.deepEqual(launcher.fastTempMount(`${readOnly}\n${writable}\n`, at), { usable: true });
+    assert.equal(launcher.fastTempMount(`${writable}\n${readOnly}\n`, at)?.usable, false);
+  });
+});
