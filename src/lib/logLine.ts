@@ -341,10 +341,11 @@ const PLUGIN_PREFIXES = ["winnow"] as const;
  * that carried no arguments" everywhere else in this file.
  *
  * Stripped per line rather than once, because stderr reaches `run_events` one
- * *chunk* per row and not one line (`orchestrator.ts:6212-6219`), so a hook
- * that wrote twice inside one tick is one row with the prefix on both lines.
- * A row whose *first* line is somebody else's is left unlabelled: a chunk that
- * mixes a plugin's words with a compiler's belongs to neither.
+ * *chunk* per row and not one line (`orchestrator.ts`'s `child.stderr.on("data")`
+ * handler inside `runIteration`), so a hook that wrote twice inside one tick is
+ * one row with the prefix on both lines. A row whose *first* line is somebody
+ * else's is left unlabelled: a chunk that mixes a plugin's words with a
+ * compiler's belongs to neither.
  */
 function pluginLine(message: string): { plugin: string; text: string } | null {
   for (const plugin of PLUGIN_PREFIXES) {

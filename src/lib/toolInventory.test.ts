@@ -192,12 +192,12 @@ describe("composeState", () => {
 
   it("does not call a working tool failing because some calls errored", () => {
     // `tool_error` is written on the tool result and the `tool` row when the
-    // call is made (`orchestrator.ts:7925`), so failures are a subset of calls
-    // and any tool used daily for a month has some. Keyed on `failures > 0`
-    // this word is a warn badge on every working tool on the install and
-    // `installed` is unreachable — measured on this install the day it
-    // shipped, 4 errors in 996 calls read `failing`. What earns the word is
-    // that nothing has ever worked.
+    // call is made (both in `streamLine.ts`'s `handleStreamLine`), so failures
+    // are a subset of calls and any tool used daily for a month has some.
+    // Keyed on `failures > 0` this word is a warn badge on every working tool
+    // on the install and `installed` is unreachable — measured on this install
+    // the day it shipped, 4 errors in 996 calls read `failing`. What earns the
+    // word is that nothing has ever worked.
     assert.equal(mod.composeState(readings({ calls: 996, failures: 4 })), "installed");
     assert.equal(mod.composeState(readings({ calls: 2, failures: 1 })), "installed");
     assert.equal(mod.composeState(readings({ calls: 1, failures: 1 })), "failing");
