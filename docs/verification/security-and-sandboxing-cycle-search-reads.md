@@ -16,7 +16,9 @@ second worktree of `repo` with an uncommitted file, a second repository on the
 mount, the scratch `TMPDIR`, and two directories beside the mount. Each holds a
 marker string. uid 1000, nested in an agent's sandbox. "Managed sandbox" and
 "stock" are as in `security-and-sandboxing-assist-reads.md`. The installed
-stacks' grants rode the same flag in every case.
+stacks' grants rode the same flag in every case. A stock work cycle's reads
+through a committed link and through a stack's grant are driven on this rig and
+filed under the assists' read lists, `security-and-sandboxing-assist-read-lists.md`.
 
 ## Verified
 

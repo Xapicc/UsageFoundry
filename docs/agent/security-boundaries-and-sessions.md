@@ -59,6 +59,7 @@ This page is the second part of the index at [security.md](security.md), which s
 - An entry given back that holds a path the cycle writes cannot be given back, so its slot is denied sibling by sibling instead.
 - The sibling form misses what the listing cannot see, and is withheld past `SIBLING_DENY_BUDGET`.
 - What it costs is a cycle's reads of the rest of the mount.
+- On a stock install, a work cycle's link reach and the reach of every interpreter a stack grants are accepted, and the managed sandbox's read lists are the boundary.
 - What it does not cover.
 
 ## [What a work cycle loads from directories that are not its own](security/project-config-discovery.md)
@@ -76,11 +77,15 @@ This page is the second part of the index at [security.md](security.md), which s
 - What it costs is a judge's reads of anything but its own checkout, and on this install that is almost nothing.
 - Every assist's `Bash` is denied the workspace slots, and reads back its checkout and its repository's `.git`, through a work cycle's read lists beside its write set.
 - What a granted command can still read is accepted: the paths outside the slots, and on a stock install whatever its processes open.
+- A stock install's link reach is not only `grep -R`, and a deny list does not close it; it is accepted, and the managed sandbox's read lists are the boundary.
+- What it does not cover.
+
+## [What credentials a judge is spawned with, and what it can read of them](security/assist-credentials.md)
+
 - A judge's own key reaches its child on a pipe and never in its environment, because a link in its checkout reads `/proc`.
 - A judge is spawned with no provider credential its switch does not sign it in with, and with no AWS keys at all, because the same link reads them.
 - A judge is spawned with none of the credentials the CLI's own scrub list names that sign no judge in, because the same link reads every variable it carries.
 - What a judge can still read of a credential is left open, and on a stock install that includes the login this install bills against.
-- What it does not cover.
 
 ## [What a conflict resolver may search and run](security/assist-resolver-reach.md)
 
