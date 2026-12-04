@@ -1107,6 +1107,9 @@ export type RunEndingGuard =
   | "duration"
   | "instance_cost"
   | "install_cost"
+  /** The install's own ceiling on one of Claude's two windows. */
+  | "install_session"
+  | "install_weekly"
   | "no_ceiling"
   | "no_terminus"
   | "unmetered";
@@ -4522,6 +4525,13 @@ export interface SettingsDTO {
    * the shipped default — every other limit here bounds one spender.
    */
   installDailyCostLimitUSD: number | null;
+  /**
+   * Hard limits on Claude subscription usage as a share of the 5-hour and the
+   * weekly window. A fraction 0–1; null means no cap, which is the shipped
+   * default. Claude runs only — a local or Codex run spends none of it.
+   */
+  installSessionFractionLimit: number | null;
+  installWeeklyFractionLimit: number | null;
   /** What a chat proposal runs under when it names no template. */
   chatDefaultGuards: RunGuardsDTO;
   /**

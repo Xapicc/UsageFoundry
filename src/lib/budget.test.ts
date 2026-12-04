@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   type BudgetPolicy,
   type InstanceBudgetPolicy,
+  type InstallWindowPolicy,
   INSTANCE_ENFORCEABLE_CODES,
   LIVE_ENFORCEABLE_CODES,
   RUN_ENFORCEABLE_CODES,
@@ -11,6 +12,10 @@ import {
   evaluateInstallBudget,
   evaluateInstanceBudget,
   installBudgetIsOff,
+  evaluateInstallWindowGuard,
+  installWindowPolicyIsOff,
+  fractionAboveOneRefusal,
+  normalizeInstallWindowPolicy,
   instanceBudgetIsOff,
   normalizeInstallBudget,
   normalizeInstanceBudget,
@@ -22,7 +27,7 @@ import {
   tighterHeadroom,
   windowGuardRefusal,
 } from "./budget";
-import { pctField, pctSubmit } from "./format";
+import { fmtDateTime, pctField, pctSubmit } from "./format";
 import type { UsageSnapshot, WindowState } from "./windows";
 
 /**
@@ -1495,6 +1500,215 @@ describe("evaluateInstallBudget — the cap on everything this install spends", 
     // Unlike `no_ceiling`, this is a fact about money that has been spent, so
     // the pre-cycle guard acts on it rather than logging past it.
     assert.equal(RUN_ENFORCEABLE_CODES.includes("install_cost"), true);
+  });
+});
+
+/**
+ * The install's ceiling on Claude's own windows, as a share of each.
+ *
+ * Earns a test on `evaluateInstallBudget`'s grounds and one more beside it.
+ * The comparison is the same `readWindowGuard` call the run and instance guards
+ * make, and what is new here is the two things that are silent when wrong:
+ * which figure is compared (`guardFraction`, not the displayed `fraction`, which
+ * sits at 0 for a window built from a model with no known price — so the guard
+ * would quietly stop existing), and whether an unreadable window is *held*
+ * rather than returned where it is found. The second is the one that has already
+ * cost this app once in the run guard: `no_ceiling` is on no enforceable list, so
+ * returning it where it is found switches every guard below it off for as long as
+ * the provider is unreachable — which on a stock install, whose ceilings ship
+ * null and which reads the provider, is the ordinary state of affairs.
+ */
+describe("evaluateInstallWindowGuard — the install's ceiling on Claude's windows", () => {
+  const SESSION_ENDS_AT = 1_700_000_000_000 + 5 * 3_600_000;
+  const off: InstallWindowPolicy = {
+    maxSessionFraction: null,
+    maxWeeklyFraction: null,
+  };
+  const windows = (session: number | null, weekly: number | null) => ({
+    session: window(session, SESSION_ENDS_AT),
+    weekly: window(weekly),
+  });
+
+  it("is off with no limit set, however full the windows are", () => {
+    assert.equal(installWindowPolicyIsOff(off), true);
+    const { session, weekly } = windows(0.99, 0.99);
+    const v = evaluateInstallWindowGuard(off, session, weekly);
+    assert.equal(v.allowed, true);
+    // No limit, no meter: a bar with no denominator is the "unknown renders as
+    // zero" mistake the settings copy elsewhere warns about.
+    assert.deepEqual(v.meters, []);
+  });
+
+  it("allows a 5-hour window under the limit and meters it", () => {
+    const { session, weekly } = windows(0.59, null);
+    const v = evaluateInstallWindowGuard({ ...off, maxSessionFraction: 0.6 }, session, weekly);
+    assert.equal(v.allowed, true);
+    assert.deepEqual(v.meters, [
+      { label: "5-hour window", value: 0.59, limit: 0.6, unit: "fraction" },
+    ]);
+  });
+
+  it("stops at the 5-hour limit exactly, and says when it opens again", () => {
+    // `>=`, so a window at the limit has reached it — the same comparison the
+    // run's own `maxSessionFraction` makes, and the expected one rather than a
+    // corner: a provider reading arrives as a whole percentage over 100, so an
+    // 80% limit meets 0.8 exactly.
+    const { session, weekly } = windows(0.6, null);
+    const v = evaluateInstallWindowGuard({ ...off, maxSessionFraction: 0.6 }, session, weekly);
+    assert.equal(v.allowed, false);
+    assert.equal(v.allowed === false && v.code, "install_session");
+    assert.equal(v.allowed === false && v.disposition, "stop");
+    const reason = v.allowed === false ? v.reason : "";
+    // The three facts a person needs: which window, where it is, what the limit
+    // is — and the reset, because the 5-hour window is the only one of the two
+    // that comes back on its own and the sentence is where they learn to wait.
+    assert.match(reason, /5-hour window is at 60\.0%/);
+    assert.match(reason, /this install's 60\.0% limit/);
+    assert.match(reason, new RegExp(fmtDateTime(SESSION_ENDS_AT)));
+  });
+
+  it("stops a 5-hour window past the limit", () => {
+    const { session, weekly } = windows(0.81, null);
+    const v = evaluateInstallWindowGuard({ ...off, maxSessionFraction: 0.6 }, session, weekly);
+    assert.equal(v.allowed, false);
+    assert.equal(v.allowed === false && v.code, "install_session");
+  });
+
+  it("allows a weekly window under the limit and meters it", () => {
+    const { session, weekly } = windows(null, 0.79);
+    const v = evaluateInstallWindowGuard({ ...off, maxWeeklyFraction: 0.8 }, session, weekly);
+    assert.equal(v.allowed, true);
+    assert.deepEqual(v.meters, [
+      { label: "Weekly window", value: 0.79, limit: 0.8, unit: "fraction" },
+    ]);
+  });
+
+  it("stops at the weekly limit exactly, and promises no reset", () => {
+    // In its default rolling mode the weekly window has no reset instant, so
+    // the sentence must not send an operator to wait for one.
+    const { session, weekly } = windows(null, 0.8);
+    const v = evaluateInstallWindowGuard({ ...off, maxWeeklyFraction: 0.8 }, session, weekly);
+    assert.equal(v.allowed, false);
+    assert.equal(v.allowed === false && v.code, "install_weekly");
+    const reason = v.allowed === false ? v.reason : "";
+    assert.match(reason, /[Ww]eekly window is at 80\.0%/);
+    assert.match(reason, /this install's 80\.0% limit/);
+    assert.doesNotMatch(reason, /opens at/);
+  });
+
+  it("stops a weekly window past the limit", () => {
+    const { session, weekly } = windows(null, 0.95);
+    const v = evaluateInstallWindowGuard({ ...off, maxWeeklyFraction: 0.8 }, session, weekly);
+    assert.equal(v.allowed, false);
+    assert.equal(v.allowed === false && v.code, "install_weekly");
+  });
+
+  it("treats an unreadable window as no ceiling, and holds it behind the other", () => {
+    // The pair of cases that matter. First: a limit set on a window with no
+    // reading at all — the provider unreachable and no typed ceiling — says so
+    // rather than passing silently, because an install running under a limit the
+    // operator believes is active is the failure this exists to prevent.
+    const { session, weekly } = windows(null, null);
+    const unread = evaluateInstallWindowGuard(
+      { maxSessionFraction: 0.6, maxWeeklyFraction: null },
+      session,
+      weekly,
+    );
+    assert.equal(unread.allowed, false);
+    assert.equal(unread.allowed === false && unread.code, "no_ceiling");
+    assert.match(unread.allowed === false ? unread.reason : "", /no reading/);
+
+    // Second, and the one that fails silently: the 5-hour window *is* over its
+    // limit while the weekly one has nothing to read. Returning `no_ceiling`
+    // where it is found would let every Claude run, review and chat turn start
+    // at 99% of the 5-hour window for as long as the provider stayed down.
+    const over = windows(0.99, null);
+    const both = evaluateInstallWindowGuard(
+      { maxSessionFraction: 0.6, maxWeeklyFraction: 0.8 },
+      over.session,
+      over.weekly,
+    );
+    assert.equal(both.allowed, false);
+    assert.equal(both.allowed === false && both.code, "install_session");
+  });
+
+  it("names the weekly window first when both are set and both are over", () => {
+    // The precedence the run and instance guards give it: the window checked
+    // first names the refusal, so two settings do not produce two sentences that
+    // change with the order the caller happened to read them in.
+    const { session, weekly } = windows(0.99, 0.99);
+    const v = evaluateInstallWindowGuard(
+      { maxSessionFraction: 0.6, maxWeeklyFraction: 0.8 },
+      session,
+      weekly,
+    );
+    assert.equal(v.allowed, false);
+    assert.equal(v.allowed === false && v.code, "install_weekly");
+    assert.deepEqual(v.meters, [
+      { label: "Weekly window", value: 0.99, limit: 0.8, unit: "fraction" },
+      { label: "5-hour window", value: 0.99, limit: 0.6, unit: "fraction" },
+    ]);
+  });
+
+  it("never meters a window it has no reading for", () => {
+    const { session, weekly } = windows(0.5, null);
+    const v = evaluateInstallWindowGuard(
+      { maxSessionFraction: 0.6, maxWeeklyFraction: 0.8 },
+      session,
+      weekly,
+    );
+    assert.deepEqual(v.meters, [
+      { label: "5-hour window", value: 0.5, limit: 0.6, unit: "fraction" },
+    ]);
+  });
+
+  it("reads null, blank, zero and a negative all as off", () => {
+    // `normalizeInstallBudget`'s rule, for its reason: there is no default limit
+    // to restore, because a limit nobody typed is not a limit. Total and
+    // idempotent, because it runs over a stored value on every reading.
+    for (const raw of [null, undefined, "", 0, "0", -5, "nonsense", {}]) {
+      const policy = normalizeInstallWindowPolicy({
+        maxSessionFraction: raw,
+        maxWeeklyFraction: raw,
+      });
+      assert.equal(policy.maxSessionFraction, null, String(raw));
+      assert.equal(policy.maxWeeklyFraction, null, String(raw));
+      assert.equal(installWindowPolicyIsOff(policy), true, String(raw));
+    }
+    assert.deepEqual(normalizeInstallWindowPolicy(null), off);
+
+    assert.deepEqual(normalizeInstallWindowPolicy({ maxSessionFraction: "0.6" }), {
+      maxSessionFraction: 0.6,
+      maxWeeklyFraction: null,
+    });
+    assert.deepEqual(
+      normalizeInstallWindowPolicy(
+        normalizeInstallWindowPolicy({ maxWeeklyFraction: 0.85 }),
+      ),
+      { maxSessionFraction: null, maxWeeklyFraction: 0.85 },
+    );
+  });
+
+  it("refuses a limit above 100% at the door rather than folding it", () => {
+    // `normalizePolicy`'s dual reading, and why a door has to refuse first:
+    // 1.5 meaning 150% would otherwise be stored as a 1.5% limit that trips
+    // almost at once, with nothing on the wire saying which was meant.
+    assert.equal(fractionAboveOneRefusal("f", "a window limit", 1.5) !== null, true);
+    assert.equal(fractionAboveOneRefusal("f", "a window limit", 1) , null);
+    assert.equal(fractionAboveOneRefusal("f", "a window limit", 0.8), null);
+    assert.equal(fractionAboveOneRefusal("f", "a window limit", ""), null);
+    assert.equal(fractionAboveOneRefusal("f", "a window limit", null), null);
+    assert.equal(fractionAboveOneRefusal("f", "a window limit", "5O"), null);
+    // The normalizer keeps the lenience, so a value written by a build that did
+    // not refuse still lands on a limit that fires rather than one that cannot.
+    assert.equal(
+      normalizeInstallWindowPolicy({ maxSessionFraction: 150 }).maxSessionFraction,
+      1,
+    );
+    assert.equal(
+      normalizeInstallWindowPolicy({ maxSessionFraction: 80 }).maxSessionFraction,
+      0.8,
+    );
   });
 });
 

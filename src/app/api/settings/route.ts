@@ -17,7 +17,7 @@ import {
   settingsDefaults,
   type Settings,
 } from "../../../lib/settings";
-import { budgetNumberRefusal, normalizePolicy, policyNumberRefusal } from "../../../lib/budget";
+import { budgetNumberRefusal, fractionAboveOneRefusal, normalizePolicy, policyNumberRefusal } from "../../../lib/budget";
 import {
   isJsonObject,
   jsonKind,
@@ -989,6 +989,25 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
     // takes — and the shipped default, so an operator turning it *on* is the
     // deliberate act rather than turning it off.
     patch.installDailyCostLimitUSD = optionalNumber("installDailyCostLimitUSD", body.installDailyCostLimitUSD, true);
+  }
+
+  // The two share one helper rather than two branches' worth of copy, because
+  // they are one setting split in two: a fraction 0–1 the way a run's window
+  // guards are, refused above 1 rather than folded, and blank meaning off.
+  const optionalFractionLimit = (
+    field: "installSessionFractionLimit" | "installWeeklyFractionLimit",
+  ): void => {
+    const above = fractionAboveOneRefusal(field, "an install window limit", body[field]);
+    if (above) throw new FieldRefusal(above);
+    patch[field] = optionalNumber(field, body[field], true);
+  };
+
+  if ("installSessionFractionLimit" in body) {
+    optionalFractionLimit("installSessionFractionLimit");
+  }
+
+  if ("installWeeklyFractionLimit" in body) {
+    optionalFractionLimit("installWeeklyFractionLimit");
   }
 
   const planUsageWasFromApi = getSettings().planUsageFromApi;

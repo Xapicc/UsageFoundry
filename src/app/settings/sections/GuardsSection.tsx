@@ -250,6 +250,83 @@ export function GuardsSection({ effective, patch, isEdited, noTerminus }: {
             />
           </div>
         </SettingRow>
+
+        {/* Two fields rather than one, because they are two windows an install
+            can well want bounded separately. `max` and the division by 100 are
+            what makes the stored 0–1 fraction a percentage a person types; a
+            value past 100 is refused by the route rather than folded, for
+            `fractionAboveOneRefusal`'s reason, so the ceiling here is a promise
+            about the wire and not only about the box.
+
+            "Guard" and not "limit", per `design-language-and-grouping.md`: a
+            percentage stepped in front of a window is a guard however wide the
+            thing it steps aside is, and the field names keep "Limit" because
+            they name the setting rather than the word. */}
+        <SettingRow
+          htmlFor="installsesswin"
+          edited={isEdited("installSessionFractionLimit")}
+          label="Install 5-hour guard"
+          description="Once reached, no new Claude run, review, conflict resolution, validation or chat turn starts until the window falls back under it. A local or Codex run spends none of it and is never stopped. Measured against Anthropic's own usage percentage when it has one, and your ceiling otherwise"
+        >
+          <div className="w-36">
+            <Input
+              id="installsesswin"
+              type="number"
+              min={0}
+              max={100}
+              step="5"
+              className="tabular-nums"
+              unit="%"
+              placeholder="No limit"
+              value={
+                effective.installSessionFractionLimit === null
+                  ? ""
+                  : String(Math.round(effective.installSessionFractionLimit * 100))
+              }
+              onChange={(e) =>
+                patch({
+                  installSessionFractionLimit:
+                    e.target.value === ""
+                      ? null
+                      : Number(e.target.value) / 100,
+                })
+              }
+            />
+          </div>
+        </SettingRow>
+
+        <SettingRow
+          htmlFor="installwkwin"
+          edited={isEdited("installWeeklyFractionLimit")}
+          label="Install weekly guard"
+          description="The same over the weekly window, which has no reset instant in its rolling mode — the total decays over days rather than reopening, so nothing waits it out"
+        >
+          <div className="w-36">
+            <Input
+              id="installwkwin"
+              type="number"
+              min={0}
+              max={100}
+              step="5"
+              className="tabular-nums"
+              unit="%"
+              placeholder="No limit"
+              value={
+                effective.installWeeklyFractionLimit === null
+                  ? ""
+                  : String(Math.round(effective.installWeeklyFractionLimit * 100))
+              }
+              onChange={(e) =>
+                patch({
+                  installWeeklyFractionLimit:
+                    e.target.value === ""
+                      ? null
+                      : Number(e.target.value) / 100,
+                })
+              }
+            />
+          </div>
+        </SettingRow>
       </ListGroup>
     </Section>
   );

@@ -183,6 +183,8 @@ const EDITABLE_PATHS = [
   "chatDefaultGuards.budget.maxDurationMinutes",
   "chatTurnBudgetUSD",
   "installDailyCostLimitUSD",
+  "installSessionFractionLimit",
+  "installWeeklyFractionLimit",
   "planUsageFromApi",
   "sessionCostLimit",
   "weeklyCostLimit",
