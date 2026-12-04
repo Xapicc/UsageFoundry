@@ -960,10 +960,12 @@ export function budgetNumberRefusal(field: string, value: unknown): string | nul
  * which reading was meant. So a door with somebody in front of it refuses
  * rather than guessing.
  *
- * Shared by the three doors that have to say it: `normalizeTemplateInput`, and
+ * Shared by the two doors that have to say it: `normalizeTemplateInput`, and
  * `PUT /api/settings` for the install's own two window limits. Blank, absent and
  * non-numeric are left to `budgetNumberRefusal`, which has the sentence for
- * them.
+ * them — and at `normalizeTemplateInput` that check runs first, so a value that
+ * is not a number or a string (`["2"]`, `true`) is refused before this one is
+ * reached rather than folding through to `normalizePolicy`.
  */
 export function fractionAboveOneRefusal(
   field: string,
