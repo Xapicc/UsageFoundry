@@ -2633,7 +2633,7 @@ function migrate(db: Database.Database) {
   // `retention.ts`, which is also why it had no horizon. The comparison it was
   // collecting for ended with winnow itself, removed on 2026-11-08: nothing in
   // this app asks a rule engine what it would have removed any more, so neither
-  // the question survives nor the store that gathered an answer for it.
+  // the question nor the store that gathered an answer for it survives.
   //
   // Dropped rather than swept. A horizon is how this schema bounds *evidence* —
   // rows something reads until they go stale — and a sweeper here would have
