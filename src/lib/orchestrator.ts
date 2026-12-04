@@ -8703,7 +8703,10 @@ function hydrateRunState(id: string): RunState | null {
   let pendingPushback: string | null = null;
   /** The cycle Second Guessing bought. `pendingPushback`'s terms. */
   let pendingSecondGuess: string | null = null;
-  let secondGuessRan = false;
+  // Seeded from the row rather than from nothing, so a run that parks after its
+  // second guess and resumes still ends saying one ran: the fact is about the
+  // run, and `runs.second_guess` is where that fact lives.
+  let secondGuessRan = (run.second_guess ?? 0) !== 0;
   /**
    * Where the next boundary starts reading verdicts from: the start of the
    * earliest cycle no boundary has read for, or null when the last one did.
@@ -8881,8 +8884,8 @@ function returnToSession(state: RunState, sid: string | null, costUSD: number | 
  * The clear at the spawn rests on the cycle having had its message delivered,
  * and a `--resume` the CLI refuses with no turn has not: the measured refusal
  * writes no transcript, so neither the operator's note, the DONE pushback, the
- * second guess nor the stopped-tasks note reached any model. The retry used to be sent the
- * continuation instead — the note dropped in silence, and a run that had said
+ * second guess nor the stopped-tasks note reached any model. The retry used to
+ * be sent the continuation instead — the note dropped in silence, and a run that had said
  * DONE billed a cycle that said it again. On the row because a park before
  * the retry's spawn starts a segment from it. The stopped-tasks note stays in
  * this frame, `pendingPushback`'s way: read again, its boundary would be the
@@ -11359,7 +11362,7 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
       state.secondGuessRan = true;
       log(
         id,
-        `Agent reported the task complete, and this run is set to take one more work cycle to look its own work over before it ends — Second Guessing is on for this run's provider (${run.provider ?? "claude"}). Every other guard still reads before that cycle opens.`, 
+        `Agent reported the task complete, and this run is set to take one more work cycle to look its own work over before it ends — Second Guessing is on for this run's provider (${run.provider ?? "claude"}). Every other guard still reads before that cycle opens.`,
       );
     } else {
       state.stopReason =
