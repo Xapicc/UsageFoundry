@@ -146,8 +146,14 @@ describe("a read-only deciding turn", () => {
   const DENIED = ["--disallowedTools", "Edit", "Write", "MultiEdit", "NotebookEdit"];
 
   it("is denied the file tools on the argv, and the chat's argv is otherwise the same", async () => {
-    const chat = await spawnedWith({});
-    const readOnly = await spawnedWith({ readOnly: true });
+    // Compared on a stock install, where the write set is not rearranged: under
+    // a managed sandbox policy a read-only turn drops the mount from it on
+    // purpose (the case below asserts that), so a host with such a policy would
+    // fail the deepEqual for a reason that has nothing to do with the deny list.
+    const [chat, readOnly] = await withManagedSettings(null, async () => [
+      await spawnedWith({}),
+      await spawnedWith({ readOnly: true }),
+    ]);
     assert.ok(!chat.argv.includes("--disallowedTools"), "the chat gained a deny list");
     const at = readOnly.argv.indexOf("--disallowedTools");
     assert.notEqual(at, -1, "no --disallowedTools on a read-only turn");
