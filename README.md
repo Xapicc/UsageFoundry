@@ -77,8 +77,10 @@ every page saying it is unauthenticated. Nothing else accepts that state. Know
 what loopback does not keep out: the agents this app runs reach the port over
 it, so with no token any of them can start runs, change settings and land
 branches through the API. A change posted from another web page is still
-refused without a token, but a page that rebinds its own hostname to your
-machine is not told apart from the app's own.
+refused without a token, and so is a page that rebinds its own hostname to your
+machine — a request whose `Host` is neither loopback nor an IP address is turned
+away unless you have named it in `UF_PUBLIC_URL`, which is also what to set when
+you reach the app by a hostname of your own (Tailscale, an `/etc/hosts` entry).
 
 The port is published on `127.0.0.1` for the same reason. To reach the app from
 another machine on your network, set `UF_BIND_ADDRESS=0.0.0.0` — with a token

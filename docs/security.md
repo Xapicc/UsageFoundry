@@ -522,8 +522,11 @@ on may do nothing whatever. `docs/verification.md` carries what would settle it.
   can start runs, change settings and land branches. What still holds without
   a token is the cross-origin check — a change the browser marks as posted from
   another page, such as an agent's dev server on another `localhost` port, is
-  refused — but a page that rebinds its own hostname to this machine's address
-  is same-origin to the browser and passes, reads included. A
+  refused — and the `Host` allowlist under it: a request that arrived at a name
+  this install does not serve is turned away, so a page that rebinds its own
+  hostname to this machine's address has no name to rebind to. Reaching a
+  no-token install by a hostname of your own therefore means setting
+  `UF_PUBLIC_URL` to it. A
   token shorter than 32 characters starts, with a warning at every boot and
   above the dashboard's meters once signed in: the limits below bound how fast
   it can be guessed, not whether.
