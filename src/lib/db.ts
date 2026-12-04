@@ -2631,9 +2631,9 @@ function migrate(db: Database.Database) {
   // at every cycle boundary and every early end, for the life of the install,
   // and no query in this app ever read one back — not a route, not a page, not
   // `retention.ts`, which is also why it had no horizon. The comparison it was
-  // collecting for is still made: `observePlan` still asks `winnow plan` and
-  // still writes the answer into the run's own log, which is where the only
-  // reader it ever had was reading it. What is gone is the store.
+  // collecting for ended with winnow itself, removed on 2026-11-08: nothing in
+  // this app asks a rule engine what it would have removed any more, so neither
+  // the question survives nor the store that gathered an answer for it.
   //
   // Dropped rather than swept. A horizon is how this schema bounds *evidence* —
   // rows something reads until they go stale — and a sweeper here would have
