@@ -4,7 +4,7 @@ import path from "node:path";
 import { CLAUDE_CONFIG_DIR } from "./config";
 import { db } from "./db";
 import { landedRunPaths } from "./diff";
-import { TERMINAL_STATUSES, type RunRow } from "./orchestrator";
+import { MAX_RUN_PROMPT_BYTES, TERMINAL_STATUSES, type RunRow } from "./orchestrator";
 import { createTask, getTask } from "./tasks";
 
 /**
@@ -209,28 +209,27 @@ export function citedTaskIds(text: string, selfId: string, ids: readonly string[
 }
 
 /**
- * The most a night's whole prompt may be, in characters.
- *
- * The prompt reaches the CLI as one argument, and Linux refuses any single
- * argument over 128 KiB (`MAX_ARG_STRLEN`) with `E2BIG` before the CLI starts:
- * the night of 2026-11-09 built 172,508 characters and failed in nine seconds,
- * having written nothing. 100,000 leaves room for multi-byte text.
- */
-export const MAX_PROMPT_CHARS = 100_000;
-
-/**
- * `batches` cut until `render` of them fits `max`: the oldest run or task of the
- * repository holding the most is dropped first, one at a time, so every
- * repository keeps its newest work. What is dropped is not shown, so not
+ * `batches` cut until `render` of them fits `max` UTF-8 bytes: the oldest run or
+ * task of the repository holding the most is dropped first, one at a time, so
+ * every repository keeps its newest work. What is dropped is not shown, so not
  * claimed, and a later night reads it while it is inside the look-back.
+ *
+ * Measured in bytes, not characters, because that is the unit the bound is kept
+ * in on both ends: the night's prompt reaches the CLI as one argument and Linux
+ * refuses any single argument over 128 KiB (`MAX_ARG_STRLEN`) with `E2BIG`
+ * before the CLI starts — the night of 2026-11-09 built 172,508 characters and
+ * failed in nine seconds, having written nothing — and `createRun` refuses a
+ * task over `MAX_RUN_PROMPT_BYTES` bytes. Counting characters here left a night
+ * of multi-byte notes fitting this and being refused there, recorded as a
+ * refused night with the size sentence where it used to start.
  */
 export function fitBatches(
   batches: readonly ProjectBatch[],
   render: (batches: readonly ProjectBatch[]) => string,
-  max: number = MAX_PROMPT_CHARS,
+  max: number = MAX_RUN_PROMPT_BYTES,
 ): ProjectBatch[] {
   let fitted = batches.map((b) => ({ ...b, runs: [...b.runs], tasks: [...b.tasks] }));
-  while (fitted.length > 0 && render(fitted).length > max) {
+  while (fitted.length > 0 && Buffer.byteLength(render(fitted), "utf8") > max) {
     const largest = fitted.reduce((a, b) => (b.runs.length + b.tasks.length > a.runs.length + a.tasks.length ? b : a));
     if (largest.runs.length + largest.tasks.length === 0) break;
     // Runs and tasks are held newest first; the last of the longer list goes.
