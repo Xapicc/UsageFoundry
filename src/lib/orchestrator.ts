@@ -11359,7 +11359,7 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
       state.secondGuessRan = true;
       log(
         id,
-        `Agent reported the task complete, and this run is set to take one more work cycle to look its own work over before it ends (Second Guessing is on for ${run.provider ?? "claude"} runs). Every other guard still reads before that cycle opens.`,
+        `Agent reported the task complete, and this run is set to take one more work cycle to look its own work over before it ends — Second Guessing is on for this run's provider (${run.provider ?? "claude"}). Every other guard still reads before that cycle opens.`, 
       );
     } else {
       state.stopReason =
@@ -11384,8 +11384,8 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
     );
   }
 
-  // The one guard a verdict may extend, and it extends only this one.
-  // `evaluateBudget` at the top of the next pass still reads duration, run
+  // The cap a verdict or Second Guessing may extend, and it extends only this
+  // one. `evaluateBudget` at the top of the next pass still reads duration, run
   // spend, both window fractions and the install's own limit exactly as it
   // did, so a granted cycle is permission to *ask* for another cycle rather
   // than permission to have one. `validation.ts` carries why the grant has
