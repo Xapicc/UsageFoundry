@@ -948,6 +948,8 @@ export function piCycleArgs(o: {
   vault: { vaultPath: string; writable?: boolean } | null;
   readsOnly: boolean;
   managed: ManagedConfinement;
+  /** `piExtensionsForCycle`'s `load`: read on the way to the argv, never from the cycle's directory. */
+  extensions: readonly { path: string; tools: readonly string[] }[];
 }): PiCycleArgs {
   const launcher = spawnCommand(PI_BIN, []);
   const isDirectory = (p: string) => {
@@ -979,6 +981,7 @@ export function piCycleArgs(o: {
     taskFile: o.piDir.taskFile,
     mcp: o.piDir.mcp,
     mgvaultFile: o.piDir.mgvaultFile,
+    extensions: o.extensions,
   };
 }
 

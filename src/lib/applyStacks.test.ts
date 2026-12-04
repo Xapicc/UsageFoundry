@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 
 /**
  * The pure half of `scripts/apply-stacks.mjs`: the parser, the expander and the
@@ -86,6 +86,7 @@ interface ParsedStack {
   env: Record<string, string>;
   state: string[];
   deny: string[];
+  piExtensions: { path: string; tools: string[] }[];
 }
 type ParseResult = { ok: true; stack: ParsedStack } | { ok: false; reason: string };
 
@@ -114,6 +115,10 @@ interface Applier {
     removals: { name: string; paths: string[] }[];
   };
   digestOfText(text: string): string;
+  locatePiExtensions(
+    stack: { piExtensions: { path: string; tools: string[] }[] },
+    context: { name: string; root: string },
+  ): { ok: true; located: { path: string; tools: string[] }[] } | { ok: false; detail: string };
 }
 
 /**
@@ -706,6 +711,99 @@ describe("parsePackageStep — one spec, one argument", () => {
       ),
       /both link a binary called "ruff"/,
     );
+  });
+});
+
+describe("parseStack — piExtensions, the code a local work cycle may load", () => {
+  // Every refusal here is a name that becomes an entry of a local cycle's
+  // `--tools` or a path handed to Pi's `-e`, and a refusal that does not fire
+  // is a stack that installs and then grants a tool nobody named.
+  const npm = { kind: "npm-global", spec: "example-pi-extension@1.0.0" };
+  const extension = { path: "lib/node_modules/example-pi-extension", tools: ["example_tool"] };
+
+  function parseWith(extra: Record<string, unknown>, step: Record<string, unknown> = npm): ParseResult {
+    return applier.parseStack(JSON.stringify({ schema: 1, name: "pi-ext", install: [step], ...extra }), "pi-ext");
+  }
+
+  it("lets a step link nothing in a stack that declares an extension, and only there", () => {
+    const result = parseWith({ piExtensions: [extension] });
+    assert.equal(result.ok, true, result.ok ? "" : (result as { reason: string }).reason);
+    if (!result.ok) return;
+    assert.deepEqual(result.stack.install[0].bin, []);
+    assert.deepEqual(result.stack.piExtensions, [extension]);
+    assert.equal(parseWith({ piExtensions: [extension] }, { ...npm, bin: [] }).ok, true);
+    assert.match(refusal(parseWith({})), /link nothing only in a stack that declares piExtensions/);
+    assert.match(refusal(parseWith({}, { ...npm, bin: [] })), /is missing, is not an array, or is empty/);
+  });
+
+  it("normalises a path and refuses one outside {pkg}, one carrying a token, and one named twice", () => {
+    const result = parseWith({ piExtensions: [{ path: "./lib//node_modules/x/" }] });
+    assert.equal(result.ok, true, result.ok ? "" : (result as { reason: string }).reason);
+    if (result.ok) assert.deepEqual(result.stack.piExtensions, [{ path: "lib/node_modules/x", tools: [] }]);
+    assert.match(refusal(parseWith({ piExtensions: [{ path: "/opt/x" }] })), /escapes \{pkg\}/);
+    assert.match(refusal(parseWith({ piExtensions: [{ path: "a/../../x" }] })), /escapes \{pkg\}/);
+    assert.match(refusal(parseWith({ piExtensions: [{ path: "{state}/x" }] })), /carries a token/);
+    assert.match(refusal(parseWith({ piExtensions: [{ path: "x" }, { path: "./x" }] })), /a second time/);
+    assert.match(refusal(parseWith({ piExtensions: [] })), /not an array, or is empty/);
+    assert.match(refusal(parseWith({ piExtensions: [{ path: "x", bin: ["y"] }] })), /unknown key "bin"/);
+  });
+
+  it("refuses a tool name that would grant more than itself", () => {
+    const tools = (names: unknown[]) => refusal(parseWith({ piExtensions: [{ path: "x", tools: names }] }));
+    // A comma is a second allowlist entry and a `*` a pattern over every tool.
+    assert.match(tools(["a,bash"]), /not a plain tool name/);
+    assert.match(tools(["web_*"]), /not a plain tool name/);
+    assert.match(tools([""]), /not a plain tool name/);
+    // Pi's own, which the permission mode grants or withholds.
+    for (const own of ["bash", "write", "edit", "codemode", "tool_search", "read_mcp_resource"]) {
+      assert.match(tools([own]), /Pi's own/, own);
+    }
+    // An `mcp__` entry turns `--tools` into a filter over MCP tools too.
+    assert.match(tools(["mcp__uf__list_tasks"]), /Pi's own/);
+    assert.match(
+      refusal(parseWith({ piExtensions: [{ path: "x", tools: ["t"] }, { path: "y", tools: ["t"] }] })),
+      /both declare a tool called "t"/,
+    );
+  });
+});
+
+describe("locatePiExtensions — what the install left, resolved inside {pkg}", () => {
+  // The check `bin` gets for a stack whose steps may link nothing: without it a
+  // receipt says `ok` for an extension the install never left, or records a
+  // path a link inside the tree carried out of it.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "uf-pi-ext-"));
+  const pkg = path.join(root, "pkg", "pi-ext");
+  fs.mkdirSync(path.join(pkg, "lib/node_modules/good"), { recursive: true });
+  fs.writeFileSync(path.join(pkg, "one.ts"), "export default () => {};\n");
+  fs.writeFileSync(path.join(pkg, "README.md"), "not code\n");
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "uf-pi-out-"));
+  fs.symlinkSync(outside, path.join(pkg, "escape"));
+  after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+  const locate = (paths: string[]) =>
+    applier.locatePiExtensions({ piExtensions: paths.map((p) => ({ path: p, tools: ["t"] })) }, { name: "pi-ext", root });
+
+  it("records a directory or a script by its resolved path", () => {
+    const result = locate(["lib/node_modules/good", "one.ts"]);
+    assert.equal(result.ok, true, result.ok ? "" : result.detail);
+    if (!result.ok) return;
+    assert.deepEqual(result.located, [
+      { path: fs.realpathSync(path.join(pkg, "lib/node_modules/good")), tools: ["t"] },
+      { path: fs.realpathSync(path.join(pkg, "one.ts")), tools: ["t"] },
+    ]);
+  });
+
+  it("fails what is missing, what resolves out of {pkg}, and what is neither a directory nor a script", () => {
+    const detail = (p: string) => {
+      const result = locate([p]);
+      assert.equal(result.ok, false, `${p} was located`);
+      return result.ok ? "" : result.detail;
+    };
+    assert.match(detail("lib/node_modules/absent"), /not in what the install left/);
+    assert.match(detail("escape"), /resolves outside \{pkg\}/);
+    assert.match(detail("README.md"), /neither a directory nor a JavaScript or TypeScript file/);
   });
 });
 

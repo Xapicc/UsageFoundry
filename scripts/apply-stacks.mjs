@@ -170,11 +170,53 @@ export const STDERR_CAP_BYTES = 4096;
 /** The only schema version. A stack declaring another is refused, not migrated. */
 export const SCHEMA_VERSION = 1;
 
-const TOP_LEVEL_KEYS = new Set(["schema", "name", "summary", "install", "env", "state", "deny"]);
+const TOP_LEVEL_KEYS = new Set(["schema", "name", "summary", "install", "env", "state", "deny", "piExtensions"]);
 const ARCHIVE_KEYS = new Set(["kind", "url", "checksums", "sha256", "unpack", "bin", "bytecode"]);
 const PACKAGE_KEYS = new Set(["kind", "spec", "bin"]);
 const BIN_KEYS = new Set(["from", "as"]);
 const UNPACK_KINDS = new Set(["zip", "tar.gz", "none"]);
+const PI_EXTENSION_KEYS = new Set(["path", "tools"]);
+
+/**
+ * How many Pi extensions one stack may declare, and how many tools one may name.
+ * Each is a `-e` and each tool an entry of `--tools` on every local work cycle's
+ * argv; past a handful a stack is a distribution, not a tool, and is two stacks.
+ */
+const MAX_PI_EXTENSIONS = 8;
+const MAX_PI_TOOLS = 32;
+
+/**
+ * What a tool name a `piExtensions` entry declares may look like. It becomes one
+ * entry of a comma-separated `--tools` allowlist, whose entries are also
+ * patterns, so a comma or a `*` in one would grant tools nobody named.
+ * Copied as `PI_EXTENSION_TOOL_PATTERN` in `src/lib/stacks.ts`, which reads the
+ * receipt, for `STACKS_DECLARATIONS_DIR`'s reason: neither side can import the other.
+ */
+export const PI_TOOL_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
+/**
+ * Names a stack may not declare as an extension's tool. Each is one Pi's own
+ * selection already decides: a built-in (whose row in `PI_TOOLS` is the
+ * permission mode, and naming one here would grant it), a built-in extension's
+ * tool, or one of the MCP resource tools. And any name starting `mcp__`,
+ * because an entry with that prefix turns `--tools` into a filter over MCP
+ * tools as well (Pi's cli.md), which is this app's to decide.
+ */
+const PI_RESERVED_TOOL_NAMES = new Set([
+  "read",
+  "bash",
+  "edit",
+  "write",
+  "grep",
+  "find",
+  "ls",
+  "powershell",
+  "codemode",
+  "tool_search",
+  "list_mcp_resources",
+  "list_mcp_resource_templates",
+  "read_mcp_resource",
+]);
 
 /**
  * The closed verb list, which is the whole of it: `01b-` §2.1's three.
@@ -381,10 +423,16 @@ export function parseStack(text, dirName) {
     return refuse("install is missing, is not an array, or is empty");
   }
 
+  const piExtensions = parsePiExtensions(raw.piExtensions);
+  if (piExtensions.reason) return refuse(piExtensions.reason);
+  // A step that links nothing is a step whose install nothing checks, so it is
+  // allowed only where the stack names what the install must leave instead.
+  const mayLinkNothing = piExtensions.value.length > 0;
+
   const steps = [];
   const bins = [];
   for (const [index, step] of raw.install.entries()) {
-    const parsed = parseStep(step, index);
+    const parsed = parseStep(step, index, mayLinkNothing);
     if (!parsed.ok) return parsed;
     steps.push(parsed.step);
     bins.push(...parsed.step.bin);
@@ -451,18 +499,105 @@ export function parseStack(text, dirName) {
     }
   }
 
-  return { ok: true, stack: { name: raw.name, summary: raw.summary ?? "", install: steps, env, state, deny } };
+  return {
+    ok: true,
+    stack: { name: raw.name, summary: raw.summary ?? "", install: steps, env, state, deny, piExtensions: piExtensions.value },
+  };
 }
 
-function parseStep(step, index) {
+/**
+ * The Pi extensions a stack's install leaves, each a path relative to `{pkg}`
+ * and the tool names it registers.
+ *
+ * The tools are declared rather than discovered because Pi needs them on the
+ * argv: a local cycle's `--tools` is an allowlist, and an extension tool no
+ * entry names is never registered at all (measured on Pi 1.7.0, 2026-12-04:
+ * absent from `getAllTools()`, so not even an extension of this app's could
+ * switch it on afterwards). An extension that only hooks events names none.
+ *
+ * Nothing in a path expands. It is where the install put the package, which the
+ * author knows, and `{pkg}` is already its root.
+ */
+function parsePiExtensions(value) {
+  if (value === undefined) return { value: [], reason: null };
+  if (!Array.isArray(value) || value.length === 0) {
+    return { value: [], reason: "piExtensions is not an array, or is empty" };
+  }
+  if (value.length > MAX_PI_EXTENSIONS) {
+    return { value: [], reason: `piExtensions names ${value.length} extensions, and a stack may declare at most ${MAX_PI_EXTENSIONS}` };
+  }
+  const out = [];
+  const seenPath = new Set();
+  const seenTool = new Set();
+  for (const [index, entry] of value.entries()) {
+    const where = `piExtensions[${index}]`;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      return { value: [], reason: `${where} is not an object` };
+    }
+    for (const key of Object.keys(entry)) {
+      if (!PI_EXTENSION_KEYS.has(key)) return { value: [], reason: `${where} has an unknown key "${key}"` };
+    }
+    if (typeof entry.path !== "string" || entry.path.length === 0) {
+      return { value: [], reason: `${where}.path is missing or is not a non-empty string` };
+    }
+    if (entry.path.includes("{")) {
+      return { value: [], reason: `${where}.path carries a token, and nothing in it expands: it is a path relative to {pkg}` };
+    }
+    if (escapesRoot(entry.path)) return { value: [], reason: `${where}.path escapes {pkg}: ${entry.path}` };
+    const relative = path.posix.normalize(entry.path).replace(/\/+$/, "") || ".";
+    if (seenPath.has(relative)) return { value: [], reason: `${where}.path names "${relative}" a second time` };
+    seenPath.add(relative);
+
+    const tools = [];
+    if (entry.tools !== undefined) {
+      if (!Array.isArray(entry.tools)) return { value: [], reason: `${where}.tools is not an array` };
+      if (entry.tools.length > MAX_PI_TOOLS) {
+        return { value: [], reason: `${where}.tools names ${entry.tools.length} tools, and an extension may declare at most ${MAX_PI_TOOLS}` };
+      }
+      for (const tool of entry.tools) {
+        if (typeof tool !== "string" || !PI_TOOL_NAME_PATTERN.test(tool)) {
+          return { value: [], reason: `${where}.tools has an entry that is not a plain tool name: ${JSON.stringify(tool)}` };
+        }
+        if (PI_RESERVED_TOOL_NAMES.has(tool) || tool.startsWith("mcp__")) {
+          return { value: [], reason: `${where}.tools names "${tool}", which is Pi's own and is granted by the run's permission mode, not by a stack` };
+        }
+        if (seenTool.has(tool)) return { value: [], reason: `two piExtensions entries both declare a tool called "${tool}"` };
+        seenTool.add(tool);
+        tools.push(tool);
+      }
+    }
+    out.push({ path: relative, tools });
+  }
+  return { value: out, reason: null };
+}
+
+function parseStep(step, index, mayLinkNothing) {
   const where = `install[${index}]`;
   if (step === null || typeof step !== "object" || Array.isArray(step)) {
     return refuse(`${where} is not an object`);
   }
   if (typeof step.kind !== "string") return refuse(`${where}.kind is missing`);
   if (!VERBS.has(step.kind)) return refuse(`${where}.kind is "${step.kind}", which is not a verb`);
-  if (step.kind === "archive") return parseArchiveStep(step, where);
-  return parsePackageStep(step, where);
+  if (step.kind === "archive") return parseArchiveStep(step, where, mayLinkNothing);
+  return parsePackageStep(step, where, mayLinkNothing);
+}
+
+/**
+ * A step's `bin`, or the reason it is refused. Empty, or absent, only in a stack
+ * that declares `piExtensions`: there the install is checked by what it left at
+ * those paths, where everywhere else the binaries are the only check there is.
+ */
+function binListOf(step, where, mayLinkNothing) {
+  if (mayLinkNothing && (step.bin === undefined || (Array.isArray(step.bin) && step.bin.length === 0))) {
+    return { list: [], reason: null };
+  }
+  if (!Array.isArray(step.bin) || step.bin.length === 0) {
+    return {
+      list: [],
+      reason: `${where}.bin is missing, is not an array, or is empty — a step may link nothing only in a stack that declares piExtensions`,
+    };
+  }
+  return { list: step.bin, reason: null };
 }
 
 /**
@@ -476,7 +611,7 @@ function parseStep(step, index) {
  * ownership rule, the linker and the receipt each learning which verb they were
  * looking at, and four places that can disagree about what a stack links.
  */
-function parsePackageStep(step, where) {
+function parsePackageStep(step, where, mayLinkNothing) {
   for (const key of Object.keys(step)) {
     if (!PACKAGE_KEYS.has(key)) return refuse(`${where} has an unknown key "${key}"`);
   }
@@ -494,11 +629,10 @@ function parsePackageStep(step, where) {
   if (/\s/.test(step.spec)) {
     return refuse(`${where}.spec contains whitespace: one package per step, since it is one argument`);
   }
-  if (!Array.isArray(step.bin) || step.bin.length === 0) {
-    return refuse(`${where}.bin is missing, is not an array, or is empty`);
-  }
+  const listed = binListOf(step, where, mayLinkNothing);
+  if (listed.reason) return refuse(listed.reason);
   const bin = [];
-  for (const entry of step.bin) {
+  for (const entry of listed.list) {
     if (typeof entry !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(entry)) {
       return refuse(`${where}.bin has an entry that is not a plain command name`);
     }
@@ -507,7 +641,7 @@ function parsePackageStep(step, where) {
   return { ok: true, step: { kind: step.kind, spec: step.spec, bin } };
 }
 
-function parseArchiveStep(step, where) {
+function parseArchiveStep(step, where, mayLinkNothing) {
   for (const key of Object.keys(step)) {
     if (!ARCHIVE_KEYS.has(key)) return refuse(`${where} has an unknown key "${key}"`);
   }
@@ -569,11 +703,10 @@ function parseArchiveStep(step, where) {
   if (typeof step.unpack !== "string" || !UNPACK_KINDS.has(step.unpack)) {
     return refuse(`${where}.unpack is missing or is not one of zip, tar.gz, none`);
   }
-  if (!Array.isArray(step.bin) || step.bin.length === 0) {
-    return refuse(`${where}.bin is missing, is not an array, or is empty`);
-  }
+  const listed = binListOf(step, where, mayLinkNothing);
+  if (listed.reason) return refuse(listed.reason);
   const bin = [];
-  for (const entry of step.bin) {
+  for (const entry of listed.list) {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
       return refuse(`${where}.bin has an entry that is not an object`);
     }
@@ -1246,6 +1379,45 @@ function symlinkOnto(from, target) {
   }
 }
 
+/**
+ * Where each Pi extension a stack declares ended up, or why the install did not
+ * leave it — the check `bin` gets in `applyPackageStep`, for a stack whose
+ * steps may link nothing.
+ *
+ * Resolved after symlinks and held inside `{pkg}`, `compileBytecode`'s rule,
+ * because a local work cycle loads what the receipt names into Pi and an install
+ * hook ran as the agent uid in this tree. Recorded as the resolved path, which
+ * is what the app checks again before a cycle loads it.
+ */
+export function locatePiExtensions(stack, context) {
+  const { name, root } = context;
+  const pkg = path.posix.join(root, "pkg", name);
+  let realPkg;
+  try {
+    realPkg = fs.realpathSync(pkg);
+  } catch (err) {
+    return { ok: false, detail: `could not resolve ${pkg}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  const located = [];
+  for (const extension of stack.piExtensions) {
+    let real;
+    try {
+      real = fs.realpathSync(path.posix.join(pkg, extension.path));
+    } catch {
+      return { ok: false, detail: `piExtensions path "${extension.path}" is not in what the install left` };
+    }
+    const relative = path.posix.relative(realPkg, real);
+    if (relative === ".." || relative.startsWith("../") || path.posix.isAbsolute(relative)) {
+      return { ok: false, detail: `piExtensions path "${extension.path}" resolves outside {pkg}: ${real}` };
+    }
+    if (!fs.statSync(real).isDirectory() && !/\.[cm]?[jt]s$/.test(real)) {
+      return { ok: false, detail: `piExtensions path "${extension.path}" is neither a directory nor a JavaScript or TypeScript file` };
+    }
+    located.push({ path: real, tools: extension.tools });
+  }
+  return { ok: true, located };
+}
+
 /** Steps 5 and 6: root takes the tree, then links it onto `PATH`. */
 function claimAndLink(stack, context) {
   const { name, arch, root } = context;
@@ -1356,7 +1528,7 @@ function main(argv) {
 
     if (entry.action === "refuse" || entry.action === "conflict") {
       const status = entry.action === "refuse" ? "failed" : "conflicted";
-      writeReceipt(receiptsDir, { ...base, status, summary: "", bin: [], deny: [], env: {}, state: [], steps: [], error: { text: entry.reason, bytes: entry.reason.length } });
+      writeReceipt(receiptsDir, { ...base, status, summary: "", bin: [], deny: [], env: {}, state: [], piExtensions: [], steps: [], error: { text: entry.reason, bytes: entry.reason.length } });
       complain(`stack ${entry.name}: ${status} — ${entry.reason}`);
       failed += 1;
       continue;
@@ -1377,7 +1549,7 @@ function main(argv) {
 
     if (Date.now() >= deadline) {
       const reason = "not attempted: the applier's time budget was spent";
-      writeReceipt(receiptsDir, { ...base, status: "failed", summary: declaration.stack.summary, bin: [], deny: [], env: {}, state: [], steps: [], error: { text: reason, bytes: reason.length } });
+      writeReceipt(receiptsDir, { ...base, status: "failed", summary: declaration.stack.summary, bin: [], deny: [], env: {}, state: [], piExtensions: [], steps: [], error: { text: reason, bytes: reason.length } });
       complain(`stack ${entry.name}: ${reason}`);
       failed += 1;
       continue;
@@ -1409,6 +1581,20 @@ function main(argv) {
       }
     }
 
+    // Before root takes the tree and anything is linked: a failure after the
+    // links would remove `pkg/` from under links no receipt records, and the
+    // next boot never removes a link it did not record.
+    let piExtensions = [];
+    if (!failure && stack.piExtensions.length > 0) {
+      const located = locatePiExtensions(stack, context);
+      if (located.ok) {
+        piExtensions = located.located;
+      } else {
+        steps.push({ kind: "pi-extensions", status: "failed", detail: located.detail });
+        failure = { text: located.detail, bytes: located.detail.length };
+      }
+    }
+
     let linked = [];
     if (!failure) {
       const claimed = claimAndLink(stack, context);
@@ -1424,7 +1610,7 @@ function main(argv) {
       // No binary from a failed stack is linked, which is why this removes the
       // tree rather than leaving half of it on PATH.
       removePath(path.posix.join(root, "pkg", entry.name));
-      writeReceipt(receiptsDir, { ...base, status: "failed", summary: stack.summary, bin: [], deny: stack.deny, env: {}, state: [], steps, error: { text: failure.text.slice(-STDERR_CAP_BYTES), bytes: failure.bytes || failure.text.length } });
+      writeReceipt(receiptsDir, { ...base, status: "failed", summary: stack.summary, bin: [], deny: stack.deny, env: {}, state: [], piExtensions: [], steps, error: { text: failure.text.slice(-STDERR_CAP_BYTES), bytes: failure.bytes || failure.text.length } });
       complain(`stack ${entry.name}: failed — ${steps[steps.length - 1]?.detail ?? "unknown"}`);
       failed += 1;
       continue;
@@ -1452,11 +1638,15 @@ function main(argv) {
       deny: stack.deny,
       env,
       state,
+      piExtensions,
       steps,
       error: declined.length > 0 ? { text: declined.join("; "), bytes: declined.join("; ").length } : null,
     });
     for (const message of declined) complain(`stack ${entry.name}: ${message}`);
-    say(`stack ${entry.name}: installed, ${linked.length} binar${linked.length === 1 ? "y" : "ies"}, ${stack.deny.length} denied`);
+    say(
+      `stack ${entry.name}: installed, ${linked.length} binar${linked.length === 1 ? "y" : "ies"}, ${stack.deny.length} denied` +
+        (piExtensions.length > 0 ? `, ${piExtensions.length} Pi extension${piExtensions.length === 1 ? "" : "s"}` : ""),
+    );
     ok += 1;
   }
 

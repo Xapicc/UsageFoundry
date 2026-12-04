@@ -413,6 +413,27 @@ That is the difference from `archive`, which downloads, checks and unpacks and
 executes nothing. It is the same trade `UF_PY_TOOLS` already makes, and it means
 a stack using either is worth exactly the package it names.
 
+**A stack can carry a Pi extension for local runs.** Name where the install
+leaves it, relative to the stack's package directory, and the tools it adds;
+a step may then link no command:
+
+```json
+{
+  "schema": 1,
+  "name": "example-pi-extension",
+  "install": [{ "kind": "npm-global", "spec": "example-pi-extension@1.0.0" }],
+  "piExtensions": [
+    { "path": "lib/node_modules/example-pi-extension", "tools": ["example_tool"] }
+  ]
+}
+```
+
+The tool names have to be right: a local work cycle names them to Pi, and a
+tool Pi is not told about is never offered. After the restart the extension is
+listed under Settings → Pi extensions, off. Switched on, it loads into local runs
+that may edit files (Edit files, Anything), never into Plan only or Ask first,
+because its code runs inside Pi with the reach a command has there.
+
 **`deny` is a blocklist and the default is empty**, which means a stack grants
 every command of every binary it links. Name the ones you do not want a headless
 agent running — `terraform apply`, `shfmt -w` — and the first word of each entry

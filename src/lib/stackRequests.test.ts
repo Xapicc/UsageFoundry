@@ -66,6 +66,7 @@ function receipt(name: string, status: StackReceipt["status"], bins: string[]): 
     deny: [],
     env: {},
     state: [],
+    piExtensions: [],
     steps: [],
     error: status === "ok" ? null : { text: `stack ${name}: the download failed\nstderr`, bytes: 30 },
   };

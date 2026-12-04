@@ -247,7 +247,9 @@ function Receipt({ receipt, detail }: { receipt: StackReceiptDTO; detail: StackD
         <CardTitle>What it put on PATH</CardTitle>
         {receipt.bin.length === 0 ? (
           <Empty>
-            Nothing is linked: a failed stack puts nothing on PATH.
+            {receipt.status === "ok"
+              ? "Nothing is linked: this stack installs Pi extensions only."
+              : "Nothing is linked: a failed stack puts nothing on PATH."}
           </Empty>
         ) : (
           <ListGroup footnote="Root-owned and not writable by agents; upgrade a stack tool by editing stack.json">
@@ -263,6 +265,34 @@ function Receipt({ receipt, detail }: { receipt: StackReceiptDTO; detail: StackD
           </ListGroup>
         )}
       </Card>
+
+      {receipt.piExtensions.length > 0 && (
+        <Card className="mb-4">
+          <CardTitle>Pi extensions it installed</CardTitle>
+          <ListGroup
+            footnote={
+              <>
+                Loaded into local runs only once switched on under{" "}
+                <Link href="/settings#pi-extensions" className="underline">
+                  Settings › Pi extensions
+                </Link>
+              </>
+            }
+          >
+            {receipt.piExtensions.map((entry) => (
+              <ListRow
+                key={entry.path}
+                label={<span className="break-all font-mono text-xs">{entry.path}</span>}
+                description={
+                  entry.tools.length === 0 ? "Registers no tools." : `Registers ${entry.tools.join(", ")}.`
+                }
+              >
+                <Badge tone="neutral">installed</Badge>
+              </ListRow>
+            ))}
+          </ListGroup>
+        </Card>
+      )}
 
       <Card className="mb-4">
         <CardTitle>What a work cycle may not run</CardTitle>

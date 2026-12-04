@@ -10458,6 +10458,31 @@ describe("buildPiArgs", () => {
     assert.match(both[both.indexOf("--tools") + 1]!, /,mcp__uf__\*,mcp__mgvault__\*$/);
   });
 
+  it("loads the operator's Pi extensions after its own, names their tools, and only in a mode with bash", () => {
+    // Silent both ways: an extension tool the allowlist does not name is never
+    // registered (Pi 1.7.0), so a cycle without the name has the extension and
+    // not its tool; and an extension loaded into a reading mode is the one
+    // thing in that cycle able to write.
+    const extensions = [
+      { path: "/var/lib/uf-stacks/pkg/web/lib/node_modules/pi-web", tools: ["web_search", "web_fetch"] },
+      { path: "/var/lib/uf-stacks/pkg/hooks/ext.ts", tools: [] },
+    ];
+    for (const mode of ["acceptEdits", "bypassPermissions"] as const) {
+      const args = buildPiArgs({ ...base, permissionMode: mode, pi: { ...pi, extensions } });
+      const loaded = args.slice(args.indexOf("-ne"), args.indexOf("-ns"));
+      assert.deepEqual(loaded, [
+        "-ne", "-e", "/p/cycles/abc/uf-gate.js", "-e", "/p/cycles/abc/uf-task.js", "-e", "builtin:mcp",
+        "-e", "/var/lib/uf-stacks/pkg/web/lib/node_modules/pi-web", "-e", "/var/lib/uf-stacks/pkg/hooks/ext.ts",
+      ]);
+      assert.equal(args[args.indexOf("--tools") + 1], "read,bash,edit,write,grep,find,ls,mcp__uf__*,web_search,web_fetch");
+    }
+    for (const mode of ["plan", "default"] as const) {
+      const args = buildPiArgs({ ...base, permissionMode: mode, pi: { ...pi, extensions } });
+      assert.equal(args.some((a) => a.startsWith("/var/lib/uf-stacks/")), false, `${mode} loaded an extension`);
+      assert.equal(args[args.indexOf("--tools") + 1], "read,grep,find,ls,mcp__uf__*");
+    }
+  });
+
   it("resumes by the session's file, and by nothing Pi could read as a new session", () => {
     const file = "/p/sessions/2026-11-28T13-03-36-109Z_01a22241.jsonl";
     const args = buildPiArgs({ ...base, resumeSessionId: "01a22241", pi: { ...pi, sessionFile: file } });

@@ -1,0 +1,21 @@
+# The operator's Pi extensions
+
+[← verification index](../verification.md)
+
+What was measured about loading an operator's Pi extension into a local work cycle (`docs/agent/local-provider/pi-extensions.md`), against Pi 1.7.0 (`@earendil-works/pi-coding-agent`, the Dockerfile's `PI_VERSION`) in throwaway containers of `usagefoundry:latest` as built on 2026-12-04, with the branch `pi-extensions`' `scripts/apply-stacks.mjs` mounted in. No model answered: the provider pointed at a closed port, and what was read is Pi's stderr and the tool list of its first request.
+
+## Verified
+
+- **An extension tool `--tools` does not name is never registered, 2026-12-04.** Three extensions loaded with `-ne -e …` (a `.js` file, a `.ts` file, a package directory with a `pi.extensions` manifest), each registering a tool, and an extension of this app's shape logging `getAllTools()` at `session_start`. With `--tools read,bash`: each extension's load ran, `getAllTools()` held only `read` and `bash`, so an extension looking there for the others found none to switch on (and `setActiveTools` ignores a name it does not know, Pi's extensions.md). With the names listed, or a `probe_*` pattern, all four tools were declared in the request, one registered `defaultActive: false` included, each with `sourceInfo.path` the file that registered it. Caveat: an allowlist of plain names; Pi's `+name` form was not tried, since `buildPiArgs` never emits it.
+
+- **Pi loads a `.ts` extension and a package directory from a read-only tree, as uid 1000, 2026-12-04.** The directory was a read-only bind; jiti compiled the TypeScript without writing beside it, and the package's `./src/index.ts` was found through its manifest.
+
+- **A stack with `piExtensions` installs, and its extension loads into Pi from the root-owned tree, 2026-12-04.** `node apply-stacks.mjs /etc/uf-stacks /var/lib/uf-stacks` as root with `UF_AGENT_UID=1000`, one stack: an `npm-global` step whose spec was a local tarball and no `bin`, and `piExtensions: [{ path: "lib/node_modules/pi-probe-pkg", tools: ["probe_pkg"] }]`. The applier said `installed, 0 binaries, 0 denied, 1 Pi extension`, the receipt was `ok` with the resolved `/var/lib/uf-stacks/pkg/pi-probe/lib/node_modules/pi-probe-pkg` and its tool, and the tree was root's (`755`, the script `644`); `touch` inside it as uid 1000 was `Permission denied`. Pi as uid 1000 with `-ne --no-mcp -e <that path> --tools read,bash,edit,write,grep,find,ls,probe_pkg` ran the extension and declared `probe_pkg` last. Caveat: the applier run by hand, not by the entrypoint at boot, and no bubblewrap around Pi.
+
+- **A Pi package that declares Pi's own packages as peers installs a copy of them, 2026-12-04.** The same stack with the package's `peerDependencies` on `typebox` and `@earendil-works/pi-coding-agent` (`"*"`, as Pi's packages.md asks): offline, `npm install -g` failed on `EAI_AGAIN` fetching `@earendil-works/pi-coding-agent`, and the receipt said `failed` with npm's error; with the network, the install took 5 s and `pkg/pi-probe` was 171 MB, the package's `node_modules` holding all of `pi-coding-agent`, `pi-ai`, `pi-tui` and the provider SDKs. Pi still loaded it and declared its tool. Caveat: a probe extension with no `instanceof` against Pi's classes, which is what Pi's docs warn a second copy breaks; Pi itself does not install peers for a package it manages, and the applier does.
+
+## Not yet verified by hand
+
+- **A local run in a booted container calling an extension's tool.** The argv is unit-tested and each half was measured above, but not the run loop's `piExtensionsForCycle`, the Settings switch and the log lines together. To settle: on a test instance, declare the probe stack in `./stacks`, restart, switch it on under Settings › Pi extensions, start an `acceptEdits` local run whose prompt asks it to call `probe_pkg`, and read the call in the run's log; then a `plan` run, whose log should say one extension was on and not loaded.
+
+- **Whether an extension that compares against Pi's classes survives a peer copy.** To settle: install a published Pi package whose code uses `instanceof` on a `pi-coding-agent` export through an `npm-global` stack, with and without `--legacy-peer-deps`, and run a cycle that reaches that code.

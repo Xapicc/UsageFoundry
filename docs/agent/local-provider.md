@@ -1,6 +1,6 @@
 # The local provider
 
-> **Read before editing `localProvider.ts`, `piCycle.ts`, `piTask.ts`, `piMgvault.ts`, `buildPiArgs` and `PI_TOOLS` in `cycleInvocation.ts`, `PI_ADAPTER` and `handlePiStreamLine` in `orchestrator.ts`, `localCertification.ts`, `certifyingReview.ts`, `reviewCoverage.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
+> **Read before editing `localProvider.ts`, `piCycle.ts`, `piTask.ts`, `piMgvault.ts`, `piExtensions.ts` and `/api/pi-extensions`, `buildPiArgs` and `PI_TOOLS` in `cycleInvocation.ts`, `PI_ADAPTER` and `handlePiStreamLine` in `orchestrator.ts`, `localCertification.ts`, `certifyingReview.ts`, `reviewCoverage.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
 
 A third value of `runs.provider`: a model behind an OpenAI-compatible API on a machine the operator runs, signed into from Settings > Local model, whose work cycles run in Pi inside a bubblewrap this app builds. Every rule below fails silently — nothing throws, and a local run that broke one looks like a local run that worked.
 
@@ -39,6 +39,16 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - The hooks are four, at Pi's events, and none can fail a cycle or hold it.
 - After a compaction the index is on the summary, and kept as a session entry.
 - What this costs and does not cover.
+
+## [The operator's Pi extensions](local-provider/pi-extensions.md)
+
+- An operator's Pi extension comes from a stack, and from nothing this app fetches or discovers.
+- A stack names each extension's path and the tools it registers; the tools because Pi needs them on the argv.
+- Off until pressed in Settings › Pi extensions, its own row, and read per cycle.
+- Only a mode whose tools include `bash` loads them.
+- They load after this app's own extensions, and their tools go last on `--tools`.
+- A switched-on extension that does not load is a line on the run's log, never an absence.
+- What this does not cover.
 
 ## [A local cycle's environment, meters and credentials](local-provider/cycle-environment.md)
 

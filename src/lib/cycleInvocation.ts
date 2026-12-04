@@ -2583,6 +2583,12 @@ export interface PiCycleArgs {
   mcp: boolean;
   /** mgvault's extension in `agentDir`, or null when its plugin is off (`piMgvault.ts`). */
   mgvaultFile?: string | null;
+  /**
+   * The Pi extensions switched on in Settings that this cycle loads, each with
+   * the tools it registers (`piExtensionsForCycle`). Dropped by `buildPiArgs`
+   * in a mode `piModeLoadsExtensions` refuses, whatever the caller passed.
+   */
+  extensions?: readonly { path: string; tools: readonly string[] }[];
 }
 
 /**
@@ -2610,6 +2616,21 @@ export const PI_TOOLS: Readonly<Record<PermissionMode, readonly string[]>> = Obj
   acceptEdits: Object.freeze(["read", "bash", "edit", "write", "grep", "find", "ls"]),
   bypassPermissions: Object.freeze(["read", "bash", "edit", "write", "grep", "find", "ls"]),
 });
+
+/**
+ * Whether a mode's cycles load the Pi extensions switched on in Settings: only
+ * the modes whose row in `PI_TOOLS` holds `bash`.
+ *
+ * An extension is code in Pi's process, and its event handlers run whatever
+ * tools the cycle is declared. Where the model already has `bash`, that code
+ * reaches nothing a command could not, inside the same sandbox; in `plan` and
+ * `default` it would be the one thing in the cycle able to write, or to open a
+ * connection, which is the widening `PI_TOOLS` exists to rule out. Its tools
+ * would widen the mode the same way, so nothing of it loads there.
+ */
+export function piModeLoadsExtensions(mode: PermissionMode): boolean {
+  return PI_TOOLS[mode].includes("bash");
+}
 
 /**
  * Every `--disallowedTools` rule a Claude cycle would carry, for the gate a Pi
@@ -2695,6 +2716,11 @@ export function piPromptArg(prompt: string): string {
  *   MCP tool only if an entry names it (Pi's cli.md), so without the pattern the
  *   server would be connected and never offered. mgvault's go to every mode,
  *   since all of them only read.
+ * - The operator's Pi extensions last, after every extension of this app's, so
+ *   their handlers run after the gate's and the task record's; and their tools
+ *   by name at the end of `--tools`, because an extension tool the allowlist
+ *   does not name is never registered (measured on 1.7.0). Neither in a mode
+ *   `piModeLoadsExtensions` refuses.
  * - `--session <file>`, never `--session-id` or `--continue`: `piSessionFileIn`.
  */
 export function buildPiArgs(opts: Parameters<typeof buildArgs>[0]): string[] {
@@ -2725,6 +2751,8 @@ export function buildPiArgs(opts: Parameters<typeof buildArgs>[0]): string[] {
   const mgvaultFile = pi.mgvaultFile ?? null;
   if (mgvaultFile) args.push("-e", mgvaultFile);
   args.push(...(pi.mcp || mgvaultFile ? ["-e", "builtin:mcp"] : ["--no-mcp"]));
+  const extensions = piModeLoadsExtensions(opts.permissionMode) ? (pi.extensions ?? []) : [];
+  for (const extension of extensions) args.push("-e", extension.path);
   args.push("-ns");
   if (opts.vaultSkill) args.push("--skill", path.join(opts.vaultSkill.pluginDir, "skills"));
   args.push("-np");
@@ -2734,6 +2762,7 @@ export function buildPiArgs(opts: Parameters<typeof buildArgs>[0]): string[] {
       ...PI_TOOLS[opts.permissionMode],
       ...(pi.mcp ? [`mcp__${MCP_SELF_SERVER}__*`] : []),
       ...(mgvaultFile ? [`${PI_MGVAULT_TOOL_PREFIX}*`] : []),
+      ...new Set(extensions.flatMap((extension) => extension.tools)),
     ].join(","),
   );
   if (pi.appendFile) args.push("--append-system-prompt", pi.appendFile);
