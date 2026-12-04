@@ -10362,7 +10362,7 @@ describe("isRunStatus", () => {
  * sandbox in front of Pi confines nothing.
  */
 describe("buildPiArgs", () => {
-  const { buildPiArgs, PI_TOOLS, piSystemPrompt, codexPromptPreamble, LOCAL_ARITHMETIC_NOTICE } =
+  const { buildPiArgs, PI_TOOLS, piSystemPrompt, codexPromptPreamble, LOCAL_ARITHMETIC_NOTICE, localWorkDirNotice } =
     require("./cycleInvocation") as typeof import("./cycleInvocation");
   const pi = {
     sandbox: ["--ro-bind", "/", "/", "--new-session", "--die-with-parent", "--"],
@@ -10485,16 +10485,23 @@ describe("buildPiArgs", () => {
     assert.throws(() => buildPiArgs({ ...base, model: null }), /no model/);
   });
 
-  it("appends the notice set a Codex cycle carries, the board's only with the board, then the arithmetic notice", () => {
+  it("appends the notice set a Codex cycle carries, the board's only with the board, then the two local notices", () => {
     // The same judgement as `codexPromptPreamble`: no delegation notice for a
     // harness with no sub-agent tool, no rendering notice for a model declared
-    // text-only, no tmpdir notice about Claude's sandbox. The arithmetic notice
-    // is the one addition, measured on a local model alone.
-    assert.equal(piSystemPrompt({}, true), `${codexPromptPreamble(null, true)}\n\n${LOCAL_ARITHMETIC_NOTICE}`);
-    assert.equal(piSystemPrompt({}, false), `${codexPromptPreamble(null, false)}\n\n${LOCAL_ARITHMETIC_NOTICE}`);
-    assert.notEqual(piSystemPrompt({}, true), piSystemPrompt({}, false));
+    // text-only, no tmpdir notice about Claude's sandbox. The arithmetic and
+    // working-directory notices are the additions, each measured on a local
+    // model alone.
+    const workDir = "/workspace/.uf-worktrees/repo-0123456789ab-7";
+    const local = `${LOCAL_ARITHMETIC_NOTICE}\n\n${localWorkDirNotice(workDir)}`;
+    assert.equal(piSystemPrompt({}, true, workDir), `${codexPromptPreamble(null, true)}\n\n${local}`);
+    assert.equal(piSystemPrompt({}, false, workDir), `${codexPromptPreamble(null, false)}\n\n${local}`);
+    assert.notEqual(piSystemPrompt({}, true, workDir), piSystemPrompt({}, false, workDir));
+    // The directory a cycle's `bash` runs in, as given: a notice naming any
+    // other path would send every command somewhere the run does not work.
+    assert.ok(piSystemPrompt({}, false, workDir).includes(`starts in ${workDir},`));
+    assert.ok(!piSystemPrompt({}, false, "/workspace/other").includes(workDir));
     const agent = { name: "reviewer", description: "d", prompt: "Review carefully.", model: null };
-    assert.match(piSystemPrompt({ agent }, false), /^You are working as the agent "reviewer"\.\n\nReview carefully\./);
+    assert.match(piSystemPrompt({ agent }, false, workDir), /^You are working as the agent "reviewer"\.\n\nReview carefully\./);
   });
 });
 

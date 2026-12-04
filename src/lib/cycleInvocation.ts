@@ -1333,6 +1333,42 @@ export const LOCAL_ARITHMETIC_NOTICE =
   "each value says how it was derived.";
 
 /**
+ * What a local cycle is told about where its `bash` commands run.
+ *
+ * Read off this install's sessions on 2026-12-04: 212 of the last eight local
+ * runs' 222 `bash` calls opened with a `cd` into the directory the shell
+ * already starts in, and the habit runs through every Pi session since
+ * 2026-11-29, on two Qwen models, with nothing on the prompt asking for it.
+ * Pi says where a command runs only in a bare `<cwd>` section at the end of
+ * its system prompt and in its tool's "in the current working directory", and
+ * each `bash` call is a new shell, so a model unsure of the first has to
+ * re-assert it every call. A run whose first call opened with a `cd` kept it
+ * up on 91% of the rest, one whose first did not on 65%: it copies itself.
+ *
+ * Names the path rather than pointing at `<cwd>`, because the path is what the
+ * model was typing. The path carries digits, which the standing notices' rule
+ * keeps off the argv of Claude's `--append-system-prompt`; Pi's appended
+ * prompt is a file named on the argv rather than text on it, and Pi's own
+ * `<cwd>` already holds this path.
+ * It is the same text on every cycle of a run, because a session recorded in
+ * another directory is never resumed (`piSessionStanding`), so it moves no
+ * prefix between cycles.
+ *
+ * Whether it lowers the rate is not yet measured. Adding it cost every local
+ * run in flight one mid-conversation system message at the deploy
+ * (`piAppendedPrompt`), so do not reword it for style.
+ *
+ * Exported for the exact-equality test of `piSystemPrompt`.
+ */
+export function localWorkDirNotice(workDir: string): string {
+  return (
+    `Every bash command you run starts in ${workDir}, the directory this run works in, ` +
+    "and in a new shell each time, so a cd lasts only for the command it is part of. " +
+    "Do not open a command with a cd into that directory: the command already runs there."
+  );
+}
+
+/**
  * What a run is told about the operator's board, and only when it has one.
  *
  * **Behavioural rather than descriptive**, which is the whole of why it is worth
@@ -2545,6 +2581,7 @@ export function piCycleDenials(opts: Pick<Parameters<typeof buildArgs>[0], "stac
 export function piSystemPrompt(
   opts: Pick<Parameters<typeof buildArgs>[0], "fileCostNotice" | "agent">,
   taskboard: boolean,
+  workDir: string,
 ): string {
   return [
     opts.agent ? `You are working as the agent "${opts.agent.name}".\n\n${opts.agent.prompt}` : null,
@@ -2552,9 +2589,11 @@ export function piSystemPrompt(
     COMMIT_IDENTITY_NOTICE,
     taskboard ? TASKBOARD_NOTICE : null,
     opts.fileCostNotice?.trim(),
-    // Last, so that the rest is byte for byte the set `codexPromptPreamble`
-    // carries, which is what the test of this function holds it to.
+    // The local notices last, so that the rest is byte for byte the set
+    // `codexPromptPreamble` carries, which is what the test of this function
+    // holds it to.
     LOCAL_ARITHMETIC_NOTICE,
+    localWorkDirNotice(workDir),
   ]
     .filter((notice): notice is string => Boolean(notice?.trim()))
     .join("\n\n");

@@ -10277,7 +10277,7 @@ async function chargeAndBuildCycle(
       model: local.model,
       placeholderToken: LOCAL_TOKEN_PLACEHOLDER,
       mcpToken: taskboard.kind === "pi" ? taskboard.token : null,
-      appendedPrompt: piSystemPrompt(argOptions, taskboard.kind === "pi"),
+      appendedPrompt: piSystemPrompt(argOptions, taskboard.kind === "pi", state.workDir),
       gateRules: piGateRules(piCycleDenials(argOptions)),
       skippedRules: piSkippedRuleNames,
       mgvault: mgvault.kind === "ready" ? { baseUrl: mgvault.baseUrl, resumed: sessionFile !== null } : null,

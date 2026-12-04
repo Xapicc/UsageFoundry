@@ -66,7 +66,11 @@ What was measured about the Pi harness local runs are spawned in (`docs/agent/lo
 
 - **mgvault through the app, 2026-11-30.** On the operator's install, rebuilt with the change, three isolated local runs of one task (`7d643d13` and its two automatic fix rounds) against Splash serving Qwen3.8-27B 4-bit. Each called `mcp__mgvault__search`; the first session holds the project's index and records as a `custom_message`, the project matched from a `.uf-worktrees` slot, and no log line said mgvault was missing. A `read` of a path without its `repo:` prefix was refused by the service and retried with it. Caveat: the prompt asked for the search, so this is not evidence a model reaches for it unasked; no cycle compacted, and no call earned a failure record.
 
+- **Local runs `cd` into the directory their shell already starts in, 2026-12-04.** Read off the 92 sessions in `.pi-local/sessions`, Pi 1.7.0 against Qwen3.8-27B 4-bit and Qwen4-35B-A3B Q4_K_M: in the last eight runs 212 of 222 `bash` calls opened with `cd <dir> &&`, almost always the session header's `cwd`, and every session since 2026-11-29 shows the same habit. Of the 88 sessions with five calls or more, the 74 whose first call opened with a `cd` did so on 91% of later calls on average, the 14 whose first did not on 65% (0% to 99%). 744 calls without a `cd` ran in the header's directory and none failed for being elsewhere. Neither the stored 60 KB system message nor today's task prompts asked for it, and no thinking gave a reason. Three of today's runs also `cd`'d into the operator's checkout (five calls), reading it rather than their branch. Caveat: read off sessions, not a controlled comparison; why the model does it is not established.
+
 ## Not yet verified by hand
+
+- **Whether `localWorkDirNotice` lowers the `cd` rate.** Added on the measurement above, with no run since. To settle: over sessions started after the deploy, the share of `bash` calls opening with a `cd` to the header's `cwd`, against the 91% and 65% above.
 
 - **Whether a local model uses mgvault unasked, and whether it helps.** To settle: the same task twice, the plugin on and off, with no mention of it in the prompt, compared on the review's verdict and the rounds it took.
 
