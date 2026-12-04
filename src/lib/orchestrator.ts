@@ -73,9 +73,9 @@ import {
   evaluateBudget,
   fractionGuardRefusal,
   guardEnding,
+  guardWindowsOf,
   installWindowResumeAt,
   installWindowVerdictForRun,
-  guardWindowsOf,
   normalizePolicy,
   planReadingAgeMs,
   tighterHeadroom,
@@ -12130,6 +12130,10 @@ export async function liveGuardTick(): Promise<void> {
     ]);
     const now = Date.now();
 
+    // Read once for the tick rather than once per run: it is a settings read, and
+    // `installWindowVerdictForRun` answers `null` for an off limit either way.
+    const installWindow = installWindowPolicy();
+
     for (const [id, guard] of pending) {
       // An operator stop may have landed while the scan was running — and so
       // may the end of the cycle this guard was registered for, since the scan
@@ -12168,7 +12172,7 @@ export async function liveGuardTick(): Promise<void> {
       if (!snapshot) continue;
       const installVerdict = installWindowVerdictForRun(
         providerOf(id),
-        installWindowPolicy(),
+        installWindow,
         snapshot,
       );
       if (
