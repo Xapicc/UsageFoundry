@@ -167,6 +167,7 @@ import {
   takeCodexSampleAdvance,
 } from "./codexRollout";
 import { cycleEffort, getLocalSignIn, LOCAL_TOKEN_PLACEHOLDER, type LocalSignIn } from "./localProvider";
+import { piExtensionsForCycle } from "./piExtensions";
 import {
   PI_CYCLE_MARK_ENV,
   PI_DEFAULT_CONTEXT_TOKENS,
@@ -261,6 +262,7 @@ import {
   startupFailureSentence,
   buildPiArgs,
   piCycleDenials,
+  piModeLoadsExtensions,
   PI_GATE_REASONS,
   piSystemPrompt,
   type CycleAdapter,
@@ -8984,7 +8986,7 @@ async function prepareSegment(state: RunState): Promise<Segment> {
     log(
       id,
       signIn
-        ? `This run's work cycles run in Pi inside this install's sandbox and go to ${signIn.baseUrl} as ${run.model ?? signIn.model}, not to Anthropic. Their spend is unknown rather than $0, and the branch cannot land or be delivered until a frontier model's review approves it. Pi carries no Claude Code plugins, hooks or sub-agents, except mgvault's tools and records where its plugin is on. ${
+        ? `This run's work cycles run in Pi inside this install's sandbox and go to ${signIn.baseUrl} as ${run.model ?? signIn.model}, not to Anthropic. Their spend is unknown rather than $0, and the branch cannot land or be delivered until a frontier model's review approves it. Pi carries no Claude Code plugins, hooks or sub-agents, except mgvault's tools and records where its plugin is on; the Pi extensions switched on in Settings load into its cycles that may edit. ${
             signIn.contextTokens === null
               ? `No context window was given at sign-in, so Pi assumes ${PI_DEFAULT_CONTEXT_TOKENS.toLocaleString("en-US")} tokens and compacts against that.`
               : `Pi is told the model's context window is ${signIn.contextTokens.toLocaleString("en-US")} tokens and compacts against that.`
@@ -10272,6 +10274,21 @@ async function chargeAndBuildCycle(
     if (mgvault.kind === "unavailable") {
       log(id, `mgvault not loaded for this cycle — ${mgvault.reason}. This cycle has no knowledge base to search.`);
     }
+    // Per cycle, the plugin list's reason: Settings › Pi extensions reaches a
+    // run in flight at its next cycle. Each one switched on and not loaded is
+    // said on the run's log, because a cycle without an extension looks exactly
+    // like one that never had it.
+    const piExtensions = piExtensionsForCycle();
+    for (const skipped of piExtensions.notLoaded) {
+      log(id, `Pi extension not loaded for this cycle — ${skipped.reason}: ${skipped.path}`);
+    }
+    const extensionsLoad = piModeLoadsExtensions(argOptions.permissionMode);
+    if (!extensionsLoad && piExtensions.load.length > 0) {
+      log(
+        id,
+        `${piExtensions.load.length} Pi extension${piExtensions.load.length === 1 ? "" : "s"} switched on and not loaded for this cycle — a ${argOptions.permissionMode} cycle only reads, and an extension's code could write.`,
+      );
+    }
     piDir = preparePiCycleDir({
       runId: id,
       signIn: local.signIn,
@@ -10292,6 +10309,7 @@ async function chargeAndBuildCycle(
       vault: argOptions.vaultSkill ?? null,
       readsOnly: argOptions.permissionMode === "plan" || argOptions.permissionMode === "default",
       managed,
+      extensions: extensionsLoad ? piExtensions.load : [],
     });
   }
   const args = adapter.buildArgs(argOptions);

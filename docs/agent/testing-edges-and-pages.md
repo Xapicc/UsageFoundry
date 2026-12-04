@@ -40,6 +40,7 @@ Units that are about no test file in the tree:
 | `localLandGate.test.ts` | [harnesses], [local-review] |
 | `localProvider.test.ts` |  |
 | `piCycle.test.ts` |  |
+| `piExtensions.test.ts` |  |
 | `reviewBlock.test.ts` | [local-review] |
 | `sendBackTasks.test.ts` |  |
 | `src/app/api/runs/[id]/agent-cost/route.test.ts` |  |

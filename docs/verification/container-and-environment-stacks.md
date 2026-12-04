@@ -222,12 +222,12 @@
 
 ## Not yet verified by hand
 
-- **Only `archive` has ever run.** `uv-tool` and `npm-global` are in the format
-  and refused by name at parse in this build, so the two verbs that execute a
-  package's install hooks have never been exercised — which is deliberate:
-  `archive` executes nothing at install time, and shipping the other two in the
-  same commit as the carrier would have meant the first thing this mechanism
-  ever did was run a stranger's code.
+- **`uv-tool` has not run through the applier, and `npm-global` only by hand.**
+  `npm-global` installed a local tarball and, with the network, its peers,
+  with the applier run as root in a throwaway container on 2026-12-04
+  ([other-providers-local-pi-extensions.md](other-providers-local-pi-extensions.md));
+  neither verb has run at a boot. To settle: a stack of each in `./stacks` on
+  a test instance, a restart, and the receipts.
 
 - **A stack's `env` has reached the server but not yet an agent.** The write and
   the merge are measured — see *Container and environment* — and what is left is

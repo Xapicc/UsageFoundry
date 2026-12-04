@@ -24,6 +24,7 @@ import { GuardsSection } from "./sections/GuardsSection";
 import { PromptsSection } from "./sections/PromptsSection";
 import { UnattendedSection } from "./sections/UnattendedSection";
 import { TokensSection } from "./sections/TokensSection";
+import { PiExtensionsSection } from "./sections/PiExtensionsSection";
 import { PluginsSection } from "./sections/PluginsSection";
 import { ToolsSection } from "./sections/ToolsSection";
 import { KnowledgeSection } from "./sections/KnowledgeSection";
@@ -663,6 +664,8 @@ export default function SettingsPage() {
       <PluginsSection
         plugins={plugins} pluginsError={pluginsError} pluginBusy={pluginBusy} onToggle={togglePlugin}
       />
+
+      <PiExtensionsSection />
 
       <ToolsSection
         tools={tools} toolsError={toolsError} onAnswered={loadTools}

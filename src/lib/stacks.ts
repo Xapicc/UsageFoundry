@@ -87,6 +87,12 @@ export interface StackReceipt {
   env: Record<string, string>;
   /** The state directories created under `state/<name>`. */
   state: string[];
+  /**
+   * The Pi extensions the install left, each resolved inside `pkg/<name>`, and
+   * the tool names it registers. What Settings › Pi extensions lists and a local
+   * work cycle may load (`piExtensions.ts`); empty on every receipt but `ok`.
+   */
+  piExtensions: PiExtensionEntry[];
   steps: { kind: string; status: "ok" | "failed"; detail: string }[];
   /**
    * On failure, the last 4 KB of the step's stderr and the original byte count.
@@ -99,6 +105,41 @@ export interface StackReceipt {
    * already exported.
    */
   error: { text: string; bytes: number } | null;
+}
+
+/** One Pi extension a receipt records. */
+export interface PiExtensionEntry {
+  /** Absolute, as the applier resolved it. */
+  path: string;
+  tools: string[];
+}
+
+/**
+ * A tool name a receipt may carry for an extension. A copy of
+ * `PI_TOOL_NAME_PATTERN` and `PI_RESERVED_TOOL_NAMES` in
+ * `scripts/apply-stacks.mjs`, held here too because each name becomes an entry
+ * of a local cycle's `--tools`, where a `*` or a comma would grant tools nobody
+ * named and an `mcp__` prefix would change which MCP tools are declared.
+ */
+export const PI_EXTENSION_TOOL_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+const PI_RESERVED_TOOL_NAMES = new Set([
+  "read",
+  "bash",
+  "edit",
+  "write",
+  "grep",
+  "find",
+  "ls",
+  "powershell",
+  "codemode",
+  "tool_search",
+  "list_mcp_resources",
+  "list_mcp_resource_templates",
+  "read_mcp_resource",
+]);
+
+export function isPiExtensionToolName(name: string): boolean {
+  return PI_EXTENSION_TOOL_PATTERN.test(name) && !PI_RESERVED_TOOL_NAMES.has(name) && !name.startsWith("mcp__");
 }
 
 /** A receipt file that could not be turned into a receipt. */
@@ -145,6 +186,9 @@ export function parseReceipt(text: string): StackReceipt | null {
     }
   }
 
+  const piExtensions = piExtensionEntries(record.piExtensions);
+  if (piExtensions === null) return null;
+
   return {
     name: record.name,
     digest: record.digest,
@@ -155,9 +199,31 @@ export function parseReceipt(text: string): StackReceipt | null {
     deny: stringList(record.deny),
     env: stringMap(record.env),
     state: stringList(record.state),
+    piExtensions,
     steps: steps(record.steps),
     error: errorOf(record.error),
   };
+}
+
+/**
+ * A receipt's `piExtensions`, or null when any entry is not one. Refused whole
+ * on `bin`'s grounds: an entry is code every local cycle may load, so half of
+ * one is not drawn as an extension and is not passed to Pi. Absent is none, which
+ * is every receipt an applier from before the field wrote.
+ */
+function piExtensionEntries(value: unknown): PiExtensionEntry[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return null;
+  const out: PiExtensionEntry[] = [];
+  for (const entry of value) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
+    const { path: extensionPath, tools } = entry as Record<string, unknown>;
+    if (typeof extensionPath !== "string" || !path.isAbsolute(extensionPath)) return null;
+    if (!Array.isArray(tools)) return null;
+    if (!tools.every((tool): tool is string => typeof tool === "string" && isPiExtensionToolName(tool))) return null;
+    out.push({ path: extensionPath, tools });
+  }
+  return out;
 }
 
 function stringList(value: unknown): string[] {

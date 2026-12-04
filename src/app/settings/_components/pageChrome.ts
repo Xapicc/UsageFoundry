@@ -22,6 +22,7 @@ const SECTIONS = [
   { id: "unattended", label: "Unattended runs" },
   { id: "tokens", label: "Token use" },
   { id: "plugins", label: "Plugins" },
+  { id: "pi-extensions", label: "Pi extensions" },
   { id: "tools", label: "Tools" },
   { id: "knowledge", label: "Knowledge base" },
   { id: "dreaming", label: "Dreaming" },

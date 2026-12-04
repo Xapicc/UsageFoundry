@@ -142,6 +142,32 @@ describe("parseReceipt — a file written by a script and read by an app", () =>
   });
 });
 
+describe("parseReceipt — piExtensions, which a local work cycle loads", () => {
+  const extension = { path: "/var/lib/uf-stacks/pkg/terraform/lib/node_modules/pi-x", tools: ["x_search"] };
+
+  it("reads the field, and an older applier's receipt without it as none", () => {
+    assert.deepEqual((receipt({ piExtensions: [extension] }) as { piExtensions: unknown })?.piExtensions, [extension]);
+    assert.deepEqual(parseReceipt(JSON.stringify(COMPLETE))?.piExtensions, []);
+  });
+
+  it("refuses the whole receipt over one entry it cannot vouch for", () => {
+    // Each of these would be a path handed to Pi's `-e` or a name added to a
+    // cycle's `--tools` allowlist, where a pattern grants tools nobody named.
+    for (const bad of [
+      "not a list",
+      [{ path: "relative/pi-x", tools: [] }],
+      [{ path: extension.path }],
+      [{ path: extension.path, tools: ["x_*"] }],
+      [{ path: extension.path, tools: ["a,bash"] }],
+      [{ path: extension.path, tools: ["bash"] }],
+      [{ path: extension.path, tools: ["mcp__uf__list_tasks"] }],
+      [null],
+    ]) {
+      assert.equal(receipt({ piExtensions: bad }), null, JSON.stringify(bad));
+    }
+  });
+});
+
 describe("readReceipts — an empty volume and an unreadable one are not the same", () => {
   it("reads nothing and reports no fault when the directory is not there", () => {
     // An install with no stacks. Not a fault, and a fault line here would be on

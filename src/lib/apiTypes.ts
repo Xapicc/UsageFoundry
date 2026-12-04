@@ -4625,6 +4625,28 @@ export interface PluginProblemDTO {
   enabledPath: string | null;
 }
 
+/** One row of Settings › Pi extensions; mirrors `PiExtension` in `piExtensions.ts`. */
+export interface PiExtensionDTO {
+  /** Absolute, as the applier resolved it, and the switch's key. */
+  path: string;
+  /** The stack that installed it. */
+  stack: string;
+  /** What it registers; each is named on a local cycle's `--tools` when it loads. */
+  tools: string[];
+  enabled: boolean;
+}
+
+/** Mirrors `PiExtensionsReport` in `piExtensions.ts`. */
+export interface PiExtensionsReportDTO {
+  extensions: PiExtensionDTO[];
+  /**
+   * Receipts that could not be read, entries refused for pointing out of their
+   * stack, and switched-on extensions no stack records any more — the last with
+   * `enabledPath` set, since such an extension has no row and so no switch.
+   */
+  problems: { message: string; enabledPath: string | null }[];
+}
+
 export interface PluginsReportDTO {
   plugins: PluginDTO[];
   /**
@@ -6323,6 +6345,8 @@ export interface StackReceiptDTO {
   deny: string[];
   env: Record<string, string>;
   state: string[];
+  /** The Pi extensions the install left, resolved, and the tools each registers. */
+  piExtensions: { path: string; tools: string[] }[];
   steps: StackStepDTO[];
   /**
    * The last 4 KB of a failing step's stderr, and how many bytes there were.
