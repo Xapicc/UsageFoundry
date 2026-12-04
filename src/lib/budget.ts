@@ -1604,9 +1604,10 @@ export function evaluateInstallWindowGuard(
       unreadable ??= block(
         "no_ceiling",
         "This install stops at a share of the weekly window, but that window " +
-          "has no reading to measure against: the provider's own utilisation " +
-          "was not available and no weekly ceiling is configured. Set one in " +
-          "Settings, or wait for the provider's reading to come back.",
+          `has no reading to measure against: the provider's own utilisation ` +
+          `was not available and no weekly ceiling is configured. Set one under ` +
+          `${INSTALL_WINDOW_SETTINGS}, or wait for the provider's reading to ` +
+          "come back.",
       );
     }
     if (reading.state === "over") {
@@ -1616,7 +1617,8 @@ export function evaluateInstallWindowGuard(
           `${pct(policy.maxWeeklyFraction)} limit. No new Claude run, review, ` +
           "assist or chat turn will start until it falls back under the limit. " +
           "A rolling weekly window has no reset instant; the total decays as " +
-          "the days behind it age out.",
+          `the days behind it age out. It is set under ${INSTALL_WINDOW_SETTINGS}. ` +
+          `${INSTALL_WINDOW_EXEMPT}`,
       );
     }
   }
@@ -1627,9 +1629,10 @@ export function evaluateInstallWindowGuard(
       unreadable ??= block(
         "no_ceiling",
         "This install stops at a share of the 5-hour window, but that window " +
-          "has no reading to measure against: the provider's own utilisation " +
-          "was not available and no 5-hour ceiling is configured. Set one in " +
-          "Settings, or wait for the provider's reading to come back.",
+          `has no reading to measure against: the provider's own utilisation ` +
+          `was not available and no 5-hour ceiling is configured. Set one under ` +
+          `${INSTALL_WINDOW_SETTINGS}, or wait for the provider's reading to ` +
+          "come back.",
       );
     }
     if (reading.state === "over") {
@@ -1638,7 +1641,8 @@ export function evaluateInstallWindowGuard(
         `The 5-hour window is at ${pct(reading.at)}, at or past this install's ` +
           `${pct(policy.maxSessionFraction)} limit. No new Claude run, review, ` +
           `assist or chat turn will start until then; the next 5-hour window ` +
-          `opens at ${fmtDateTime(session.endsAt)}.`,
+          `opens at ${fmtDateTime(session.endsAt)}. It is set under ` +
+          `${INSTALL_WINDOW_SETTINGS}. ${INSTALL_WINDOW_EXEMPT}`,
       );
     }
   }
@@ -1706,6 +1710,52 @@ export function installWindowVerdictForRun(
   if (installWindowPolicyIsOff(policy)) return null;
   return evaluateInstallWindowGuard(policy, snapshot.session, snapshot.weekly);
 }
+
+/**
+ * The sentence a door shows for a limit it judges, off the reading it already has.
+ *
+ * `installWindowVerdictForRun` with the provider gate and the off check folded
+ * in, which is every creation door's shape: it asks once, with a snapshot it
+ * fetched before an `await`-free call, and shows the sentence or admits. Two
+ * things it does differently from the verdict it wraps, both deliberate and
+ * both silent when wrong:
+ *
+ * **A window with no reading is refused here.** The same posture
+ * `fractionGuardRefusal` takes over a per-run fraction it cannot read, and the
+ * same argument: a creation door is the moment with a person and an error
+ * channel, and admitting past an unreadable window would leave the operator
+ * believing a limit is active. The assist door in `review.ts` does the opposite
+ * and returns `null` on `no_ceiling`, because there is somebody present who can
+ * see the meters and "nothing to compare against" is the answer its own
+ * unconfigured-ceiling case already gave.
+ *
+ * **A `local` or `codex` provider is admitted**, by the provider gate above —
+ * so a door asks it of every block or proposal it is about to create, and the
+ * one it refuses names that block rather than the whole press.
+ */
+export function installWindowDoorRefusal(
+  provider: RunProviderDTO | null,
+  policy: InstallWindowPolicy,
+  reading: Pick<UsageSnapshot, "session" | "weekly">,
+): string | null {
+  const verdict = installWindowVerdictForRun(provider, policy, reading);
+  return verdict === null || verdict.allowed ? null : verdict.reason;
+}
+
+/**
+ * Where the two window limits are set, named inside every sentence about them.
+ *
+ * The group rather than the section, because "Spending limits" is the heading
+ * the two fields sit under and the section's own title ("Default guard set")
+ * says nothing about a limit. `LimitsSection` on that page is *not* where they
+ * are, and sending somebody to it would send them to the ceilings these limits
+ * are measured against.
+ */
+const INSTALL_WINDOW_SETTINGS = "Settings → Default guard set → Spending limits";
+
+/** The exemption every sentence about these limits has to carry, see above. */
+const INSTALL_WINDOW_EXEMPT =
+  "A local or Codex run spends none of it and is never stopped by it.";
 
 /**
  * When a `live-resume` run may look again at an install window refusal, or

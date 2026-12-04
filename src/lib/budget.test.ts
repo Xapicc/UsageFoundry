@@ -14,6 +14,7 @@ import {
   evaluateInstanceBudget,
   installBudgetIsOff,
   evaluateInstallWindowGuard,
+  installWindowDoorRefusal,
   installWindowPolicyIsOff,
   installWindowResumeAt,
   installWindowVerdictForRun,
@@ -1809,6 +1810,66 @@ describe("installWindowVerdictForRun — whose windows this limit measures", () 
     assert.equal(verdict?.allowed, false);
     assert.equal(verdict && !verdict.allowed && verdict.code, "no_ceiling");
     assert.equal(verdict ? enforceableForRun(verdict) : true, false);
+  });
+});
+
+/**
+ * The sentence a door shows, and the two ways a door can get it wrong silently.
+ *
+ * Not decoration over `installWindowVerdictForRun`: the provider gate is what
+ * keeps a local block in a workflow from being refused by a limit over Claude's
+ * windows, and the refusal of an unreadable window is the difference between a
+ * creation door and the assist door — get either wrong and nothing throws, a
+ * press is merely admitted or merely refused, and the operator sees a workflow
+ * that will not start.
+ */
+describe("installWindowDoorRefusal — what a creation door shows", () => {
+  const SESSION_ENDS_AT = 1_700_000_200_000;
+  const windows = (session: number | null, weekly: number | null) => ({
+    session: window(session, SESSION_ENDS_AT),
+    weekly: window(weekly),
+  });
+  const on: InstallWindowPolicy = { maxSessionFraction: 0.6, maxWeeklyFraction: null };
+  const off: InstallWindowPolicy = { maxSessionFraction: null, maxWeeklyFraction: null };
+
+  it("refuses a Claude block and admits a local or Codex one, on the same reading", () => {
+    // The pair the doors are for: one graph, one snapshot, and the answer
+    // differs by the block's provider. A local run writes no Claude transcript,
+    // so a limit over Claude's windows has nothing to say about it — and the
+    // reading every door here holds in hand is Claude's either way, so the only
+    // thing that tells the two apart is the provider the block was built with.
+    const reading = windows(0.9, null);
+    assert.match(installWindowDoorRefusal("claude", on, reading) ?? "", /5-hour window is at 90\.0%/);
+    for (const provider of ["local", "codex"] as const) {
+      assert.equal(installWindowDoorRefusal(provider, on, reading), null, provider);
+    }
+    // A row with no provider recorded is read as Claude, as it is everywhere.
+    assert.notEqual(installWindowDoorRefusal(null, on, reading), null);
+  });
+
+  it("says nothing when the limit is off or the window is under it", () => {
+    assert.equal(installWindowDoorRefusal("claude", off, windows(0.99, 0.99)), null);
+    assert.equal(installWindowDoorRefusal("claude", on, windows(0.5, null)), null);
+  });
+
+  it("refuses a window it cannot read, which is where it parts company with the assists", () => {
+    // `fractionGuardRefusal`'s posture at a door: a limit nobody can measure is
+    // not one that passed, and this is the moment with a person and an error
+    // channel. `review.ts`'s assist door reads the verdict instead and returns
+    // `null` on this code, so a review is not refused for the same shape.
+    const refusal = installWindowDoorRefusal("claude", on, windows(null, null));
+    assert.match(refusal ?? "", /no reading/);
+  });
+
+  it("names where the limit is set, and says local runs are not affected", () => {
+    // Both halves are in the sentence rather than in a tooltip or a doc, because
+    // the reader is a person who has just been refused and is deciding whether
+    // this is a bug. The section named has to be the one the two fields sit in;
+    // `LimitsSection` on that page holds the ceilings these are measured against.
+    const refusal = installWindowDoorRefusal("claude", on, windows(0.9, null)) ?? "";
+    assert.match(refusal, /Settings → Default guard set → Spending limits/);
+    assert.match(refusal, /local or Codex run/);
+    assert.match(refusal, /this install's 60\.0% limit/);
   });
 });
 

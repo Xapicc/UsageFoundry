@@ -2,9 +2,7 @@ import { db } from "./db";
 import {
   INSTALL_WINDOW_MS,
   evaluateInstallBudget,
-  evaluateInstallWindowGuard,
   installBudgetIsOff,
-  installWindowPolicyIsOff,
   normalizeInstallBudget,
   normalizeInstallWindowPolicy,
   spendHeadroom,
@@ -284,6 +282,15 @@ export function installBudgetRefusal(now = Date.now()): string | null {
  * so a local or Codex run — which spends none of it — would be refused by a
  * limit that says nothing about it. Every door that acts on these settings has
  * to hold that line itself, by provider; nothing in here can.
+ *
+ * **And this module holds no reading of the limit, unlike the dollar one's.**
+ * `installSpend` is a table query, so `installBudgetRefusal` can live here;
+ * this limit's figure is `guardFraction` off the usage snapshot, which costs a
+ * transcript scan and at most one HTTP request every five minutes, so each door
+ * fetches the reading it is about to be judged against and hands it to
+ * `installWindowDoorRefusal` in `budget.ts`. An async reader lived here once and
+ * went when the first door arrived: it had no caller, and a second way to read
+ * one limit is a second thing to keep in step.
  */
 export function installWindowPolicy(): InstallWindowPolicy {
   const settings = getSettings();
@@ -291,35 +298,6 @@ export function installWindowPolicy(): InstallWindowPolicy {
     maxSessionFraction: settings.installSessionFractionLimit,
     maxWeeklyFraction: settings.installWeeklyFractionLimit,
   });
-}
-
-/**
- * Whether Claude spending may go on, judged on the subscription's own windows.
- *
- * `null` when the limit is off or both windows are under it, and the sentence
- * otherwise. Asynchronous because the figure it compares is not in a table: it
- * is `guardFraction` off the usage snapshot, which prefers Anthropic's own
- * utilisation over a typed ceiling and so costs a transcript scan and, at most
- * once every five minutes, one HTTP request.
- *
- * **The import of `orchestrator` is dynamic, and that is the whole reason this
- * is not a third line at the bottom of `installSpend`.** `orchestrator.ts`
- * imports this module for `installBudgetReading` and `installBudgetRefusal` —
- * see the header — so a static import running the other way is a cycle, and the
- * one thing either module does at load is register module state. `releaseDependents`
- * is the precedent for the shape.
- */
-export async function installWindowRefusal(): Promise<string | null> {
-  const policy = installWindowPolicy();
-  if (installWindowPolicyIsOff(policy)) return null;
-  const { currentSnapshot } = await import("./orchestrator");
-  const snapshot = await currentSnapshot();
-  const verdict = evaluateInstallWindowGuard(
-    policy,
-    snapshot.session,
-    snapshot.weekly,
-  );
-  return verdict.allowed ? null : verdict.reason;
 }
 
 /** What the dashboard draws: the reading, the limit and what it covers. */
