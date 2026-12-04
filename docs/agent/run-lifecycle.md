@@ -93,7 +93,10 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - There is a fourth ending, the agent asks for it, and it is the only rung of the ladder that is about the task rather than the machine.
 - The sentinel is taught on every prompt but the operator's own, and it is not gated on `endsOnDone`.
 - `continueAfterDone` sends the agent back in after `DONE`, with a different prompt.
-- Second Guessing buys a run one more work cycle to look its own work over, once per run, below every verdict and stop and skipped under `continueAfterDone`.
+- Second Guessing buys a run exactly one more work cycle to look its own work over, and it is off unless the operator turned it on for that run's provider.
+- It is once per run, and the row is what knows: `runs.second_guess` is written before the cycle it pays for opens.
+- Below every verdict and stop, and skipped under `continueAfterDone`, because neither is a claim about work being finished.
+- It extends the cycle cap by at most one, and extends nothing else; every other guard still reads at the top of the next pass.
 - The needs-review rung also takes a cycle that named no token after the run gave back everything it was started for.
 
 ## [A verdict at the cycle boundary, and what it buys](run-lifecycle/verdicts-at-the-boundary.md)
