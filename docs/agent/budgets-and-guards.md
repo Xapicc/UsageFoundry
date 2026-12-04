@@ -62,7 +62,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - The run loop asks it, and asks it by provider.
 - Each enforcement mode does what the per-run guard does.
 - A run ended on either says which limit it was.
-- Five doors ask it, and every one of them asks by provider: the run form, the chat's approval click and `startWorkflow` per block, each off a reading it fetched before its `await`-free call — `createRun` cannot ask, and a refusal at the click leaves every card `pending`; and the assists through `windowRefusal`, which answers `null` to a window it cannot read and keeps the 100% floor for whichever window the operator set no limit for.
+- Five doors ask it, and every one of them asks by provider: the run form, the chat's approval click and `startWorkflow` per block, each off a reading it fetched before its `await`-free call — `createRun` cannot ask, and a refusal at the click leaves every card `pending` — with an orchestrator block judged as Claude whatever its provider says, because its deciding turn is a Claude child; and the assists through `windowRefusal`, which answers `null` to a window it cannot read and keeps the 100% floor for whichever window the operator set no limit for.
 - And the ways a run gets made that deliberately do not ask: the later creators of workflow members, the three put-back doors, the dreaming pass and a chat turn's mid-flight re-check, each bounded one step later.
 - The two Settings fields sit beside the install's dollar limit, in `GuardsSection`'s *Spending limits* group, and every refusal sentence names that path.
 
