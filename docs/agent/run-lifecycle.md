@@ -95,6 +95,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - `continueAfterDone` sends the agent back in after `DONE`, with a different prompt.
 - Second Guessing buys a run exactly one more work cycle to look its own work over, and it is off unless the operator turned it on for that run's provider.
 - It is once per run, and the row is what knows: `runs.second_guess` is written before the cycle it pays for opens.
+- Spending the look is a separate fact from granting it, and it happens when a cycle carries the prompt, not when one opens.
 - Below every verdict and stop, and skipped under `continueAfterDone`, because neither is a claim about work being finished.
 - It extends the cycle cap by at most one, and extends nothing else; every other guard still reads at the top of the next pass.
 - The needs-review rung also takes a cycle that named no token after the run gave back everything it was started for.

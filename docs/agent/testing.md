@@ -75,6 +75,14 @@ The cases in `runWriteOrder.test.ts`, listed under the section above, that pin t
 | `cycleEndingSentence.test.ts` |  |
 | `resumeMissingTranscript.test.ts` | [cycle] |
 
+## [Second Guessing](testing/second-guessing.md)
+
+| Test file | Also in |
+|---|---|
+| `secondGuess.test.ts` |  |
+
+Its other cases are in `orchestrator.test.ts`, and the topic file's paragraphs state their grounds.
+
 ## [Dependency edges: `edgeSatisfied`, the rival pair and the restart-closed case](testing/dependency-edges-and-rivals.md)
 
 Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts` and `workflows.test.ts`; see those files' rows above.
