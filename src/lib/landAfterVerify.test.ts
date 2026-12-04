@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { after, before, beforeEach, describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
+import {
+  dbMod,
+  git,
+  land,
+  landedAt,
+  MOUNT_DIR,
+  mountId,
+  orchestrator,
+  probePath,
+  root,
+  scene,
+  Scene,
+  settings,
+} from "./landAfterVerifyHarness";
 
 /**
  * What `landRun` merges into once the operator's verify command has run.
@@ -23,192 +35,18 @@ import { after, before, beforeEach, describe, it } from "node:test";
  * `land.test.ts` pins it; this file pins that `landRun` asks it at the moment
  * that matters — which no test of the pure function can.
  *
- * Its last two describes are what no status read of the checkout can see: a
- * file it ignores, which git's merge replaced by default, and another git
- * process holding its index lock.
+ * Two of its describes are what no status read of the checkout can see: a file
+ * it ignores, which git's merge replaced by default, and another git process
+ * holding the target's ref lock. `landIndexLock.test.ts` holds the same
+ * collision at the index lock.
  *
  * Its own file, with `DATA_DIR` named before the first import, for
  * `loopMergeOwnership.test.ts`' reason: `config.ts` is read at module load.
  */
-
-let land: typeof import("./land");
-let dbMod: typeof import("./db");
-let settings: typeof import("./settings");
-let orchestrator: typeof import("./orchestrator");
-let root: string;
-let mountId: string;
-
-const MOUNT_DIR = "land-verify-mount";
-
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: "t",
-      GIT_AUTHOR_EMAIL: "t@example.com",
-      GIT_COMMITTER_NAME: "t",
-      GIT_COMMITTER_EMAIL: "t@example.com",
-    },
-  });
-
-/**
- * The verify command. What it does is the first argument: `edit` and `switch`
- * are a person at the operator's checkout, `wait` holds the check open until
- * the test says go, and `mark` only records that it ran.
- */
-const PROBE = `
-const fs = require("node:fs");
-const path = require("node:path");
-const { execFileSync } = require("node:child_process");
-const [mode, dir] = process.argv.slice(2);
-if (mode === "edit") {
-  fs.writeFileSync(path.join(dir, "shared.txt"), "operator edit\\n");
-  fs.writeFileSync(path.join(dir, "other.txt"), "operator unrelated\\n");
-} else if (mode === "switch") {
-  execFileSync("git", ["switch", "-q", "other"], { cwd: dir });
-} else if (mode === "wait" || mode === "inspect") {
-  fs.writeFileSync(path.join(dir, "started"), "");
-  const deadline = Date.now() + 20000;
-  while (!fs.existsSync(path.join(dir, "go"))) {
-    if (Date.now() > deadline) process.exit(3);
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-  }
-  if (mode === "inspect") {
-    // The tree the command was left looking at once the test said go: whether a
-    // merge is open in it, and what the run's file holds.
-    let merging = "no";
-    try {
-      execFileSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { stdio: "ignore" });
-      merging = "yes";
-    } catch {}
-    fs.writeFileSync(
-      path.join(dir, "seen"),
-      JSON.stringify({ shared: fs.readFileSync("shared.txt", "utf8"), merging }),
-    );
-  }
-} else if (mode === "mark") {
-  fs.writeFileSync(path.join(dir, "ran"), "");
-} else if (mode === "record") {
-  // What the check saw: the branch the slot stood on and the file the run's
-  // work changed, read from the command's own working directory.
-  const head = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" });
-  fs.writeFileSync(path.join(dir, "head"), head.trim());
-  fs.writeFileSync(path.join(dir, "shared"), fs.readFileSync("shared.txt", "utf8"));
-}
-`;
-
-const probePath = () => path.join(root, "probe.js");
 const verifyWith = (mode: string, dir: string) =>
   settings.saveSettings({
     landVerifyCommand: `${process.execPath} ${probePath()} ${mode} ${dir}`,
   });
-
-before(async () => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-land-verify-")));
-  // What this app commits — a land's squash or merge, a resolution's merge —
-  // carries the operator's own identity and never one it names
-  // (`missingIdentityLine`), so the suite supplies one rather than borrowing
-  // the machine's, which may have none (audit L56).
-  Object.assign(process.env, {
-    GIT_AUTHOR_NAME: "t",
-    GIT_AUTHOR_EMAIL: "t@example.com",
-    GIT_COMMITTER_NAME: "t",
-    GIT_COMMITTER_EMAIL: "t@example.com",
-  });
-  process.env.DATA_DIR = path.join(root, "data");
-  process.env.CLAUDE_HOME = path.join(root, "claude");
-  process.env.WORKSPACE_ROOT = path.join(root, MOUNT_DIR);
-  process.env.WORKSPACE_ROOTS = "";
-  // Nothing here should reach a spawn of `claude`; one that does fails rather
-  // than bills.
-  process.env.CLAUDE_BIN = path.join(root, "no-such-claude");
-  fs.mkdirSync(path.join(root, MOUNT_DIR), { recursive: true });
-  fs.writeFileSync(probePath(), PROBE);
-
-  const config = await import("./config");
-  assert.equal(
-    config.DATA_DIR,
-    process.env.DATA_DIR,
-    "config was already loaded by another test file in this process — refusing " +
-      "to run against the real database",
-  );
-  mountId = config.WORKSPACE_MOUNTS[0].id;
-  dbMod = await import("./db");
-  land = await import("./land");
-  settings = await import("./settings");
-  orchestrator = await import("./orchestrator");
-  // One run at a time, so a run created during a check stays `queued` behind
-  // the one `parkRun` sits there — holding its slot, as allocation does,
-  // without spawning anything.
-  settings.saveSettings({ maxConcurrentRuns: 1 });
-});
-
-after(() => {
-  const open = (globalThis as { __ufDb?: { close(): void } }).__ufDb;
-  open?.close();
-  fs.rmSync(root, { recursive: true, force: true });
-});
-
-beforeEach(() => {
-  dbMod.db().prepare("DELETE FROM runs").run();
-  settings.saveSettings({ landVerifyCommand: "", landVerifyCommandByRepo: {} });
-});
-
-interface Scene {
-  runId: string;
-  repo: string;
-  slot: string;
-  branch: string;
-  /** `main` before anything was landed. */
-  base: string;
-  /** Where the verify command's `wait` and `mark` signal. */
-  signals: string;
-}
-
-/**
- * A finished isolated run with one commit on its branch, checked out in a slot
- * where `allocateSlotPath` would look for one, and the operator's checkout on
- * `main`, clean. `other` is a second branch there for a person to switch to.
- * `gitignore` goes into the base commit as `.gitignore`.
- */
-function scene(name: string, opts: { gitignore?: string } = {}): Scene {
-  const repo = path.join(root, MOUNT_DIR, name);
-  fs.mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(repo, "shared.txt"), "base\n");
-  fs.writeFileSync(path.join(repo, "other.txt"), "base\n");
-  if (opts.gitignore) fs.writeFileSync(path.join(repo, ".gitignore"), opts.gitignore);
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "base");
-  git(repo, "branch", "other");
-  const base = git(repo, "rev-parse", "main").trim();
-
-  const branch = `uf/${name}`;
-  const slot = path.join(
-    orchestrator.worktreeStore(repo)!,
-    `${orchestrator.repoSlug(repo)}-1`,
-  );
-  git(repo, "worktree", "add", "-q", "-b", branch, slot);
-  fs.writeFileSync(path.join(slot, "shared.txt"), "branch\n");
-  git(slot, "commit", "-qam", "the run's work");
-
-  const runId = `run-${name}`;
-  dbMod
-    .db()
-    .prepare(
-      `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations,
-                         created_at, finished_at, isolation, repo_root, worktree_path,
-                         worktree_branch, worktree_base, worktree_base_branch)
-       VALUES (?, ?, 'do the thing', 'completed', '{}', 1, 1, ?, ?, 'worktree', ?, ?, ?, ?, 'main')`,
-    )
-    .run(runId, repo, Date.now(), Date.now(), repo, slot, branch, base);
-
-  const signals = path.join(root, "signals", name);
-  fs.mkdirSync(signals, { recursive: true });
-  return { runId, repo, slot, branch, base, signals };
-}
 
 /** Whether git can see `branch` in `into`. */
 function contains(repo: string, into: string, branch: string): boolean {
@@ -218,13 +56,6 @@ function contains(repo: string, into: string, branch: string): boolean {
   } catch {
     return false;
   }
-}
-
-function landedAt(runId: string): number | null {
-  const row = dbMod.db().prepare("SELECT landed_at FROM runs WHERE id = ?").get(runId) as {
-    landed_at: number | null;
-  };
-  return row.landed_at;
 }
 
 async function until(file: string): Promise<void> {
@@ -1023,125 +854,10 @@ describe("landRun never overwrites a file the operator's checkout ignores", () =
 });
 
 /**
- * Another git process in the operator's checkout at the moment of the merge:
- * an editor's background `git status`, a terminal, a CLI session. Held for the
- * whole land here, where in life it is held for milliseconds, because what is
- * pinned is what the land says and leaves, not how likely the collision is.
+ * The same collision at the target's ref lock rather than the index's, which a
+ * fast-forward meets as it moves the branch and a squash as it commits.
  */
-describe("landRun into a checkout another git process holds the index lock of", () => {
-  for (const strategy of ["merge", "squash"] as const) {
-    it(`refuses a fast-forward ${strategy} with nothing written, then lands once the lock is gone`, async () => {
-      const s = scene(`index-lock-${strategy}`);
-      const lock = path.join(s.repo, ".git", "index.lock");
-      fs.writeFileSync(lock, "");
-
-      const landed = await land.landRun(s.runId, strategy);
-
-      assert.equal(landed.ok, false, "landed through a held index.lock");
-      const reason = landed.ok ? "" : landed.reason;
-      // The generic "git refused the merge" with git's own first line, before.
-      assert.match(reason, /^Another git process was using your checkout/);
-      assert.ok(reason.includes(`${lock} was left behind`), reason);
-      assert.equal(git(s.repo, "rev-parse", "main").trim(), s.base);
-      assert.equal(fs.existsSync(path.join(s.repo, ".git", "MERGE_HEAD")), false);
-      assert.equal(fs.existsSync(path.join(s.repo, "shared.txt")), true);
-      assert.equal(fs.readFileSync(path.join(s.repo, "shared.txt"), "utf8"), "base\n");
-      assert.equal(landedAt(s.runId), null);
-
-      // "Land again and it should go through" is a claim, so it is checked.
-      fs.rmSync(lock);
-      const again = await land.landRun(s.runId, strategy);
-      assert.equal(again.ok, true, again.ok ? "" : again.reason);
-      assert.equal(fs.readFileSync(path.join(s.repo, "shared.txt"), "utf8"), "branch\n");
-    });
-  }
-
-  it("lands once the lock is let go, without a second press", async () => {
-    // Held for the length of a `git status` on the host rather than for the
-    // whole land: the case the queue met, where each refusal was a failed row.
-    const s = scene("index-lock-passing");
-    const lock = path.join(s.repo, ".git", "index.lock");
-    fs.writeFileSync(lock, "");
-    const release = setTimeout(() => fs.rmSync(lock), 300);
-
-    let landed: Awaited<ReturnType<typeof land.landRun>>;
-    try {
-      landed = await land.landRun(s.runId, "merge");
-    } finally {
-      clearTimeout(release);
-    }
-
-    assert.equal(landed.ok, true, landed.ok ? "" : landed.reason);
-    assert.equal(fs.readFileSync(path.join(s.repo, "shared.txt"), "utf8"), "branch\n");
-    assert.notEqual(landedAt(s.runId), null);
-  });
-
-  it("lands a true merge once the lock is let go, its first abort having met the lock too", async () => {
-    // Under 2.39.5 the merge writes MERGE_HEAD before it meets the lock, and
-    // the abort meets the same lock; that pair, and the row behind it failing
-    // on the MERGE_HEAD left over, was most of what failed in the queue.
-    const s = scene("index-lock-passing-true-merge");
-    fs.writeFileSync(path.join(s.repo, "other.txt"), "main moved\n");
-    git(s.repo, "commit", "-qam", "main moved");
-    const lock = path.join(s.repo, ".git", "index.lock");
-    fs.writeFileSync(lock, "");
-    const release = setTimeout(() => fs.rmSync(lock), 300);
-
-    let landed: Awaited<ReturnType<typeof land.landRun>>;
-    try {
-      landed = await land.landRun(s.runId, "merge");
-    } finally {
-      clearTimeout(release);
-    }
-
-    assert.equal(landed.ok, true, landed.ok ? "" : landed.reason);
-    assert.equal(fs.readFileSync(path.join(s.repo, "shared.txt"), "utf8"), "branch\n");
-    assert.equal(fs.readFileSync(path.join(s.repo, "other.txt"), "utf8"), "main moved\n");
-    assert.equal(fs.existsSync(path.join(s.repo, ".git", "MERGE_HEAD")), false);
-  });
-
-  it("refuses a checkout left mid-merge, and leaves that merge where it was", async () => {
-    // A MERGE_HEAD over a tree that matches HEAD, which is what a land refused
-    // at the lock leaves when its abort meets the lock too. `status
-    // --porcelain` lists nothing for it, so the next land merged into it, met
-    // "You have not concluded your merge", and its own abort took the leftover
-    // out under a card saying the checkout was as it was.
-    const s = scene("left-mid-merge");
-    const mergeHead = path.join(s.repo, ".git", "MERGE_HEAD");
-    fs.writeFileSync(mergeHead, `${s.base}\n`);
-
-    const landed = await land.landRun(s.runId, "merge");
-
-    assert.equal(landed.ok, false, "landed into a checkout mid-merge");
-    assert.match(landed.ok ? "" : landed.reason, /^Your checkout is in the middle of a merge/);
-    assert.equal(fs.existsSync(mergeHead), true, "a merge it did not start was aborted");
-    assert.equal(git(s.repo, "rev-parse", "main").trim(), s.base);
-    assert.equal(landedAt(s.runId), null);
-  });
-
-  it("says a merge left part-way is part-way, rather than that the checkout is as it was", async () => {
-    // Not a fast-forward, so git writes MERGE_HEAD before it finds the lock
-    // taken, and the abort needs the same lock. Before `unwind` asked, the card
-    // said the checkout was as it was over a MERGE_HEAD that the operator's
-    // next commit would have recorded as a merge of work the tree lacks.
-    const s = scene("index-lock-true-merge");
-    fs.writeFileSync(path.join(s.repo, "other.txt"), "main moved\n");
-    git(s.repo, "commit", "-qam", "main moved");
-    const moved = git(s.repo, "rev-parse", "main").trim();
-    fs.writeFileSync(path.join(s.repo, ".git", "index.lock"), "");
-
-    const landed = await land.landRun(s.runId, "merge");
-
-    assert.equal(landed.ok, false);
-    assert.match(
-      landed.ok ? "" : landed.reason,
-      /could not be rolled back, so your checkout may still be mid-merge — run git merge --abort there/,
-    );
-    assert.equal(fs.existsSync(path.join(s.repo, ".git", "MERGE_HEAD")), true);
-    assert.equal(git(s.repo, "rev-parse", "main").trim(), moved);
-    assert.equal(landedAt(s.runId), null);
-  });
-
+describe("landRun into a checkout another git process holds the target's ref lock of", () => {
   it("takes back a fast-forward refused at the target's ref lock, then lands once the lock is gone", async () => {
     // A fast-forward writes the branch's tree into the index and the working
     // tree and moves `main` last, so the lock refuses it with the whole branch

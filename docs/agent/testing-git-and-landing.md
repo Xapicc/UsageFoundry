@@ -23,6 +23,7 @@ This page is the third part of the index at [testing.md](testing.md), which hold
 | Test file | Also in |
 |---|---|
 | `landAfterVerify.test.ts` | [contention] |
+| `landIndexLock.test.ts` | [contention], [harnesses] |
 | `landMovedBranch.test.ts` |  |
 | `landUnwind.test.ts` | [contention] |
 | `landView.test.ts` | [cards] |
@@ -70,7 +71,7 @@ This page is the third part of the index at [testing.md](testing.md), which hold
 
 ## [Another git process in the operator's checkout](testing/landing-contention.md)
 
-Cases in `landAfterVerify.test.ts`, `landUnwind.test.ts`, `land.test.ts` and `mergeQueue.test.ts`, each listed under its own section, that pin what a land does when another git process holds a lock in the checkout.
+Cases in `landAfterVerify.test.ts`, `landIndexLock.test.ts`, `landUnwind.test.ts`, `land.test.ts` and `mergeQueue.test.ts`, each listed under its own section, that pin what a land does when another git process holds a lock in the checkout.
 
 ## [The merge queue](testing/merge-queue.md)
 
@@ -104,3 +105,4 @@ Cases in `landAfterVerify.test.ts`, `landUnwind.test.ts`, `land.test.ts` and `me
 [resolution]: testing/conflict-resolution.md
 [cards]: testing/components-usage-and-run-cards.md
 [land-verify]: testing/land-verify-gate.md
+[harnesses]: testing/test-harnesses.md

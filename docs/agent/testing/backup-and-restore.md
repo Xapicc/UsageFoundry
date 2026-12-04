@@ -4,7 +4,7 @@
 
 Read before adding or editing tests of what `scripts/backup-db.mjs` and `scripts/restore-db.mjs` do when they run. That the image ships them is `deployment.test.ts`'s, in [container-and-deployment.md](container-and-deployment.md).
 
-`backupRestore.test.ts` is the twenty-second of the thirty-eight that are neither a function nor a rendering, and it is the behaviour that pinning cannot reach: it drives those two scripts as an operator does, against a real migrated database with a second connection holding a write transaction open, and compares the restored file against the quiesced source object for object and row for row.
+`backupRestore.test.ts` is the twenty-second of the thirty-eight that are neither a function nor a rendering, and it is the behaviour that pinning cannot reach: it drives those two scripts as an operator does, against a real migrated database with a second connection holding a write transaction open, and compares the restored file against the quiesced source object for object and row for row. The restore half, its refusals and the swap, is `restoreDb.test.ts`, split from it onto `backupRestoreHarness.ts` for the reason in [test-harnesses.md](test-harnesses.md).
 
 Its grounds are that every other check passes on a bad backup — a `cp` of a WAL database opens cleanly, reports `integrity_check ok`, and is silently missing every transaction since the last checkpoint (measured: 25 runs against the snapshot's 386, both files `ok`), and nobody looks at a backup until the volume is already gone.
 

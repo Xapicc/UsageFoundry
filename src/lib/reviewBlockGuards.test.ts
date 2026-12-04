@@ -1,0 +1,343 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  dbMod,
+  orch,
+  reviewRunning,
+  reviewScene,
+  reviewsOf,
+  settledWithin,
+  sleep,
+  SLOW_REVIEW_MS,
+  snapshotHooks,
+  until,
+  workflows,
+} from "./reviewBlockRunHarness";
+
+/**
+ * A review block stopped while it works: by its workflow's halt, by the
+ * install's hold on new work and by its instance's limit. On
+ * `reviewBlockRunHarness.ts`, split from `reviewBlockRun.test.ts` so that
+ * these suites run in a process of their own.
+ */
+function storedInstance(instanceId: string): { status: string; stoppedAt: number | null } {
+  return dbMod
+    .db()
+    .prepare("SELECT status, stopped_at AS stoppedAt FROM workflow_instances WHERE id=?")
+    .get(instanceId) as { status: string; stoppedAt: number | null };
+}
+
+describe("a review block whose workflow is halted", () => {
+  it("starts no fix run for a rejection that lands just after the halt", async () => {
+    // The reviewer answers at once, so the review is over while the block's
+    // poll is still asleep — the gap the halt has to land in.
+    reviewScene("inst-fix", {
+      fixRounds: 1,
+      runs: [{ id: "fix-origin", prompt: "Do it.", branch: "uf/repo-bad" }],
+    });
+    const driving = workflows.startReviewBlock("inst-fix", "r", ["fix-origin"]);
+    await until("the review to be written", () => reviewsOf("fix-origin").length > 0);
+    await until("the review to finish", () => !reviewRunning("fix-origin"));
+    const halt = workflows.stopInstance("inst-fix", { kind: "operator" });
+    assert.ok(halt.ok && halt.report.acted, "the halt closed the door");
+    await settledWithin(driving, 30_000, "startReviewBlock");
+
+    const members = dbMod
+      .db()
+      .prepare("SELECT node_id AS nodeId FROM workflow_instance_runs WHERE instance_id='inst-fix'")
+      .all() as Array<{ nodeId: string }>;
+    assert.deepEqual(members, [], "a fix run was created into the workflow after its halt");
+    assert.equal(workflows.getInstance("inst-fix")!.status, "stopped");
+  });
+
+  it("spawns no reviewer when the halt lands while the review is being prepared", async () => {
+    // Pressed inside `startReview`'s own snapshot read — after the block's
+    // door, which reads one before the branches are seeded, and before the
+    // child would be spawned.
+    reviewScene("inst-gap", {
+      runs: [{ id: "gap-origin", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" }],
+    });
+    let pressed = false;
+    snapshotHooks.during = () => {
+      if (workflows.reviewItemsOf("inst-gap", "r").length === 0) return false;
+      pressed = workflows.stopInstance("inst-gap", { kind: "operator" }).ok;
+      return true;
+    };
+    try {
+      await settledWithin(workflows.startReviewBlock("inst-gap", "r", ["gap-origin"]), 30_000, "startReviewBlock");
+    } finally {
+      snapshotHooks.during = null;
+    }
+    assert.ok(pressed, "the halt landed inside the review's preparation");
+    assert.deepEqual(reviewsOf("gap-origin"), [], "a reviewer was spawned into a stopped workflow");
+    assert.equal(workflows.getInstance("inst-gap")!.status, "stopped");
+  });
+
+  it("stops the reviews still running, and reads stopping until they end", async () => {
+    reviewScene("inst-halt", {
+      runs: [
+        { id: "halt-good", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" },
+        { id: "halt-slow", prompt: "Do it. SLOW-ONE", branch: "uf/repo-bad" },
+      ],
+    });
+    const driving = workflows.startReviewBlock("inst-halt", "r", ["halt-good", "halt-slow"]);
+    await until("the fast review to be approved", () =>
+      workflows.reviewItemsOf("inst-halt", "r").some((i) => i.origin_run_id === "halt-good" && i.status === "approved"));
+    await until("the slow review to be running", () => reviewRunning("halt-slow"));
+
+    workflows.stopInstance("inst-halt", { kind: "operator" });
+    const stoppedAt = storedInstance("inst-halt").stoppedAt!;
+    assert.ok(reviewRunning("halt-slow"), "the slow reviewer is still dying at this point");
+    assert.equal(
+      workflows.getInstance("inst-halt")!.status,
+      "stopping",
+      "the instance reads stopped while a reviewer it started is still running",
+    );
+
+    await settledWithin(driving, 30_000, "startReviewBlock");
+    assert.equal(reviewRunning("halt-slow"), false);
+    const slow = reviewsOf("halt-slow")[0];
+    assert.ok(
+      slow.finished_at! - stoppedAt < SLOW_REVIEW_MS - 500,
+      `the slow reviewer ran on to its own answer ${slow.finished_at! - stoppedAt} ms after the halt`,
+    );
+    assert.equal(workflows.getInstance("inst-halt")!.status, "stopped");
+  });
+
+  it("keeps what its reviews billed in the instance total", async () => {
+    reviewScene("inst-total", {
+      runs: [
+        { id: "total-good", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" },
+        { id: "total-slow", prompt: "Do it. SLOW-ONE", branch: "uf/repo-bad" },
+      ],
+    });
+    const driving = workflows.startReviewBlock("inst-total", "r", ["total-good", "total-slow"]);
+    await until("the fast review to be approved", () =>
+      workflows.reviewItemsOf("inst-total", "r").some((i) => i.origin_run_id === "total-good" && i.status === "approved"));
+    await until("the slow review to be running", () => reviewRunning("total-slow"));
+    workflows.stopInstance("inst-total", { kind: "operator" });
+    await settledWithin(driving, 30_000, "startReviewBlock");
+    await until("the slow review to end", () => !reviewRunning("total-slow"));
+
+    const reviews = [...reviewsOf("total-good"), ...reviewsOf("total-slow")];
+    const billed = reviews.reduce((sum, r) => sum + r.cost_usd, 0);
+    // A review that ended with nothing reported is a gap, not a measured zero.
+    const silent = reviews.filter((r) => r.status === "failed" && r.cost_usd === 0).length;
+    const spend = workflows.instanceSpend("inst-total");
+    assert.ok(billed >= 0.02);
+    assert.equal(spend.spentUSD.toFixed(4), billed.toFixed(4), "the halted block's reviews are missing from the total");
+    assert.equal(spend.unmeasured, silent, "a reviewer killed before it reported reads as a measured $0.00");
+  });
+});
+
+describe("a review block while the install's new work is held", () => {
+  it("spawns no reviewer when the hold lands while the review is being prepared, and reviews on the lift", async () => {
+    // The halt case above with the halt replaced by the hold: pressed inside
+    // `startReview`'s own snapshot read, after `driveReviewItem`'s door asked
+    // `newWorkPaused()` and before the child would be spawned.
+    const settings = await import("./settings");
+    reviewScene("inst-hold-gap", {
+      runs: [{ id: "hold-gap-origin", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" }],
+    });
+    let pressed = false;
+    snapshotHooks.during = () => {
+      if (workflows.reviewItemsOf("inst-hold-gap", "r").length === 0) return false;
+      settings.setNewWorkPaused(true);
+      pressed = true;
+      return true;
+    };
+    const driving = workflows.startReviewBlock("inst-hold-gap", "r", ["hold-gap-origin"]);
+    try {
+      await until("the hold to be pressed", () => pressed);
+      // Long enough for a stub reviewer spawned past the hold to have finished.
+      await sleep(1_500);
+      assert.deepEqual(
+        reviewsOf("hold-gap-origin").map((r) => r.status),
+        [],
+        "a billed reviewer was spawned after the operator held new work",
+      );
+      assert.deepEqual(
+        workflows.reviewItemsOf("inst-hold-gap", "r").map((i) => [i.status, i.note]),
+        [["reviewing", null]],
+        "the branch was set aside over the hold rather than waiting for the lift",
+      );
+    } finally {
+      snapshotHooks.during = null;
+      settings.setNewWorkPaused(false);
+      await settledWithin(driving, 30_000, "startReviewBlock");
+    }
+    assert.deepEqual(
+      workflows.reviewItemsOf("inst-hold-gap", "r").map((i) => [i.status, i.note]),
+      [["approved", null]],
+    );
+    assert.equal(reviewsOf("hold-gap-origin").length, 1, "the lift started the one review");
+  });
+});
+
+describe("a review block and its workflow's limit", () => {
+  it("counts a finished review in the guard figure while the block is still working", async () => {
+    reviewScene("inst-mid", {
+      runs: [
+        { id: "mid-good", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" },
+        { id: "mid-slow", prompt: "Do it. SLOW-ONE", branch: "uf/repo-bad" },
+      ],
+    });
+    const driving = workflows.startReviewBlock("inst-mid", "r", ["mid-good", "mid-slow"]);
+    await until("the fast review to be approved", () =>
+      workflows.reviewItemsOf("inst-mid", "r").some((i) => i.origin_run_id === "mid-good" && i.status === "approved"));
+    const midBlock = workflows.instanceSpend("inst-mid");
+    workflows.stopInstance("inst-mid", { kind: "operator" });
+    await settledWithin(driving, 30_000, "startReviewBlock");
+
+    assert.ok(midBlock.spentGuardUSD >= 0.02, `the guard figure mid-block omits a finished review: ${midBlock.spentGuardUSD}`);
+    assert.equal(midBlock.subjects, 1, "the review block is not counted among what pays");
+  });
+
+  it("is held at its boundary rather than starting billed reviews past the limit", async () => {
+    reviewScene("inst-over", {
+      budget: { maxInstanceCostUSD: 0.01 },
+      runs: [
+        { id: "over-good", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" },
+        { id: "over-spender", prompt: "spent", branch: "uf/repo-good", spent: 1, member: true },
+      ],
+    });
+    await settledWithin(workflows.startReviewBlock("inst-over", "r", ["over-good"]), 30_000, "startReviewBlock");
+
+    assert.deepEqual(reviewsOf("over-good"), [], "a review was started with the workflow $0.99 past its limit");
+    const stored = dbMod
+      .db()
+      .prepare("SELECT status, stop_cause AS cause FROM workflow_instances WHERE id='inst-over'")
+      .get() as { status: string; cause: string };
+    assert.deepEqual(stored, { status: "stopping", cause: "guard" });
+  });
+
+  it("starts no queued review once the reviews it already banked are past the limit", async () => {
+    // One slot, so branches two to four each wait in the queue, and each review
+    // reports $0.02: two reviews put $0.04 on the block against $0.03.
+    const settings = await import("./settings");
+    settings.saveSettings({ maxConcurrentAssists: 1 });
+    const ids = ["queued-a", "queued-b", "queued-c", "queued-d"];
+    try {
+      reviewScene("inst-queued", {
+        budget: { maxInstanceCostUSD: 0.03 },
+        runs: ids.map((id) => ({ id, prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" })),
+      });
+      await settledWithin(workflows.startReviewBlock("inst-queued", "r", ids), 30_000, "startReviewBlock");
+    } finally {
+      settings.saveSettings({ maxConcurrentAssists: 2 });
+    }
+
+    const started = ids.filter((id) => reviewsOf(id).length > 0).length;
+    const total = workflows.instanceSpend("inst-queued").spentUSD;
+    assert.equal(started, 2, `${started} reviews started; $${total.toFixed(2)} against a $0.03 limit`);
+    // A sibling's guard read banks a review its own branch has not polled for
+    // yet, and the branch's poll then finds it banked: once, never twice.
+    const billed = ids.flatMap((id) => reviewsOf(id)).reduce((sum, r) => sum + r.cost_usd, 0);
+    assert.equal(total.toFixed(4), billed.toFixed(4), "a review was banked twice, or not at all");
+    const stored = dbMod
+      .db()
+      .prepare("SELECT status, stop_cause AS cause FROM workflow_instances WHERE id='inst-queued'")
+      .get() as { status: string; cause: string | null };
+    assert.equal(stored.cause, "guard");
+  });
+
+  it("starts one review across two blocks of one instance when a second would cross its limit", async () => {
+    // Two blocks side by side, one assist slot, and a limit the first review's
+    // $0.02 crosses: the second block's branch must find the slot taken and then
+    // the limit spent. Each block's own door cannot see the other's, so both
+    // passed the one free slot and the guard at $0 in the same tick.
+    const settings = await import("./settings");
+    settings.saveSettings({ maxConcurrentAssists: 1 });
+    const ids = ["two-blocks-x", "two-blocks-y"];
+    snapshotHooks.meeting = [];
+    try {
+      reviewScene("inst-two-blocks", {
+        budget: { maxInstanceCostUSD: 0.01 },
+        secondBlock: true,
+        runs: ids.map((id) => ({ id, prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" })),
+      });
+      await Promise.all([
+        settledWithin(workflows.startReviewBlock("inst-two-blocks", "r", [ids[0]]), 30_000, "startReviewBlock r"),
+        settledWithin(workflows.startReviewBlock("inst-two-blocks", "r2", [ids[1]]), 30_000, "startReviewBlock r2"),
+      ]);
+    } finally {
+      snapshotHooks.meeting = null;
+      settings.saveSettings({ maxConcurrentAssists: 2 });
+    }
+
+    const started = ids.filter((id) => reviewsOf(id).length > 0).length;
+    const total = workflows.instanceSpend("inst-two-blocks").spentUSD;
+    assert.equal(started, 1, `${started} reviews started; $${total.toFixed(2)} against a $0.01 limit`);
+    const stored = dbMod
+      .db()
+      .prepare("SELECT status, stop_cause AS cause FROM workflow_instances WHERE id='inst-two-blocks'")
+      .get() as { status: string; cause: string | null };
+    assert.equal(stored.cause, "guard");
+  });
+
+  it("hands its door on to the next branch when one branch's passage through it throws", async () => {
+    // The first branch's guard read throws inside the door, and its branch is
+    // set aside by `startReviewBlock`'s catch. The second is queued behind it at
+    // the door: left waiting on a passage that never settled cleanly, the block
+    // never ends, and nothing says why.
+    reviewScene("inst-door-throw", {
+      budget: { maxInstanceCostUSD: 1 },
+      runs: [
+        { id: "door-throws", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" },
+        { id: "door-after", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" },
+      ],
+    });
+    let thrown = false;
+    snapshotHooks.during = () => {
+      // The block's own read at its start comes before any item is seeded.
+      if (thrown || workflows.reviewItemsOf("inst-door-throw", "r").length === 0) return false;
+      thrown = true;
+      throw new Error("the window could not be read");
+    };
+    try {
+      await settledWithin(
+        workflows.startReviewBlock("inst-door-throw", "r", ["door-throws", "door-after"]),
+        30_000,
+        "startReviewBlock",
+      );
+    } finally {
+      snapshotHooks.during = null;
+    }
+
+    assert.deepEqual(
+      workflows.reviewItemsOf("inst-door-throw", "r").map((i) => [i.origin_run_id, i.status]),
+      [
+        ["door-throws", "set-aside"],
+        ["door-after", "approved"],
+      ],
+    );
+    assert.equal(reviewsOf("door-throws").length, 0);
+    assert.equal(reviewsOf("door-after").length, 1);
+  });
+
+  it("counts a review that has ended before its own branch's poll has noticed", async () => {
+    // What `driveReviewItem` leaves for up to `MERGE_POLL_MS`: the review's row
+    // is `completed`, so its assist slot is free, and the poll that banks it
+    // onto the block has not come round. A guard read in that window — a queued
+    // sibling's, a fix run's cycle boundary — is the one asked here.
+    reviewScene("inst-unbanked", {
+      budget: { maxInstanceCostUSD: 0.03 },
+      runs: [{ id: "unbanked-origin", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" }],
+    });
+    const db = dbMod.db();
+    db.prepare(
+      `INSERT INTO run_reviews (id, run_id, kind, created_at, finished_at, status, cost_usd)
+       VALUES ('rv-unbanked', 'unbanked-origin', 'review', ?, ?, 'completed', 0.05)`,
+    ).run(Date.now(), Date.now());
+    db.prepare(
+      `INSERT INTO workflow_review_items
+         (instance_id, block_id, origin_run_id, run_id, position, round, status, review_id, updated_at)
+       VALUES ('inst-unbanked', 'r', 'unbanked-origin', 'unbanked-origin', 0, 0, 'reviewing', 'rv-unbanked', ?)`,
+    ).run(Date.now());
+
+    const guard = workflows.enforceInstanceBudgetForBlock("inst-unbanked", await orch.currentSnapshot());
+    const spend = workflows.instanceSpend("inst-unbanked");
+    assert.equal(guard?.kind, "halted", `a $0.05 review passed a $0.03 limit: ${JSON.stringify(spend)}`);
+    assert.equal(spend.spentUSD.toFixed(4), "0.0500");
+  });
+});

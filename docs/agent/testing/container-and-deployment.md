@@ -2,7 +2,7 @@
 
 [← testing index](../testing.md)
 
-Read before adding or editing tests of `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` and what the image ships of the backup and restore scripts. What those two scripts do when they run, `backupRestore.test.ts`, is in [backup-and-restore.md](backup-and-restore.md).
+Read before adding or editing tests of `Dockerfile`, `docker-compose.yml`, `docker-entrypoint.sh` and what the image ships of the backup and restore scripts. What those two scripts do when they run, `backupRestore.test.ts` and `restoreDb.test.ts`, is in [backup-and-restore.md](backup-and-restore.md).
 
 `deployment.test.ts` pins `Dockerfile` and `docker-compose.yml` against each other, that the directory compose sets `DATA_DIR` to is `chmod`ed 0700 in the image and reclaimed by the entrypoint on every boot, because `/data` is a *named volume*: Docker copies that directory's mode onto a fresh volume's root and never revisits it, so the mode is the whole of what keeps the database, the settings every guard reads and the server lock away from the children — and an *existing* volume, which is what every deployment with data in it has, keeps the old `node:node 0777` through any number of image pulls.
 

@@ -224,6 +224,7 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 | Test file | Also in |
 |---|---|
 | `loopMergeOwnership.test.ts` |  |
+| `loopMergeTail.test.ts` | [harnesses] |
 | `loopSection.test.ts` | [fleet], [loop-endings] |
 | `workflows.test.ts` | [functions], [pricing], [workflows], [decider], [pick-ups], [cycle], [edges], [loop-board], [loop-endings], [schedule-routes], [refusals], [chat], [delivery], [fleet], [local-review], [merge-queue], [bodies], [queue], [board-mcp], [gates] |
 

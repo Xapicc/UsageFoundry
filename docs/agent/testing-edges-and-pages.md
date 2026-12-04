@@ -50,7 +50,9 @@ Units that are about no test file in the tree:
 |---|---|
 | `localLandGate.test.ts` | [harnesses], [local] |
 | `reviewBlock.test.ts` | [local] |
+| `reviewBlockGuards.test.ts` | [workflows], [harnesses] |
 | `reviewBlockRun.test.ts` | [workflows], [harnesses] |
+| `reviewBlockVerifyFirst.test.ts` | [harnesses] |
 
 ## [A local cycle's prompts after a compaction](testing/local-task.md)
 
@@ -124,6 +126,7 @@ Units that are about no test file in the tree:
 | Test file | Also in |
 |---|---|
 | `loginLimiter.test.ts` |  |
+| `src/app/api/login/limits.test.ts` | [harnesses] |
 
 ## [Container, compose and backups](testing/container-and-deployment.md)
 
@@ -142,6 +145,7 @@ Units that are about no test file in the tree:
 | Test file | Also in |
 |---|---|
 | `backupRestore.test.ts` |  |
+| `restoreDb.test.ts` | [harnesses] |
 
 ## [The knowledge vault reader, vault skill and pointer](testing/knowledge-vault-and-graph.md)
 
