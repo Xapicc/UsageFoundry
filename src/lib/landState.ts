@@ -1986,7 +1986,9 @@ export function taskSubject(run: RunRow): string {
  * not start and threw away `fatal: '<branch>' is already checked out at '<slot>'`,
  * which is the whole answer.
  *
- * Exported for its test. Nothing outside this file calls it.
+ * Exported because three modules beside this one build their refusal sentences
+ * out of it — `landResolve.ts` and `landDelivery.ts` directly, `projects.ts`
+ * through `land.ts`'s re-export, which the tests also import from.
  */
 export function gitFailureLine(stderr: string): string {
   const lines = stderr
