@@ -51,6 +51,15 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - One guard can now be extended, by a bounded count, and nothing else about the terminus rule moves.
 - A number a person typed that is not a number is refused where there is somebody to tell, and "off" is only `null`, `""`, `0` and absent.
 
+## [The install's ceiling on Claude's own windows](budgets-and-guards/install-window-limit.md)
+
+- One install stops spending Claude usage once a window reaches the percentage the operator typed.
+- It is Claude's windows and no others, and nothing below `installBudget.ts` can enforce that.
+- The verdict is pure and the reading is not.
+- It takes the per-run fraction guards' treatment in both directions, and an unreadable window is held behind the one that was read.
+- A value above 100% is refused where there is somebody to tell, and the normalizer stays lenient.
+- Nothing is wired to it yet.
+
 ## [The doors that ask `windowGuardRefusal`, and the ones that do not](budgets-and-guards/window-guard-doors.md)
 
 - Six doors ask `windowGuardRefusal`, and every other way a run is made or put back does not.
