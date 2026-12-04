@@ -4,6 +4,34 @@
 
 ## Verified
 
+- **`npm test` with its temp files on the tmpfs compose now mounts, 2026-12-04.**
+  A throwaway container of the live image under the compose seccomp profile, tini
+  as pid 1, the tmpfs mounted `exec,mode=1777` at `/tmp/uf-test`, uid 1000, 30
+  CPUs, the tree at `ef162af2` plus the uncommitted change. The compiled tests
+  alone: **18.8 s** with temp files on the overlay (the old command line) against
+  **11.1 s** through `scripts/run-tests.mjs`, 6,507 tests and 0 failures both
+  ways. All of `npm test`: 17.7 s on a first build, 13.2 to 13.5 s after, of
+  which the prune and the incremental `tsc` are 1.9 s. Inside bubblewrap with a
+  local cycle's argv shape (`--ro-bind / /`, `--bind-try` of the checkout and of
+  `/tmp`) and `TMPDIR=/tmp/claude-1000` inherited: 13.2 s, 0 failures, and
+  `/proc/self/mountinfo` lists the mount twice there, read-only then writable.
+  With `/tmp` out of that write set the mount reads as read-only and is refused.
+  Caveat: one run of each except where a range is given, and no real work cycle.
+
+- **The launcher beside other runs and after a killed one, 2026-12-04.** Same
+  container, the mount at `size=2g`. Three runs started together on an empty
+  mount all ran in memory, peaked at **588 MB** between them and passed. With
+  427 MB free, three started together: one ran in memory and two printed
+  `426 MB free for 2 runs at 256 MB each` and ran on the disk, all three passing;
+  the version before the reserve, which asked only for 384 MB free, put all three
+  into 394 MB and two ended with 128 and 116 failures on `ENOSPC` while the
+  third hung in `git commit-tree`. A run directory six minutes unstamped was
+  removed by the next run and one four minutes old was left. A `SIGTERM` to the
+  launcher alone ended it with status 1 and no directory; a `SIGKILL` left its
+  directory, 5 MB once the orphaned tests had ended. The mount was empty after
+  every run that ended by itself. Not measured: the 30 s stamp, since no run
+  lasts that long, and more than three runs at once.
+
 - **The standalone build boots and serves**, native SQLite binding included.
 
 - **`npm run build` cannot finish on an agent worktree's virtiofs mount,
@@ -71,6 +99,15 @@
   `docker compose up --build` was run.
 
 ## Not yet verified by hand
+
+- **The tmpfs in the running container, and from inside a Claude cycle's own
+  sandbox.** The measurements above are a throwaway container and a hand-written
+  bubblewrap argv; the Claude CLI builds its own, and that it binds `/tmp` with
+  the mounts below it was read off `writeSet`, not run. Settle after
+  `docker compose up -d` has recreated the container: `docker exec usagefoundry
+  grep ' /tmp/uf-test ' /proc/self/mountinfo` shows a tmpfs without `noexec`,
+  and a work cycle of each provider asked to run `npm test` prints
+  `run-tests: temp files in /tmp/uf-test/r-…` as its first line.
 
 - **`docker compose up --build` after the H3 fix.** The image runs the same
   `next build` and the load-first sweep covers the mechanism, but the image

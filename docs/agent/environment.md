@@ -36,6 +36,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 ## [Memory, heap and process limits](environment/memory-and-process-limits.md)
 
 - `mem_limit` / `memswap_limit` / `pids_limit` / `cpus` in compose exist because memory here is linear in `maxConcurrentRuns` and `maxConcurrentAssists`: every work cycle is a full Claude Code process… (was line 27)
+- The `tmpfs:` at `/tmp/uf-test` is memory inside that limit, and its three options and its place are each load-bearing.
 - `NODE_OPTIONS` states the server's heap ceiling so the term of that arithmetic belonging to this process is a number rather than a property of the host — V8 derives it from the machine's RAM… (was line 28)
 - `MALLOC_MMAP_THRESHOLD_` / `MALLOC_TRIM_THRESHOLD_` sit beside `NODE_OPTIONS` and are the counter-example to it: they are **not** stripped from any child environment, deliberately. (was line 29)
 

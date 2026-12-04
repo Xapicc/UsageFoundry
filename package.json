@@ -12,7 +12,7 @@
     "build": "node scripts/redirect-dist-dir.mjs && next build",
     "start": "NEXT_MANUAL_SIG_HANDLE=1 next start",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/prune-test-build.mjs && tsc -p tsconfig.test.json --incremental && node --test --test-reporter=./scripts/test-reporter.mjs \".test-build/**/*.test.js\"",
+    "test": "node scripts/prune-test-build.mjs && tsc -p tsconfig.test.json --incremental && node scripts/run-tests.mjs",
     "smoke-pages": "node scripts/smoke-pages.mjs"
   },
   "dependencies": {
