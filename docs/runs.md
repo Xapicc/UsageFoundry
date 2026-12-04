@@ -223,6 +223,26 @@ when the agent reports that it cannot get past something. **Needs review** is
 honoured in this mode too, deliberately — the alternative is one more billed
 cycle against the same wall, every cycle, until a limit finally stops it.
 
+### A second look before the run ends
+
+There is one switch per provider — Claude, Codex and local — that is off unless
+you turn it on: when an agent replies `DONE`, the run takes **one more work
+cycle** in which it is asked to look over its own work. It re-reads the task and
+the diff of what it changed, looks for bugs, wrong edge cases, unhandled errors,
+tests that are broken or missing, type errors and documentation the change made
+wrong, runs the typecheck and the tests where there are any, and fixes what it
+finds. It is not allowed to start new features or refactor working code. If it
+finds nothing it says so and the run ends as it would have.
+
+The cycle cap grows by one and by nothing else: every other limit still reads
+before that cycle opens, and if one of them refuses the run ends the way it
+would have. The run gets one second look, ever — picking it back up does not buy
+another — and it is skipped on a run set to *carry on past `DONE`*, which already
+sends the agent back in with the same instruction, and whenever a task check has
+found something missing or you have stopped the run. The text the cycle is sent
+is a setting of its own, and the run's log and its stop reason say when one
+ran.
+
 Stopping a run signals the current work cycle and prevents any further one. If
 the stop lands between cycles there is no process to signal, but the run still
 ends — it is recorded as `stopped`, not as a failure.
