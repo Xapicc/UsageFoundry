@@ -84,7 +84,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - The frames a resumed deferred call writes around its `result` are dropped by name, and only the measured ones.
 - A refused resume of a transcript that is there says the session cannot be resumed, and nothing restarts it (decision 2026-11-09, board task `c3129484`).
 
-## [How a run ends: the terminus, cancellation, DONE, needs-review and verdicts](run-lifecycle/endings.md)
+## [How a run ends: the terminus, cancellation, DONE and needs-review](run-lifecycle/endings.md)
 
 - The UI says "work cycle", the code says "iteration".
 - Every budget rule can be switched off, but the loop must always have a monotone terminus.
@@ -93,10 +93,14 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - There is a fourth ending, the agent asks for it, and it is the only rung of the ladder that is about the task rather than the machine.
 - The sentinel is taught on every prompt but the operator's own, and it is not gated on `endsOnDone`.
 - `continueAfterDone` sends the agent back in after `DONE`, with a different prompt.
+- Second Guessing buys a run one more work cycle to look its own work over, once per run, below every verdict and stop and skipped under `continueAfterDone`.
+- The needs-review rung also takes a cycle that named no token after the run gave back everything it was started for.
+
+## [A verdict at the cycle boundary, and what it buys](run-lifecycle/verdicts-at-the-boundary.md)
+
 - A cycle boundary can now be held open by a verdict, and where that test sits in the ending ladder is the whole of its safety.
 - An operator's Stop also reaches the validation, and the task it leaves is claimed by the stopped run.
 - The cycle a verdict buys carries the evidence, not a scolding, and `nextPrompt` ranks it above both standing prompts and below the operator's own words.
-- The needs-review rung also takes a cycle that named no token after the run gave back everything it was started for.
 
 ## [How a run ended, as a code: `runs.ending_code`](run-lifecycle/ending-code.md)
 
