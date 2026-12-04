@@ -479,6 +479,17 @@ export interface RunRow {
    */
   second_guess: number;
   /**
+   * The prompt for the cycle `second_guess` bought, and null once that cycle
+   * has been handed it.
+   *
+   * On the row rather than in the loop's frame like `pendingPushback`, and the
+   * difference is that a *park* is not a restart: the grant is written at the
+   * boundary and the cycle it pays for is the next pass, so a guard can park the
+   * run in between — and the frame that held the prompt goes with the loop.
+   * `follow_up`'s rule, then: an owed message outlives the segment that owes it.
+   */
+  second_guess_prompt: string | null;
+  /**
    * The start of the earliest work cycle whose boundary never read the task
    * checks' verdicts, because the loop left above it — a park or a guard. The
    * first boundary after the pick-up reads from here rather
@@ -8531,10 +8542,10 @@ interface RunState {
   /**
    * `settings.secondGuessPrompt`, for the cycle Second Guessing just bought.
    *
-   * `pendingPushback`'s terms in every respect — the frame rather than the row,
-   * produced at a boundary and consumed at the very next spawn — and one field
-   * apart because the two can never both be pending: a held boundary never buys
-   * a second guess.
+   * `pendingPushback`'s terms for everything but where it lives: mirrored onto
+   * `runs.second_guess_prompt`, because a park is not a restart and the frame
+   * does not survive one. One field apart from `pendingPushback` because the two
+   * can never both be pending: a held boundary never buys a second guess.
    */
   pendingSecondGuess: string | null;
   /** Whether this segment was given its second-guessing cycle. */
@@ -8701,8 +8712,17 @@ function hydrateRunState(id: string): RunState | null {
    * happened would be delivered into a conversation that has moved on.
    */
   let pendingPushback: string | null = null;
-  /** The cycle Second Guessing bought. `pendingPushback`'s terms. */
-  let pendingSecondGuess: string | null = null;
+  /**
+   * The cycle Second Guessing bought. `pendingPushback`'s terms for everything
+   * but where it is held: on the row, in `second_guess_prompt`, because the one
+   * thing `pendingPushback` survives by *not* surviving does not apply here.
+   * A park is not a restart — the run comes back to the same conversation with
+   * the same session — so an owed message has to outlive the frame that owes
+   * it, `follow_up`'s rule. A grant written here and a prompt dropped here is
+   * the worst of the two: the once-per-run look is spent, the cap is widened by
+   * one, and the cycle it bought is sent the plain continuation instead.
+   */
+  let pendingSecondGuess: string | null = run.second_guess_prompt ?? null;
   // Seeded from the row rather than from nothing, so a run that parks after its
   // second guess and resumes still ends saying one ran: the fact is about the
   // run, and `runs.second_guess` is where that fact lives.
@@ -8898,6 +8918,15 @@ function handBack(state: RunState, m: HandedMessage) {
   state.pendingSecondGuess = m.pendingSecondGuess;
   state.justRetriggered = m.justRetriggered;
   state.handedBack = m;
+  // The second guess goes back on the row beside the frame, for the same reason
+  // `follow_up` does: the cycle that took it did no work, so a park before the
+  // retry's spawn would otherwise resume with the look spent and nothing to show
+  // for it.
+  if (m.pendingSecondGuess !== null) {
+    db()
+      .prepare("UPDATE runs SET second_guess_prompt = ? WHERE id = ?")
+      .run(m.pendingSecondGuess, id);
+  }
   if (m.followUp !== null) {
     db()
       .prepare("UPDATE runs SET follow_up = ?, follow_up_is_note = ? WHERE id = ?")
@@ -9872,7 +9901,12 @@ async function chargeAndBuildCycle(
   // that has already acted on it. Except a cycle that did no work, which
   // delivered nothing and gives `handed` back to its replacement.
   state.pendingPushback = null;
-  state.pendingSecondGuess = null;
+  // Beside it, because the row's copy is the one a park would otherwise resume
+  // from.
+  if (state.pendingSecondGuess !== null) {
+    state.pendingSecondGuess = null;
+    db().prepare("UPDATE runs SET second_guess_prompt = NULL WHERE id = ?").run(id);
+  }
   if (state.followUp !== null) {
     state.followUp = null;
     db()
@@ -11353,11 +11387,16 @@ async function decideCycleOutcome(state: RunState, segment: Segment, guards: Cyc
 
   if (state.reportedDone && !heldBack && !policy.continueAfterDone) {
     if (secondGuess) {
-      // Written before the cycle it pays for opens, `recordValidationCycle`'s
-      // rule: a run picked up after a restart has to meet the limit it was
-      // already under, or the bound resets every time the container does. The
-      // once-per-run half of the rule is this row, not the loop's frame.
-      db().prepare("UPDATE runs SET second_guess = 1 WHERE id = ?").run(id);
+      // Both in one statement, because they are one fact split in two: the
+      // flag is what the cap and the once-per-run rule read, and the prompt is
+      // what the cycle it pays for is sent. Written together before that cycle
+      // opens, `recordValidationCycle`'s rule: a run picked up after a restart
+      // has to meet the limit it was already under, or the bound resets every
+      // time the container does. The once-per-run half of the rule is this row,
+      // not the loop's frame — and so is the prompt, for the park's sake.
+      db()
+        .prepare("UPDATE runs SET second_guess = 1, second_guess_prompt = ? WHERE id = ?")
+        .run(segment.settings.secondGuessPrompt, id);
       state.pendingSecondGuess = segment.settings.secondGuessPrompt;
       state.secondGuessRan = true;
       log(
@@ -13379,6 +13418,13 @@ export function reopenRun(
       // pick-up of the operator who came to answer it. A pick-up stays the
       // fresh segment it has always been, and `reopened_at` is what keeps it
       // one: a check the ending did not wait for began before it.
+      //
+      // `second_guess_prompt` is **not** cleared here, unlike everything else in
+      // this statement. It is not a park's carry that a fresh segment would be
+      // reading stale: it is a promise the run was given and never spent, and
+      // `secondGuessRan`'s hydration reads its absence as "that cycle opened".
+      // Nulling it here would leave `second_guess` set with nothing owed and tell
+      // every later ending of this run that a look happened which never did.
       `UPDATE runs SET status=?, queued_at=?, budget=?, max_iterations=?, follow_up=?,
          follow_up_is_note=?, reopened_at=?,
          started_at=NULL, finished_at=NULL, exit_code=NULL, stop_reason=NULL,

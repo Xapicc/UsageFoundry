@@ -2998,6 +2998,17 @@ function migrate(db: Database.Database) {
   // run its second guess back.
   addColumn(db, "runs", "second_guess", "INTEGER NOT NULL DEFAULT 0");
 
+  // The prompt for the cycle `second_guess` bought, and the difference between
+  // a second guess that has been *delivered* and one that has only been
+  // granted. The grant is written at the boundary and the cycle it pays for is
+  // the next pass, so a guard can park the run in between — and a park tears
+  // down the loop's frame, where the prompt lived. Held here instead, on the
+  // row and cleared when the cycle is charged, exactly as `follow_up` is: an
+  // owed message has to outlive the segment that owes it, or the run resumes
+  // on the plain continuation prompt with its once-per-run look already spent
+  // and nothing to show for it.
+  addColumn(db, "runs", "second_guess_prompt", "TEXT");
+
   // The taskboard: one board across every mount, holding units of work that a
   // chat turn, an orchestrator block or a work cycle can read and write.
   //

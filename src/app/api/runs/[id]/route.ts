@@ -68,7 +68,16 @@ export async function GET(req: Request, ctx: Ctx) {
 
   // The two git-directory columns go out as one parsed field: the baseline is
   // only ever compared against, and the page needs when and where it was read.
-  const { git_dir_baseline: _gitDirBaseline, git_dir_report: _gitDirReport, ...row } = run;
+  //
+  // `second_guess_prompt` stays here: it is the loop's own held prompt for the
+  // run's next cycle, and no reader on any page draws it. `second_guess` beside
+  // it does go out — one bit, and the page's cycle figures add it into the cap.
+  const {
+    git_dir_baseline: _gitDirBaseline,
+    git_dir_report: _gitDirReport,
+    second_guess_prompt: _secondGuessPrompt,
+    ...row
+  } = run;
 
   return NextResponse.json({
     run: {
