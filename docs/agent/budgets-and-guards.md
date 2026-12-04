@@ -56,13 +56,14 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - One install stops spending Claude usage once a window reaches the percentage the operator typed.
 - It is Claude's windows and no others, and nothing below `installBudget.ts` can enforce that.
 - The verdict is pure and the reading is not.
+- There is no reading of this limit in `installBudget.ts`, and that is the shape rather than an omission: every door fetches the reading and asks `installWindowDoorRefusal`.
 - It takes the per-run fraction guards' treatment in both directions, and an unreadable window is held behind the one that was read.
 - A value above 100% is refused where there is somebody to tell, and the normalizer stays lenient.
 - The run loop asks it, and asks it by provider.
 - Each enforcement mode does what the per-run guard does.
 - A run ended on either says which limit it was.
-- Five doors ask it, each by provider: the run form, the chat's approval click and `startWorkflow` per block, all off a reading they fetched before their `await`-free call — `createRun` cannot ask, and the later creators of workflow members still do not.
-- The assists reach it through `windowRefusal`, which answers `null` to a window it cannot read and keeps a chat card `pending` under either window.
+- Five doors ask it, and every one of them asks by provider: the run form, the chat's approval click and `startWorkflow` per block, each off a reading it fetched before its `await`-free call — `createRun` cannot ask, and a refusal at the click leaves every card `pending`.
+- And the ways a run gets made that deliberately do not ask: the later creators of workflow members, the two bulk pick-ups, the dreaming pass and a chat turn's mid-flight re-check, each bounded one step later.
 - The two Settings fields sit beside the install's dollar limit, in `GuardsSection`'s *Spending limits* group, and every refusal sentence names that path.
 
 ## [The doors that ask `windowGuardRefusal`, and the ones that do not](budgets-and-guards/window-guard-doors.md)
@@ -70,3 +71,4 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - Six doors ask `windowGuardRefusal`, and every other way a run is made or put back does not.
 - A workflow's press of Run (`POST /api/workflows/[id]/run`, and a schedule's fire, through `startWorkflow`) is the sixth, and asks of every block the graph can create.
 - The later creators of workflow members do not ask, on purpose, and record instead.
+- A door that asks the install's ceiling on Claude's windows asks it beside these, and not instead of them; the two lists have to move together.
