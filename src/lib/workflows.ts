@@ -2561,17 +2561,30 @@ export function startWorkflow(
     );
     if (unread) return { ok: false, reason: `“${node.name}”: ${unread}` };
 
-    // And the install's own ceiling on Claude's windows, which is a wider limit
-    // than the block's budget and is asked before it. Per block rather than once
-    // for the graph, and that is the whole of the Claude-only rule: the reading
-    // in hand is Claude's whichever block is being planned, so the only thing
-    // that can tell a Claude block from a `local` or a `codex` one is the
-    // provider on it, and a local block in the same graph has to be admitted while
-    // its Claude neighbour is refused. A window with no reading refuses here for
-    // the same reason it does at every other creation door — see
+    // And the install's own ceiling on Claude's windows, a wider limit than the
+    // block's budget and asked after it, off the same reading. Per block rather
+    // than once for the graph, and that is the whole of the Claude-only rule: the
+    // reading in hand is Claude's whichever block is being planned, so the only
+    // thing that can tell a Claude block from a `local` or a `codex` one is the
+    // provider on it, and a local *run* block in the same graph has to be admitted
+    // while its Claude neighbour is refused. A window with no reading refuses here
+    // for the same reason it does at every other creation door — see
     // `installWindowDoorRefusal`.
+    //
+    // **An orchestrator block is judged as Claude whatever its provider says.**
+    // The provider on it names where the runs it *emits* go, and this press
+    // creates no run for it — what the press buys is the turn that decides what
+    // to emit, and that turn is a `CLAUDE_BIN` child for every provider
+    // (`runOrchestratorChild`, whose prompt is what tells a local block's planner
+    // its runs are not Claude's). So a `local` orchestrator block spends Claude
+    // usage the moment it starts, and `startBlockTurn` refuses it on this limit
+    // anyway: `windowRefusal` there is deliberately not put through the provider
+    // gate. Admitting it here would therefore be the one outcome this door exists
+    // to prevent — the press answers ok, an instance row exists, and the block is
+    // settled `failed` an hour later — and a schedule repeats that on every fire
+    // with nobody present to read it.
     const overWindow = installWindowDoorRefusal(
-      ready.input.provider ?? null,
+      node.kind === "orchestrator" ? null : (ready.input.provider ?? null),
       windowPolicy,
       { session: snapshot.session, weekly: snapshot.weekly },
     );

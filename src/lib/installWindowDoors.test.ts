@@ -239,6 +239,29 @@ describe("a press of Run under the install's window limit", () => {
     assert.equal(count("runs"), 1);
   });
 
+  it("refuses a local orchestrator block, whose deciding turn is Claude's", async () => {
+    // The provider on an orchestrator block names where the runs it *emits* go,
+    // not what decides them: the deciding turn is a `CLAUDE_BIN` child for every
+    // provider, and `startBlockTurn` refuses it on this limit regardless. Admitting
+    // it here would buy an instance row and a block settled `failed` an hour later,
+    // which is the outcome this door exists to prevent — and a schedule repeats it
+    // on every fire with nobody there to read it. The `local` *run* block above is
+    // the control: same provider, admitted, because it spawns no Claude child.
+    const id = workflowOf("Local orchestrator", [
+      block("O", "orchestrator", { provider: "local", fanOut: 2 }),
+    ]);
+
+    const refused = workflows.startWorkflow(id, await readingOverTheLimit());
+    assert.equal(refused.ok, false);
+    const reason = refused.ok ? "" : refused.reason;
+    // The window's sentence and not another refusal of the block's: a fan-out the
+    // fixture got wrong would name the same block.
+    assert.match(reason, /“Do O”/);
+    assert.match(reason, /5-hour window is at 90\.0%/);
+    assert.equal(count("runs"), 0);
+    assert.equal(count("workflow_instances"), 0);
+  });
+
   it("admits a Claude press the moment the limit is off, on the same reading", async () => {
     // The other direction, because a limit that cannot be lifted looks exactly
     // like a limit that is working.
