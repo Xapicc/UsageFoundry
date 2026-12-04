@@ -70,7 +70,7 @@ What was measured about the Pi harness local runs are spawned in (`docs/agent/lo
 
 ## Not yet verified by hand
 
-- **Whether `localWorkDirNotice` lowers the `cd` rate.** Added on the measurement above, with no run since. To settle: over sessions started after the deploy, the share of `bash` calls opening with a `cd` to the header's `cwd`, against the 91% and 65% above.
+- **Whether `localWorkDirNotice` lowers the `cd` rate on another model.** It did not on three Qwen4-35B-A3B runs ([other-providers-local-pi-sessions.md](other-providers-local-pi-sessions.md)). To settle: over sessions of another model started after the deploy, the share of `bash` calls opening with a `cd` to the header's `cwd`, against the 91% and 65% above.
 
 - **Whether a local model uses mgvault unasked, and whether it helps.** To settle: the same task twice, the plugin on and off, with no mention of it in the prompt, compared on the review's verdict and the rounds it took.
 
