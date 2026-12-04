@@ -31,7 +31,7 @@ import { getTask } from "./tasks";
 import { listOperatorAndRunComments } from "./taskComments";
 import { localRunsOnBranch } from "./localProvider";
 import { agentEnvironment, stackGrants } from "./stacks";
-import { cycleEnvPins } from "./cycleInvocation";
+import { cycleEnvPins, STDERR_TAIL_LIMIT } from "./cycleInvocation";
 import {
   currentSnapshot,
   cycleReadBoundary,
@@ -1734,7 +1734,14 @@ async function spawnAssistWith(id: string, req: SpawnedAssist, env: NodeJS.Proce
       pending += c;
       drain(true);
     });
-    child.stderr.on("data", (c: string) => (stderr += c.slice(0, 4_096)));
+    child.stderr.on("data", (c: string) => {
+      // The tail, bounded as a whole: `parseReviewOutput` reads its last three
+      // lines when the child left no `result` object, so a chunk's head kept in
+      // place of its end drops the reason, and a child that warns for the whole
+      // of a review is a row error as long as it. The same fix `chat.ts`'s turn
+      // carries.
+      stderr = (stderr + c).slice(-STDERR_TAIL_LIMIT);
+    });
 
     let timedOut = false;
     const limitMs = assistTimeoutMs(kind);
