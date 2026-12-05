@@ -43,7 +43,10 @@ import { describe, it } from "node:test";
  * hard-codes 34, or ten, or five: each case lifts the claim from the prose with
  * a regex and compares it against a measurement of the tree, so the only way to
  * clear a failure is to correct the sentence a reader will act on. Editing the
- * assertion instead fixes nothing, and the messages say so.
+ * assertion instead fixes nothing, and the messages say so. The one exception is
+ * the size cap at the bottom, which that rule cannot reach: `CLAUDE.md` says
+ * "about 20 KB" rather than a figure, so its number is a named constant with the
+ * sentence quoted above it and the reason for the figure beside it.
  *
  * What is deliberately not pinned: claims about intent, claims about *kinds*
  * rather than counts, and readings that carry their own date.
@@ -885,10 +888,10 @@ describe("the size of the files under docs/agent/ and docs/verification/", () =>
   // on 2026-12-03 measured the cap at 20,480 bytes, 20 KiB, the figure the audit
   // counted, and that is the number this holds — "about 20 KB" read as 20 KiB
   // rather than 20,000, which is what leaves the four files measured between the
-  // two on 2026-12-03 alone rather than split. Three more had gone past it by the
-  // end of that day, which is the case's whole argument: the cap is a sentence
-  // until a case holds it, and the next paragraph in any topic file tips one over
-  // without throwing, failing to typecheck, or reading wrong to anyone.
+  // two on 2026-12-03 alone rather than split. Three more were past it by
+  // 2026-12-05, which is the case's whole argument: the cap is a sentence until a
+  // case holds it, and the next paragraph in any topic file tips one over without
+  // throwing, failing to typecheck, or reading wrong to anyone.
   const MAX_DOC_BYTES = 20 * 1024;
 
   // The index files are inside the walk rather than beside it, for the same
