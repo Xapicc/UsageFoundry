@@ -1,6 +1,6 @@
 # Workflow pick-ups
 
-[← testing index](../testing.md)
+[← testing index](../testing-workflows-and-loops.md)
 
 Read before adding or editing tests of `pickUpsOf` or of a door it offers (`retryOrchestratorBlock`, `retryMergeBlock`, `retryDeliverBlock`, `leaveRunBehind`, `resumeLoop`) in `src/lib/workflows.ts`; the deliver one's cases are in [delivery.md](delivery.md).
 

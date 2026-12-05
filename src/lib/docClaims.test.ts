@@ -15,7 +15,10 @@ import { describe, it } from "node:test";
  * documents quote and which is held against the code character for character.
  * And one property of every `file.ts:NNN` citation in those documents, in
  * `docs/verification/` and in the comments under `src/`: that the line it
- * names is inside the file it names.
+ * names is inside the file it names. And one size, which is the only number
+ * here not read out of a document: that no file under `docs/agent/` or
+ * `docs/verification/` grows past the cap `CLAUDE.md`'s `## Docs` section
+ * sets, because eight did before anything measured them.
  *
  * Not pure functions, and they earn a place here on the grounds the rest of
  * this suite exists for: the failure is silent. A claim decays the moment
@@ -40,7 +43,10 @@ import { describe, it } from "node:test";
  * hard-codes 34, or ten, or five: each case lifts the claim from the prose with
  * a regex and compares it against a measurement of the tree, so the only way to
  * clear a failure is to correct the sentence a reader will act on. Editing the
- * assertion instead fixes nothing, and the messages say so.
+ * assertion instead fixes nothing, and the messages say so. The one exception is
+ * the size cap at the bottom, which that rule cannot reach: `CLAUDE.md` says
+ * "about 20 KB" rather than a figure, so its number is a named constant with the
+ * sentence quoted above it and the reason for the figure beside it.
  *
  * What is deliberately not pinned: claims about intent, claims about *kinds*
  * rather than counts, and readings that carry their own date.
@@ -602,6 +608,7 @@ describe("docs/agent/testing's \"Also in\" cells", () => {
     "docs/agent/testing.md",
     "docs/agent/testing-git-and-landing.md",
     "docs/agent/testing-edges-and-pages.md",
+    "docs/agent/testing-workflows-and-loops.md",
   ];
   const rowPattern = /^\| `([^`]+)` \| ([^|]*) \|$/;
   const labelPattern = /^\[([^\]]+)\]: (testing\/\S+\.md)$/;
@@ -870,6 +877,79 @@ describe("the guard's one-line definition in docs/agent/budgets-and-guards and m
       );
     });
   }
+});
+
+describe("the size of the files under docs/agent/ and docs/verification/", () => {
+  // `CLAUDE.md`'s `## Docs` section says: "No file under `docs/agent/` or
+  // `docs/verification/` should grow past about 20 KB, because an agent sent to
+  // one reads all of it, and the change that pushes one over splits it the same
+  // way." Nothing held it, and the change that splits one over is a change
+  // somebody has to remember to make: the run that split the eight files past it
+  // on 2026-12-03 measured the cap at 20,480 bytes, 20 KiB, the figure the audit
+  // counted, and that is the number this holds — "about 20 KB" read as 20 KiB
+  // rather than 20,000, which is what leaves the four files measured between the
+  // two on 2026-12-03 alone rather than split. Three more were past it by
+  // 2026-12-05, which is the case's whole argument: the cap is a sentence until a
+  // case holds it, and the next paragraph in any topic file tips one over without
+  // throwing, failing to typecheck, or reading wrong to anyone.
+  const MAX_DOC_BYTES = 20 * 1024;
+
+  // The index files are inside the walk rather than beside it, for the same
+  // reason the cap covers the topic files: `docs/agent/security.md` and
+  // `docs/verification.md` are read in full by an editor of what they index, so a
+  // paragraph added to one costs that reader the same amount. The second page of
+  // the verification index is in it for the reason it exists.
+  const CAPPED_DIRS = ["docs/agent", "docs/verification"];
+  const INDEX_PAGE = /^verification(?:-.+)?\.md$/;
+  const SHAPES = [
+    /^docs\/agent\/[^/]+\.md$/,
+    /^docs\/agent\/[^/]+\/[^/]+\.md$/,
+    /^docs\/verification\/[^/]+\.md$/,
+    /^docs\/verification(?:-.+)?\.md$/,
+  ];
+
+  it("holds every one of them to the cap, so the next paragraph cannot tip one over", () => {
+    const walked: string[] = [];
+    const walk = (rel: string) => {
+      for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+        const child = path.posix.join(rel, entry.name);
+        if (entry.isDirectory()) walk(child);
+        else if (entry.name.endsWith(".md")) walked.push(child);
+      }
+    };
+    for (const dir of CAPPED_DIRS) walk(dir);
+    for (const name of fs.readdirSync(path.join(root, "docs"))) {
+      if (INDEX_PAGE.test(name)) walked.push(path.posix.join("docs", name));
+    }
+
+    // A walk that finds nothing passes, so each of the four shapes the cap covers
+    // has to hold something.
+    for (const shape of SHAPES) {
+      assert.ok(
+        walked.some((rel) => shape.test(rel)),
+        `${shape} matches no file under the repository, so this walk is not reading what \`CLAUDE.md\`'s \`## Docs\` section caps. If a directory moved or an index was renamed, point this case at the new path.`,
+      );
+    }
+
+    const over = walked
+      .map((rel) => ({ rel, size: fs.statSync(path.join(root, rel)).size }))
+      .filter(({ size }) => size > MAX_DOC_BYTES)
+      .sort((left, right) => right.size - left.size);
+
+    assert.deepEqual(
+      over.map(({ rel }) => rel),
+      [],
+      [
+        "These files are past the cap `CLAUDE.md`'s `## Docs` section sets:",
+        ...over.map(({ rel, size }) => `  ${rel} — ${size} bytes, ${size - MAX_DOC_BYTES} over`),
+        "  Split each along a real seam into a new topic file beside it, and add the",
+        "  new file's line to the index that holds its parent's. `CLAUDE.md`'s `## Docs`",
+        "  section describes that change, and it is how the eight files past the cap",
+        "  before this case were split. Do not raise the cap: an agent sent to one of",
+        "  these files reads all of it, which is the reason the cap exists.",
+      ].join("\n"),
+    );
+  });
 });
 
 describe("file:line citations in CLAUDE.md, docs/agent, docs/verification and src/ comments", () => {

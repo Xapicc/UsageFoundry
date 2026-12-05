@@ -1,6 +1,6 @@
 # Workflow canvas ordering and page formatting
 
-[← testing index](../testing.md)
+[← testing index](../testing-workflows-and-loops.md)
 
 Read before adding or editing tests of `canvasGraph.ts`' section ordering and `format.ts`' pass and schedule drawing. The tests of a workflow instance's status, halt and boot reconcile are in [workflow-instances.md](workflow-instances.md), and those of its schedules and routes in [workflow-schedules-and-routes.md](workflow-schedules-and-routes.md).
 

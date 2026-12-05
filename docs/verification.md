@@ -76,7 +76,8 @@ measurement under *Verified* and cut the item down to what is still open.
 | Security and sandboxing | [verification-security-and-sandboxing.md](verification-security-and-sandboxing.md) — the second page of this table: every file filed under security and sandboxing, from the CLI's sandbox to the rechecks of a link planted while a step awaited |
 | Container and environment | [container-and-environment-resources.md](verification/container-and-environment-resources.md) — memory, CPU, cgroup limits, OOM and the (removed) filter launcher |
 | Container and environment | [container-and-environment-stacks.md](verification/container-and-environment-stacks.md) — the stacks carrier, its installs, receipts and invocation counts |
-| Container and environment | [container-and-environment-deployment.md](verification/container-and-environment-deployment.md) — the image, network, volumes, backup and health |
+| Container and environment | [container-and-environment-deployment.md](verification/container-and-environment-deployment.md) — the image, network, volumes and health |
+| Container and environment | [container-backup-restore-and-data-volume.md](verification/container-backup-restore-and-data-volume.md) — backup, restore, snapshots and the data volume |
 | Build and release | [build-and-release.md](verification/build-and-release.md) |
 | Interface | [interface-ascii-skin.md](verification/interface-ascii-skin.md) — the ascii skin |
 | Interface | [interface-styles.md](verification/interface-styles.md) — buttons, contrast, colour and legacy CSS |
@@ -84,6 +85,7 @@ measurement under *Verified* and cut the item down to what is still open.
 | Interface | [interface-narrow-viewports.md](verification/interface-narrow-viewports.md) — pages at 390px, layout sweeps and smoke-pages |
 | Interface | [interface-canvases.md](verification/interface-canvases.md) — the graph canvases, touched map and replay |
 | Interface | [interface-pages-and-api.md](verification/interface-pages-and-api.md) — pages, panels and API payloads |
+| Interface | [interface-dashboard-and-telemetry.md](verification/interface-dashboard-and-telemetry.md) — the dashboard's top row, its waiting line and the live-telemetry card |
 | Interface | [interface-window-meter-band.md](verification/interface-window-meter-band.md) — what a screen reader is told the hatched guard band on a window meter is |
 | Interface | [interface-smoke-pages.md](verification/interface-smoke-pages.md) — what `npm run smoke-pages` has drawn of the dashboard's states |
 | Interface | [interface-run-pages.md](verification/interface-run-pages.md) — the runs list and its Fleet card, the run inspector, granted cycles and `/runs/live` |

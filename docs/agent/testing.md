@@ -5,7 +5,7 @@
 > whose violation is silent — nothing throws, nothing fails to typecheck.
 > **Read before editing any src/**/*.test.ts, or when deciding whether a change needs one.**
 
-This page is the index. The bar every test is held to comes first, each of its paragraphs listed by its lead claim and held in `testing/the-bar.md`; then one section per topic file under `testing/`, each with a table of the test files whose grounds that file holds and an "Also in" cell citing the other topic files that hold grounds for the test by name (the rule is in the intro of [testing-edges-and-pages.md](testing-edges-and-pages.md)). Read the bar, then the one topic file your change touches. The sections from git and landing to conflict resolution are on a second page, [testing-git-and-landing.md](testing-git-and-landing.md), and those from the stream parsers to the TokenEconomizer on a third, [testing-edges-and-pages.md](testing-edges-and-pages.md), because this one outgrew the size every other doc keeps to.
+This page is the index. The bar every test is held to comes first, each of its paragraphs listed by its lead claim and held in `testing/the-bar.md`; then one section per topic file under `testing/`, each with a table of the test files whose grounds that file holds and an "Also in" cell citing the other topic files that hold grounds for the test by name (the rule is in the intro of [testing-edges-and-pages.md](testing-edges-and-pages.md)). Read the bar, then the one topic file your change touches. The sections from git and landing to conflict resolution are on a second page, [testing-git-and-landing.md](testing-git-and-landing.md), those from the stream parsers to the TokenEconomizer on a third, [testing-edges-and-pages.md](testing-edges-and-pages.md), and the workflow and loop sections that sat here on a fourth, [testing-workflows-and-loops.md](testing-workflows-and-loops.md), because this one outgrew the size every other doc keeps to.
 
 ## [The bar](testing/the-bar.md)
 
@@ -192,69 +192,9 @@ Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts`
 | `contextReading.test.ts` |  |
 | `contextSamples.test.ts` |  |
 
-## [Workflow instances, blocks and schedules](testing/workflow-instances.md)
+## [Workflow instances, blocks, loops and schedules](testing-workflows-and-loops.md)
 
-| Test file | Also in |
-|---|---|
-| `bootBlocks.test.ts` | [harnesses], [pick-ups] |
-| `src/app/api/workflows/dto.test.ts` |  |
-| `haltedMembers.test.ts` |  |
-| `instanceReading.test.ts` |  |
-| `instanceSentences.test.ts` |  |
-| `runWorkflowOrigin.test.ts` |  |
-
-## [Workflow schedules, Duplicate and the workflow routes](testing/workflow-schedules-and-routes.md)
-
-| Test file | Also in |
-|---|---|
-| `scheduleFire.test.ts` |  |
-| `schedulePut.test.ts` |  |
-| `src/app/api/workflows/[id]/route.test.ts` |  |
-| `src/app/api/workflows/[id]/run/route.test.ts` |  |
-| `src/app/api/workflows/[id]/schedule/route.test.ts` |  |
-
-## [Workflow canvas ordering and page formatting](testing/workflow-canvas-and-formatting.md)
-
-| Test file | Also in |
-|---|---|
-| `canvasGraph.test.ts` |  |
-| `format.test.ts` | [tasks], [sign-in] |
-
-## [Gate blocks](testing/workflow-gates.md)
-
-| Test file | Also in |
-|---|---|
-| `gateBlock.test.ts` |  |
-
-## [Workflow pick-ups](testing/workflow-pick-ups.md)
-
-| Test file | Also in |
-|---|---|
-| `orchestratorPickUp.test.ts` |  |
-| `orchestratorTurnRetry.test.ts` |  |
-
-## [Loop blocks and their passes](testing/workflow-loops.md)
-
-| Test file | Also in |
-|---|---|
-| `loopMergeOwnership.test.ts` |  |
-| `loopMergeTail.test.ts` | [harnesses] |
-| `loopSection.test.ts` | [fleet], [loop-endings] |
-| `workflows.test.ts` | [functions], [pricing], [workflows], [decider], [pick-ups], [cycle], [edges], [loop-board], [loop-endings], [schedule-routes], [refusals], [chat], [delivery], [fleet], [local-review], [merge-queue], [bodies], [queue], [board-mcp], [gates] |
-
-Units that are about no test file in the tree:
-
-- Deliberately **not** tested: `STATUS_TONE`, `GLYPH` and `describeRun`, where the compiler is the test and a rendering earns one only when it pins something a reader would act on that is wrong in a …
-
-## [A loop's board condition](testing/workflow-loop-board.md)
-
-| Test file | Also in |
-|---|---|
-| `loopBoardCount.test.ts` |  |
-
-## [How a loop is picked up, fails and ends](testing/workflow-loop-endings.md)
-
-Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its own section, that pin how a loop is picked up again, fails at its boundary or before it has a pass, and ends or settles inside its own release.
+Workflow instances and their blocks and routes, gate blocks, pick-ups, loop blocks and their passes, a loop's board condition, and how a loop is picked up, fails and ends: their sections, with their tables, are in [testing-workflows-and-loops.md](testing-workflows-and-loops.md).
 
 ## [Chat turns, threads and the request helpers](testing/chat-turns-and-threads.md)
 

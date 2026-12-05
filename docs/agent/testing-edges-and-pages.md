@@ -197,12 +197,10 @@ Units that are about no test file in the tree:
 | `gitDirRead.test.ts` |  |
 | `RunGitDirNotice.test.tsx` |  |
 
-## [Components: Meter, the ascii skin, Markdown and the UI kit](testing/components-meter-markdown-and-kit.md)
+## [Components: Meter, Markdown and the UI kit](testing/components-meter-markdown-and-kit.md)
 
 | Test file | Also in |
 |---|---|
-| `AsciiBar.test.tsx` |  |
-| `AsciiFrame.test.tsx` |  |
 | `Disclosure.test.tsx` |  |
 | `LimitField.test.tsx` |  |
 | `ListView.test.tsx` |  |
@@ -211,6 +209,13 @@ Units that are about no test file in the tree:
 | `Meter.test.tsx` |  |
 | `RenderFailure.test.tsx` |  |
 | `Table.test.tsx` |  |
+
+## [Components: the ascii skin](testing/components-ascii-skin.md)
+
+| Test file | Also in |
+|---|---|
+| `AsciiBar.test.tsx` |  |
+| `AsciiFrame.test.tsx` |  |
 
 ## [Components: usage, context and run cards](testing/components-usage-and-run-cards.md)
 

@@ -1,6 +1,6 @@
 # Gate blocks
 
-[← testing index](../testing.md)
+[← testing index](../testing-workflows-and-loops.md)
 
 Read before adding or editing a test of a workflow gate: `holdGate`, `continueGate`, `gateContinueRefusal` and the gate arms of `planInstanceStep`, `bootBlockPlan` and `reconcileBlocksOnBoot` in `src/lib/workflows.ts`.
 

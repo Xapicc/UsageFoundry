@@ -121,10 +121,13 @@ This page is the second part of the index at [security.md](security.md), which s
 
 - A monitor must not be handed the credential that starts agents. (was line 27)
 - `src/middleware.ts` runs in the **edge runtime**: it reads `process.env.UF_AUTH_TOKEN` directly and must not import `lib/config` (which pulls in `node:os`/`node:path`). (was line 28)
-- `/api/login` is the one unauthenticated write surface here, so it is where the limit on guessing the master token lives. (was line 30)
-- A bearer is a guess at the same secret, and is charged like one.
 - The session cookie is a handle, and the master token is what it is deliberately not. (was line 31)
 - `/api/operator/mcp` is gated rather than exempted, and grants nothing a bearer does not already hold.
+
+## [The budgets that bound guessing the master token](security/token-guessing-budgets.md)
+
+- `/api/login` is the one unauthenticated write surface here, so it is where the limit on guessing the master token lives. (was line 30)
+- A bearer is a guess at the same secret, and is charged like one.
 
 ## [An operator session's wait on its runs](security/operator-run-waits.md)
 

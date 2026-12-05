@@ -1,6 +1,6 @@
 # Loop blocks and their passes
 
-[← testing index](../testing.md)
+[← testing index](../testing-workflows-and-loops.md)
 
 Read before adding or editing tests of loop blocks: `planLoopPass`, `passMemberId`, `loopSection`, loop merge ownership and `normalizeWorkflowInput`'s loop refusals in `workflows.ts`. A loop's board condition — `loopBoardCount`, `planLoopPass`'s board cases and the condition's own refusals — is [workflow-loop-board.md](workflow-loop-board.md). How a loop is picked up, fails at its boundary and ends — the left-behind waiver and the `loopSection.test.ts` cases for a loop that cannot decide, fails before it has a pass or settles inside its own release — is [workflow-loop-endings.md](workflow-loop-endings.md).
 
