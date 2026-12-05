@@ -388,9 +388,22 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
   }
 
   if ("defaultPermissionMode" in body) {
-    const allowed = ["default", "acceptEdits", "bypassPermissions", "plan"];
     const v = textField("defaultPermissionMode");
-    if (allowed.includes(v)) patch.defaultPermissionMode = v as Settings["defaultPermissionMode"];
+    // Refused rather than dropped. The branch had no `else`, so a mode this
+    // route does not know answered 200 and the setting kept the value it
+    // already had — and the settings page writes back what it shows, so a
+    // mistyped mode read as saved and then came back on every later Save.
+    // `PERMISSION_MODES` rather than a copy of the list: it is the one the
+    // flag is narrowed against, and the sentence has to name what that is.
+    if ((PERMISSION_MODES as readonly string[]).includes(v)) {
+      patch.defaultPermissionMode = v as Settings["defaultPermissionMode"];
+    } else {
+      throw new FieldRefusal(
+        `"defaultPermissionMode" has to be one of ${PERMISSION_MODES.map((mode) =>
+          JSON.stringify(mode),
+        ).join(", ")}; got ${JSON.stringify(v)}.`,
+      );
+    }
   }
 
   // Ahead of `defaultModel`, and read back by it below, because one Save
@@ -905,7 +918,14 @@ async function applySettingsPut(body: Record<string, unknown>): Promise<Response
 
   if ("landStrategy" in body) {
     const v = textField("landStrategy");
+    // `defaultPermissionMode`'s rule and its reason: the branch had no `else`,
+    // so a strategy this route does not know answered 200 having stored
+    // nothing, and the next Save wrote the value the page was still showing.
     if (v === "merge" || v === "squash") patch.landStrategy = v;
+    else
+      throw new FieldRefusal(
+        `"landStrategy" has to be one of "merge", "squash"; got ${JSON.stringify(v)}.`,
+      );
   }
 
   if ("killProcessGroup" in body) {

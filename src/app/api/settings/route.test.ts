@@ -1067,3 +1067,39 @@ describe("PUT /api/settings with a value of the wrong type or a key that is no s
     assert.equal(res.status, 200, `the page's own Save was refused: ${answer.error}`);
   });
 });
+
+// The right type and no allowed value, which the WRONG_TYPES table above cannot
+// reach: both branches narrowed with an `if` and no `else`, so the key was
+// accepted and the patch simply left the field out. The answer was 200, the
+// stored setting kept its old value, and the Settings page then wrote the value
+// it was still showing back on the next Save — a `defaultPermissionMode: "nope"`
+// is a mode that decides what a run may do without doing anything at all.
+describe("PUT /api/settings with a value that is no allowed one", () => {
+  const OUT_OF_RANGE: { key: "defaultPermissionMode" | "landStrategy"; value: string }[] = [
+    { key: "defaultPermissionMode", value: "nope" },
+    { key: "defaultPermissionMode", value: "ACCEPT_EDITS" },
+    { key: "defaultPermissionMode", value: "" },
+    { key: "landStrategy", value: "rebase" },
+    { key: "landStrategy", value: "MERGE" },
+    { key: "landStrategy", value: "" },
+  ];
+
+  for (const { key, value } of OUT_OF_RANGE) {
+    test(`refuses ${key}=${JSON.stringify(value)} and stores nothing`, async () => {
+      const { PUT } = await import("./route");
+      const before = await read();
+      const res = await PUT(
+        new Request("http://localhost/api/settings", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ [key]: value }),
+        }),
+      );
+      const answer = (await res.json()) as { error?: string };
+      assert.equal(res.status, 400, `${key}=${JSON.stringify(value)} was accepted`);
+      // The refusal names the field and the set it has to be one of.
+      assert.match(String(answer.error), new RegExp(`"${key}" has to be one of `));
+      assert.deepEqual(await read(), before, "a refused value changed what is stored");
+    });
+  }
+});
