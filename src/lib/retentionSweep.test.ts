@@ -308,7 +308,14 @@ describe("the retention sweeper's ownership", () => {
     );
 
     retention.startRetentionSweeper();
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // The event sweep sits behind `runRetentionSweep`'s await of the holdout
+    // export, so the rows go some ticks after `startRetentionSweeper` returns.
+    // Waited for on the count itself rather than a length that only holds on a
+    // machine as idle as the one this was measured on.
+    const deadline = Date.now() + 5_000;
+    while (eventCount("not-ours") > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     assert.equal(eventCount("not-ours"), 0, "the owner's own sweep did not run");
   });
 });
