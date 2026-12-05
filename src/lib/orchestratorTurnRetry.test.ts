@@ -546,7 +546,7 @@ describe("a deciding turn that set tasks aside or called the work complete", () 
     workflows.settleBlockTurn(id, "o", FAILED, 0);
 
     assert.equal(block(id).status, "emitted", "a recorded decision is not a failed turn");
-    await sleep(300);
+    await graceForAnUnwantedTurn();
     assert.equal(calls(), 0, "and not a turn to buy again");
     assert.notEqual(block(id).plan_notes, null);
   });
