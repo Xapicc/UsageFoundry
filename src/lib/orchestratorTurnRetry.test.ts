@@ -335,7 +335,7 @@ describe("an orchestrator block whose deciding turn failed", () => {
     // The dying child's turn is banked as one that never reported, and that
     // write is the evidence its ending was read.
     await until("the stopped turn was read", () => block(id).cost_unreported === 1);
-    await sleep(300);
+    await graceForAnUnwantedTurn();
 
     assert.equal(calls(), 1, "a halt's dying child is not a failed turn to retry");
     assert.equal(block(id).status, "failed");
