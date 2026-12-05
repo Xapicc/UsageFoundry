@@ -207,8 +207,10 @@ describe("a review block whose workflow is halted", () => {
     // A land's or a delivery's check, holding the slot as `verifyInSlot` does.
     const release = orch.holdSlot(late);
     assert.ok(release, "the slot was free to hold");
-    // `verifyRunBranch` refuses a borrowed slot before it reaches `runVerify`, so
-    // a call counted here is a command that really ran in a checkout.
+    // The run's checkout stands on another branch, so the command would go through
+    // `verifyOnSwitchedSlot`, which cannot borrow a slot a check already holds:
+    // it answers `busy` there, before `runVerify` is reached. A call counted below
+    // is therefore a command that really ran in a checkout.
     const realRunVerify = landGate.runVerify;
     let calls = 0;
     (landGate as { runVerify: typeof realRunVerify }).runVerify = (cwd, raw, deps = {}) => {
@@ -289,7 +291,8 @@ describe("a review block whose workflow is halted", () => {
     );
     // The two below hold either way and say only that the case reached the
     // moment: the block cannot settle before its reviewer ends, and what keeps the
-    // reviewer's exit off the item is the `!open()` after the `review_id` write.
+    // reviewer's exit off the item is the `!open()` after it has settled, the one
+    // immediately before `createRun`.
     assert.equal(reviewRunning("signal-origin"), false, "the reviewer was still running when the block settled");
     assert.deepEqual(
       workflows.reviewItemsOf("inst-signal", "r").map((i) => [i.status, i.note]),
@@ -331,7 +334,9 @@ describe("a review block whose workflow is halted", () => {
     );
     // The same statement `haltBlocks` runs for a block whose kind is `review` and
     // whose status is `thinking`, guarded on that status so the write below is
-    // known to have closed one rather than nothing.
+    // known to have closed one rather than nothing. The workflow's name is read
+    // off the instance rather than spelled out, because the sentence is only the
+    // halt's if it is.
     const closed = dbMod
       .db()
       .prepare(
@@ -340,7 +345,10 @@ describe("a review block whose workflow is halted", () => {
       )
       .run(
         Date.now(),
-        `${workflows.haltCause({ kind: "operator" }, "Reviewed inst-halt-fix")} while it was reviewing branches.`,
+        `${workflows.haltCause(
+          { kind: "operator" },
+          workflows.getInstance("inst-halt-fix")!.workflowName,
+        )} while it was reviewing branches.`,
       );
     assert.equal(closed.changes, 1, "the block was not `thinking`, so nothing below was closed as a halt would");
 
