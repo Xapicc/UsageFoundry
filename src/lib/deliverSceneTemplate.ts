@@ -5,12 +5,11 @@ type Git = (cwd: string, ...args: string[]) => string;
 
 /**
  * What a scene starts from: a repository on `main` with one base commit, and an
- * empty bare repository to push it to. The Deliver test files take both, and the
- * other callers — `landResolverRechecksHarness.ts`, which pushes the base, and
- * `runTrailers.test.ts`, `slotLinkBeforeSpawn.test.ts` and `gitDirRead.test.ts`,
- * which pass `null` for the remote — take only the base, or the base and the
- * remote; their doors read the index differently, so the re-read below is theirs
- * to think about.
+ * empty bare repository to push it to. The Deliver test files take both, and so
+ * does `landResolverRechecksHarness.ts`; `runTrailers.test.ts`,
+ * `slotLinkBeforeSpawn.test.ts` and `gitDirRead.test.ts` pass `null` for the
+ * remote and keep only the base. Their doors read the index differently, so the
+ * re-read below is theirs to think about.
  * Both are built once per distinct set of base files and copied after that,
  * because the init, add, commit and rev-parse a scene used to run were most of
  * its git processes, and the suite's cost is those processes under load.
