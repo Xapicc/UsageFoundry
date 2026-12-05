@@ -3876,6 +3876,10 @@ function unregisteredSlotContents(slotPath: string): string | null {
   try {
     names = fs.readdirSync(slotPath);
   } catch (err) {
+    // ENOENT is the ordinary case — the slot was allocated and never made, or
+    // was removed with its registration — and reads as nothing standing there.
+    // Anything else is a directory this cannot look into, which counts as one.
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     return `It could not be listed (${err instanceof Error ? err.message : String(err)})`;
   }
   if (names.length === 0) return null;
