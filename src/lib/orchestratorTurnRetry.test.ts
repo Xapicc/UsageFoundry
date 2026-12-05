@@ -381,7 +381,7 @@ describe("an orchestrator block whose deciding turn failed", () => {
 
     assert.equal(block(id).status, "failed");
     assert.match(block(id).notes ?? "", /It tried to emit runs and was refused/);
-    await sleep(300);
+    await graceForAnUnwantedTurn();
     assert.equal(calls(), 0, "nothing was spawned");
 
     // The same ending without the refusal is started again, so the case above is
