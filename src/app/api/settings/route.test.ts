@@ -1074,7 +1074,7 @@ describe("PUT /api/settings with a value of the wrong type or a key that is no s
 // stored setting kept its old value, and the Settings page then wrote the value
 // it was still showing back on the next Save — a `defaultPermissionMode: "nope"`
 // is a mode that decides what a run may do without doing anything at all.
-describe("PUT /api/settings with a value that is no allowed one", () => {
+describe("PUT /api/settings with a value that is not an allowed one", () => {
   const OUT_OF_RANGE: { key: "defaultPermissionMode" | "landStrategy"; value: string }[] = [
     { key: "defaultPermissionMode", value: "nope" },
     { key: "defaultPermissionMode", value: "ACCEPT_EDITS" },

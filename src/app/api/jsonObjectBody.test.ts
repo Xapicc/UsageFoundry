@@ -286,7 +286,6 @@ test("PATCH /api/tasks/[id] refuses a title that is not a string and leaves the 
 });
 
 // `String()` read `["squash"]` as "squash", the strategy that picks a git command.
-// `String()` read `["squash"]` as "squash", the strategy that picks a git command.
 test("POST /api/branches/queue refuses a strategy that is not a string", async () => {
   const { POST } = await import("./branches/queue/route");
   const body = JSON.stringify({ runIds: [runId], strategy: ["squash"] });
@@ -338,6 +337,9 @@ test("POST /api/branches/queue still refuses an empty or absent runIds", async (
     assert.match(String(reply.error), /No branches were selected\./);
   }
 });
+
+// The twin the queue fix left alone: `String(["squash"])` is "squash", so the
+// array passed the two-literal narrowing and picked the git command.
 test("POST /api/runs/[id]/land refuses a strategy that is not a string", async () => {
   const { POST } = await import("./runs/[id]/land/route");
   const body = JSON.stringify({ strategy: ["squash"] });
