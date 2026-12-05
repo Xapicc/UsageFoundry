@@ -10,6 +10,7 @@ import {
   orch,
   repoRoot,
   retuneReviewPoll,
+  reviewMod,
   reviewPoll,
   reviewRunning,
   reviewScene,
@@ -119,7 +120,10 @@ describe("a review block whose workflow is halted", () => {
     // "no longer wanted by the time it could start", which is not busy, not
     // held and not a review already running — so without the question after the
     // refusal the branch is set aside with that sentence as the reason a model
-    // could not review it, and no model was asked.
+    // could not review it, and no model was asked. Its own scene rather than one
+    // more assertion on `inst-gap`'s, so that the check this pins has a case
+    // named for it: `inst-gap` asks whether a reviewer was spawned, this asks
+    // what the branch was left holding.
     reviewScene("inst-gap-wording", {
       runs: [{ id: "gap-wording-origin", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" }],
     });
@@ -240,11 +244,72 @@ describe("a review block whose workflow is halted", () => {
     );
   });
 
+  it("signals the reviewer a halt lands between the door and the review_id write", async () => {
+    // The gap the halt's own sweep cannot cover. `stopInstance` signals a
+    // running reviewer through `runningReviewsOf`, which joins on the item's
+    // `review_id`, so a reviewer whose id is not on the item yet is invisible to
+    // it — and the question after that write is the only thing that signals it.
+    // Left alone the reviewer runs on to its answer under a workflow already
+    // reading stopped: it billed money and reported a verdict to a block that
+    // had been closed.
+    reviewScene("inst-signal", {
+      runs: [{ id: "signal-origin", prompt: "Do it. SLOW-ONE", branch: "uf/repo-bad" }],
+    });
+    // The one place a case can put a halt in that turn: after `startAssist` has
+    // written the reviewer's row and spawned its child, and before the caller
+    // writes `review_id`. Pressed on the module object, `orch.currentSnapshot`'s
+    // and `landGate.runVerify`'s way, because under the test build's CommonJS
+    // emit `workflows.ts` calls `startReview` through it.
+    const realStartReview = reviewMod.startReview;
+    let halted = false;
+    (reviewMod as { startReview: typeof realStartReview }).startReview = async (runId, opts) => {
+      const started = await realStartReview(runId, opts);
+      const outcome = workflows.stopInstance("inst-signal", { kind: "operator" });
+      halted = outcome.ok && outcome.report.acted;
+      return started;
+    };
+    try {
+      await settledWithin(
+        workflows.startReviewBlock("inst-signal", "r", ["signal-origin"]),
+        30_000,
+        "startReviewBlock",
+      );
+    } finally {
+      (reviewMod as { startReview: typeof realStartReview }).startReview = realStartReview;
+    }
+    assert.ok(halted, "the halt did not land in the turn after the review started");
+    const stoppedAt = storedInstance("inst-signal").stoppedAt!;
+    assert.equal(reviewRunning("signal-origin"), false, "the reviewer was never signalled");
+    const [review] = reviewsOf("signal-origin");
+    // The stub answers by itself after `SLOW_REVIEW_MS`, so a reviewer that was
+    // not signalled finishes close to that and this fails on the arithmetic.
+    assert.ok(
+      review.finished_at! - stoppedAt < SLOW_REVIEW_MS - 500,
+      `the reviewer ran on to its own answer ${review.finished_at! - stoppedAt} ms after the halt`,
+    );
+    assert.deepEqual(
+      workflows.reviewItemsOf("inst-signal", "r").map((i) => [i.status, i.note]),
+      [["reviewing", null]],
+      "the signalled reviewer's exit was read as a verdict on a halted block",
+    );
+  });
+
   it("stops waiting for its fix run the moment the block is closed under it", async () => {
     // A fix run this case never ends, and the block's row closed as a halt
     // writes it. Nothing stops that run here — no walk, no signal — so the wait
     // has no other way out, and a block left polling one holds the review block
     // open against a workflow that reads stopped.
+    //
+    // A simulation of the halt rather than one: a real `stopInstance` walks the
+    // instance's runs and ends a `queued` fix run, so it cannot leave the state
+    // this question exists for, and `reviewStillOpen` reads only the block row
+    // and the shutdown flag. That is the judgement call — the row is written the
+    // way a halt writes it, not by pressing Stop — and it is the reason this case
+    // can pin the check at all.
+    //
+    // The fix run is left `queued` and never ended. Nothing promotes it only
+    // because the harness sets `maxConcurrentRuns: 0`, so a case that raises that
+    // would be spawning a real run from a closed block.
     branchWithCheck("uf/halt-fix", "console.error('FAIL a.test.ts');\nprocess.exitCode = 1;\n");
     const slot = slotOn("halt-fix", "uf/halt-fix");
     reviewScene("inst-halt-fix", {

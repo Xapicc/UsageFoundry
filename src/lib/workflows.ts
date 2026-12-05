@@ -7541,6 +7541,8 @@ async function settleReviewByCommand(
     // not a verdict on the branch. It ends within `VERIFY_TIMEOUT_MS`, and a
     // halt or a shutdown ends this wait at the same check as every other.
     while (outcome.busy) {
+      // The question before the wait is masked by the one after it — a halt
+      // landing in `pause()` is caught there, and no case can separate them.
       if (!reviewStillOpen(instanceId, blockId)) return;
       await pause();
       if (!reviewStillOpen(instanceId, blockId)) return;
@@ -7891,10 +7893,10 @@ async function driveReviewItem(
     }
     updateReviewItem(instanceId, blockId, originRunId, { review_id: started.id });
     // A halt in the turn between the gate and the line above found no
-    // `review_id` to signal, so it is signalled here instead. No case pins it,
-    // and none can: `startAssist` is synchronous, so nothing between `startReview`
-    // returning and the write above yields to the loop. `stopInstance`'s sweep of
-    // `runningReviewsOf` is what ends a reviewer whose `review_id` is on the item.
+    // `review_id` to signal, so it is signalled here instead. The only question
+    // that can reach this state: `stopInstance`'s sweep of `runningReviewsOf`
+    // joins on the item's `review_id`, so it cannot find a reviewer written
+    // before that column is.
     if (!open()) {
       const child = assistChild(started.id);
       if (child) signalLadder(child);
