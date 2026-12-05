@@ -1067,6 +1067,36 @@ describe("the commits a land makes carry the run's trailers", () => {
     assert.doesNotMatch(body(s.repo, s.branch), /UF-Run/, "a land rewrote the run's own commit");
   });
 
+  it("merge: keeps its trailers readable from %(trailers) when the repository sets merge.log", async () => {
+    const s = scene("trailers-merge-log");
+    describeRun(s);
+    // The target moves, so the land is a real merge and not a fast-forward.
+    fs.writeFileSync(path.join(s.repo, "other.txt"), "main moved\n");
+    git(s.repo, "commit", "-qam", "main moved");
+    // A key this app neither sets nor can keep clear: a work cycle writes
+    // `.git/config`, and the operator's own global config may set it too.
+    git(s.repo, "config", "merge.log", "true");
+
+    const landed = await land.landRun(s.runId, "merge");
+
+    assert.equal(landed.ok, true, landed.ok ? "" : landed.reason);
+    // Without `--no-log` git appends its shortlog of the branch *after* the
+    // `-m` paragraphs, so the trailers stop being the message's last paragraph
+    // and this reads nothing — which is how `validationHistory`'s `LOG_FORMAT`
+    // reads them, so the merge became work already in the history and invisible
+    // to the validator that searches it. `--grep` still found it.
+    assert.deepEqual(trailers(s.repo, "main"), [`UF-Run: ${s.runId}`, "UF-Task: task-board-1"]);
+    assert.equal(
+      git(s.repo, "log", "-1", "--format=%(trailers:key=UF-Run,valueonly)").trim(),
+      s.runId,
+    );
+    assert.equal(
+      message(s.repo, "main"),
+      `Merge branch 'uf/trailers-merge-log'\n\nUF-Run: ${s.runId}\nUF-Task: task-board-1\n`,
+      "git's shortlog of the branch is in the merge commit's message",
+    );
+  });
+
   it("the Commit button's commit names the run, the task and the model", async () => {
     const s = scene("trailers-commit");
     describeRun(s);

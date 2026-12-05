@@ -245,6 +245,14 @@ export async function mergeIntoCheckout(job: {
   // one it names was refused above — and `git status` never lists one, so the
   // checkout read clean and the operator's own file was gone, never having
   // been in git, under a card that said it landed.
+  //
+  // `--no-log` because `merge.log`, which a work cycle or the operator's global
+  // config can set, makes git append its shortlog of the branch *after* the `-m`
+  // paragraphs (measured, git 2.39.5), and the trailers are only readable by
+  // `%(trailers)` while they are the message's last paragraph
+  // (`landAfterVerify.test.ts`, "the commits a land makes carry the run's
+  // trailers"). The operator loses the shortlog they asked for on this one
+  // commit; every subject of the branch is in its own history.
   const merge = pastSquash
     ? await applyMergedTree(folder, strategy, branch, target, pastSquash, hasMoved)
     : strategy === "squash"
@@ -255,6 +263,7 @@ export async function mergeIntoCheckout(job: {
             "merge",
             "--no-edit",
             "--no-overwrite-ignore",
+            "--no-log",
             "-m",
             mergeSubject(branch, target),
             "-m",
@@ -1438,6 +1447,10 @@ async function startResolution(
         [
           "merge",
           "--no-edit",
+          // `--no-log` for the reason the land's merge carries it: git's
+          // shortlog under `merge.log` lands after these paragraphs, and the
+          // trailers have to stay the message's last one.
+          "--no-log",
           "-m",
           mergeSubject(target, branch),
           "-m",
