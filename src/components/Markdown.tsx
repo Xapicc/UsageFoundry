@@ -108,7 +108,15 @@ type Block =
 const FENCE = /^\s*(`{3,}|~{3,})(.*)$/;
 const COMMENT_LINE = /^\s*%%\s*$/;
 const HEADING = /^(#{1,6})\s+/;
-const CLOSING_HASHES = /\s+#+$/;
+/**
+ * A heading's closing `###` and the whitespace in front of it.
+ *
+ * `(?:^|(?<=\S))` pins `\s+` to the start of its run. Left off, the pattern is
+ * tried from every space in the run, and on a heading whose tail is not hashes
+ * each of those attempts backtracks through the whole run: 11.1 s on one 120 KB
+ * heading, in a tab that re-renders on every poll.
+ */
+const CLOSING_HASHES = /(?:^|(?<=\S))\s+#+$/;
 const BULLET = /^[-*+]\s+/;
 const ORDERED = /^(\d+)[.)]\s+/;
 // `$` as well as a space: `- [ ]` with nothing after it is the empty row a
@@ -120,14 +128,37 @@ const QUOTE = /^\s{0,3}>\s?/;
 const CALLOUT = /^\[!([A-Za-z][\w-]*)\]([+-]?)\s*(.*)$/;
 const FOOTNOTE_DEF = /^\[\^([^\]\s]+)\]:\s*(.*)$/;
 const INDENT = /^[ \t]*/;
+const SPACE = /\s/;
 
 /**
  * An Obsidian block id — `^a-quoted-line` at the end of a line — is an anchor
  * rather than words, so it is taken off what is drawn. At least one letter is
  * required: `mc ^2` is arithmetic somebody wrote, and eating it would change
  * what the sentence says.
+ *
+ * A scan rather than `\s+\^[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*$`, which restarts
+ * twice: from every space in the run before the caret, and — when the line does
+ * not end in an id — back through the whole id at the caret. A 120 KB line of
+ * either shape cost 5.4 s and 10.3 s. Taking the line's last `^` — the only one
+ * this can use, a caret not being one of the characters an id is made of — and
+ * walking its tail once is the same answer with nothing to restart.
  */
-const BLOCK_ID = /\s+\^[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*$/;
+function stripBlockId(line: string): string {
+  const caret = line.lastIndexOf("^");
+  if (caret < 1 || !SPACE.test(line[caret - 1])) return line;
+  let letters = 0;
+  for (let i = caret + 1; i < line.length; i += 1) {
+    const c = line[i];
+    if ((c >= "A" && c <= "Z") || (c >= "a" && c <= "z")) letters += 1;
+    else if (!((c >= "0" && c <= "9") || c === "-")) return line;
+  }
+  if (letters === 0) return line;
+  // The run in front of the id goes with it, not just the id: `text. ^id` is
+  // drawn as `text.`, and those spaces belong to the anchor, not the words.
+  let start = caret - 1;
+  while (start > 0 && SPACE.test(line[start - 1])) start -= 1;
+  return line.slice(0, start);
+}
 
 function indentWidth(line: string): number {
   const lead = INDENT.exec(line)?.[0] ?? "";
@@ -332,7 +363,7 @@ export function blocksOf(text: string): Block[] {
       out.push({
         kind: "heading",
         level: heading[1].length,
-        text: trimmed.replace(HEADING, "").replace(CLOSING_HASHES, "").replace(BLOCK_ID, ""),
+        text: stripBlockId(trimmed.replace(HEADING, "").replace(CLOSING_HASHES, "")),
       });
       endList();
       continue;
@@ -368,7 +399,7 @@ export function blocksOf(text: string): Block[] {
         marker: ordered ? `${ordered[1]}.` : "•",
         ordered: Boolean(ordered),
         depth: depthFor(columns, indentWidth(line)),
-        text: (task ? rest.replace(TASK, "") : rest).replace(BLOCK_ID, ""),
+        text: stripBlockId(task ? rest.replace(TASK, "") : rest),
         ...(task ? { task: task[1] !== " " } : {}),
       });
       continue;
@@ -377,11 +408,11 @@ export function blocksOf(text: string): Block[] {
     // An indented line with no marker under an item is the rest of that item's
     // sentence, not a paragraph that ends the list.
     if (indentWidth(line) >= 2 && above?.kind === "item") {
-      out[out.length - 1] = { ...above, text: `${above.text}\n${trimmed.replace(BLOCK_ID, "")}` };
+      out[out.length - 1] = { ...above, text: `${above.text}\n${stripBlockId(trimmed)}` };
       continue;
     }
 
-    out.push({ kind: "text", text: trimmed.replace(BLOCK_ID, "") });
+    out.push({ kind: "text", text: stripBlockId(trimmed) });
     endList();
   }
 
@@ -612,6 +643,11 @@ export function imageSource(url: string, origin: string | null): string | null {
  * the next run of plain text.
  */
 function trimUrlTail(url: string): string {
+  // Asked of the whole URL once rather than of the prefix still under
+  // consideration per `)`, which is what the old `includes` asked and what made
+  // a bare URL followed by a long run of them quadratic: 88 ms at 120 KB, and
+  // 2.0 s at the 576 KB that takes it past a rendered frame.
+  const openParen = url.lastIndexOf("(");
   let end = url.length;
   while (end > 0) {
     const c = url[end - 1];
@@ -620,7 +656,7 @@ function trimUrlTail(url: string): string {
       continue;
     }
     // A closing paren belongs to the URL only if the URL opened one.
-    if (c === ")" && !url.slice(0, end).includes("(")) {
+    if (c === ")" && (openParen < 0 || openParen >= end)) {
       end -= 1;
       continue;
     }
