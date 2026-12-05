@@ -227,18 +227,28 @@ describe("a continuation onto a slot git no longer registers", () => {
     assert.equal(fs.existsSync(admin), false, "the refusal re-registered the slot");
   });
 
-  it("says what to do when git still holds a registration it cannot read", async () => {
-    // The other way the state arrives, and the one where moving the directory
-    // aside is not the whole of the fix: the entry stands, but its `gitdir`
-    // line carries the `gitdir: ` prefix rather than a bare path, so git reads
-    // it as pointing at a path named `gitdir: …`, marks it prunable, and
-    // considers the branch checked out there (measured, git 2.39.5). After the
-    // move the next `worktree add` refuses with "'<branch>' is already checked
-    // out at '<the path git read>'", which names nothing the operator can act
-    // on — so the refusal has to point at the registration as well.
-    const { id, slot, admin } = await finished("unreadable-registration");
+  it("refuses the same way when git still holds a registration it cannot read", async () => {
+    // The other way the state arrives: the entry stands, but its `gitdir` line
+    // carries the `gitdir: ` prefix rather than a bare path, so git lists the
+    // worktree at a path literally named `gitdir: …`, never the slot's real one,
+    // and marks it prunable (measured, git 2.39.5). That is what the check runs
+    // against here, and it is why the refusal says nothing about the registry:
+    // `ensureWorktree` prunes before it reads the list, so an entry git calls
+    // prunable is gone by the time the refusal is built, and an operator told to
+    // prune would be sent at a state that is no longer standing — a command that,
+    // run on the host where every slot inside the container reads as missing,
+    // drops every live slot's registration (board task b31a568b).
+    const { id, slot, branch, repo, admin } = await finished("unreadable-registration");
+    const tip = fixtureGit(repo, ["rev-parse", `refs/heads/${branch}`]);
     fs.writeFileSync(path.join(admin, "gitdir"), `gitdir: ${admin}\n`);
     assert.equal(fs.existsSync(slot), true, "the fixture should leave the checkout whole");
+    assert.equal(fs.existsSync(admin), true, "the fixture should leave the entry standing");
+    // The form above really is the one git calls prunable and the one whose
+    // listing never names the slot, or this case would pin a state that is not
+    // the one `ensureWorktree`'s prune acts on.
+    const listed = fixtureGit(repo, ["worktree", "list", "--porcelain"]);
+    assert.match(listed, /prunable/, `the rewritten entry should read as prunable, got: ${listed}`);
+    assert.ok(!listed.includes(slot), `git should not name the slot's real path, got: ${listed}`);
 
     const next = continueOn("unreadable-registration", id);
     const row = await settled(next);
@@ -247,15 +257,22 @@ describe("a continuation onto a slot git no longer registers", () => {
     const reason = row.stop_reason ?? "";
     assert.ok(reason.includes(slot), `the reason should name the slot, got: ${reason}`);
     assert.match(reason, /move .*aside/i, `the reason should say to move it aside, got: ${reason}`);
-    // The half that only this state needs, naming the repository to run it in.
-    assert.match(
-      reason,
-      /git worktree list.*prunable.*git worktree prune/s,
-      `the reason should send the operator to the registration, got: ${reason}`,
+    assert.match(reason, /reopen the run/i, `the reason should say to reopen the run, got: ${reason}`);
+    // The entry was prunable, so this app's own start has cleared it. Naming it
+    // here is what stops the sentence growing back a `git worktree prune` to run.
+    assert.equal(
+      fs.existsSync(admin),
+      false,
+      "the run's own prune should have dropped the prunable entry, which is why the refusal must not advise one",
     );
+    assert.ok(
+      !/git worktree (prune|list)/.test(reason),
+      `the refusal sends the operator to a registry this start has already pruned: ${reason}`,
+    );
+    assert.ok(!/already exists/.test(reason), `git's own sentence reached the operator: ${reason}`);
     assert.deepEqual(spawned, [], "an agent was spawned in the unregistered checkout");
     assert.notEqual(listing(slot), "", "the refusal changed what stands in the slot");
-    assert.ok(!reason.includes(".."), `the reason has a doubled full stop: ${reason}`);
+    assert.equal(fixtureGit(repo, ["rev-parse", `refs/heads/${branch}`]), tip, "the branch moved");
   });
 
   it("hands the same checkout over while the registration stands", async () => {
