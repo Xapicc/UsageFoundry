@@ -320,14 +320,18 @@ to read — reaches something that is not this run's business.
   sign-in token in plain text — a credential this app keeps in the database
   precisely because `/data` is out of the agents' reach. `scripts/backup-db.mjs`
   runs as root (`docker compose exec` takes the service's `user: "0:0"`, and
-  the updater passes `-u 0`) and sets no mode on what it writes, so whether an
-  agent can open a snapshot is left to SQLite's default mode and the umask it
-  ran under, and under the ordinary `022` that is readable by every uid. On the shipped default the directory
-  is the `./backups` in your clone, so it is yours and the agents are your uid:
-  a run can also delete a snapshot or put its own in its place, and
-  `restore-db.mjs` checks only that a file is sound SQLite with `runs` and
-  `settings` tables, so restoring one a run replaced restores what the run
-  wrote, settings included. `UF_SANDBOX=1` denies a sandboxed command reads of
+  the updater passes `-u 0`) and writes each snapshot as root's `0600`: its
+  `createPrivate()` opens the `.partial` `wx` at `0o600` and `fchmod`s it before
+  `VACUUM INTO` writes a byte into it — `open`'s mode is narrowed by the umask,
+  which `fchmod` undoes, and `VACUUM INTO` keeps an existing empty file's mode,
+  so the rename carries `0600` to the final name. Reading one is therefore out
+  of an agent's reach whatever umask that exec ran under — except a snapshot an
+  earlier version of the script wrote, which is SQLite's `0644` less the umask.
+  What is left is the directory: on the shipped default it is the `./backups` in
+  your clone, so it is yours and the agents are your uid, and a run can delete a
+  snapshot or put its own in its place. `restore-db.mjs` checks only that a file is sound SQLite with
+  `runs` and `settings` tables, so restoring one a run replaced restores what the
+  run wrote, settings included. `UF_SANDBOX=1` denies a sandboxed command reads of
   `/backups`; nothing else here does. None of this has been measured in a
   container; `docs/verification/security-and-sandboxing-privilege-and-auth.md`
   has the probe.
