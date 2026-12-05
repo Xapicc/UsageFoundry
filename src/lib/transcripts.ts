@@ -199,13 +199,13 @@ export interface TranscriptRecordCounts {
   foreignUsage: number;
   /**
    * Every parsed line, tallied by its `type`: the vocabulary this disk's CLI is
-   * writing right now, and the only count here that can see a rename of the
-   * `type` value itself. A rename moves the mass to a new key and shrinks
-   * `"assistant"`, while every share above is of what the reader *recognised*
-   * and so moves nowhere.
+   * writing right now, and the count whose *keys* move under a rename of the
+   * `type` value itself — the mass moves to a new key and `"assistant"` shrinks.
+   * Every share above is of what the reader *recognised* and so moves nowhere;
+   * `foreignUsage` reports the same change, as a number rather than as a name.
    *
    * Lines that did not parse are not in it — `seen` already counts those — and a
-   * parsed object whose `type` is missing or not a string lands on
+   * parsed object whose `type` is missing, empty or not a string lands on
    * `UNTYPED_RECORD_KEY`, which is a format change of its own rather than a
    * type worth a key of its own.
    *
@@ -221,7 +221,7 @@ const RECORD_DRIFT_SHARE_UNREAD = 0.001;
 /** Past this share, records with no dedupe key are reported. */
 const RECORD_DRIFT_SHARE_UNKEYED = 0.01;
 
-/** The tally key for a parsed record whose `type` is missing or not a string. */
+/** The tally key for a parsed record with no usable `type`: missing, empty, or not a string. */
 const UNTYPED_RECORD_KEY = "(no type)";
 
 /** One share that crossed its threshold: `count` records of `of`. */
@@ -845,10 +845,12 @@ export const TRANSCRIPT_READ_CHUNK_BYTES = 4 * 1024 * 1024;
  * time it is decoded. Decoding each read on its own, which `codexRollout.ts`
  * does, would turn that character into U+FFFD.
  *
- * `bytesConsumed` is the file offset just past the batch's last newline, so the
- * offset a reader commits can never run ahead of or behind the records the
- * batch holds — `readAppended` commits inside `visit`, per batch, so a read that
- * throws part way leaves it where the records it did parse put it.
+ * `bytesConsumed` is the file offset the batch consumed — just past its last
+ * newline, and past its last byte for the tail of a `"finished"` file, which has
+ * no newline there — so the offset a reader commits can never run ahead of or
+ * behind the records the batch holds. `readAppended` commits inside `visit`, per
+ * batch, so a read that throws part way leaves it where the records it did parse
+ * put it.
  *
  * Read failures propagate to the caller, which is the reader that decides what a
  * file it cannot read means.

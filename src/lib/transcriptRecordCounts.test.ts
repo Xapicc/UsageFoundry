@@ -236,11 +236,12 @@ describe("a scan counts what it made of each record", () => {
   });
 
   /**
-   * The tally is the one count that can see a renamed `type`, so it has to be
-   * right about the records that have no readable one: `type: 42` and an object
-   * with no `type` at all are format changes of their own, and neither may
-   * invent a key or throw. A line that did not parse is not in it at all —
-   * `seen` already counts those — which the key set is what asserts.
+   * The tally and `foreignUsage` are the two counts a renamed `type` shows up
+   * in, so the tally has to be right about the records that have no readable
+   * one: `type: 42`, an empty `type` and an object with no `type` at all are
+   * format changes of their own, and none may invent a key or throw. A line that
+   * did not parse is not in it at all — `seen` already counts those — which the
+   * key set is what asserts.
    */
   it("tallies every parsed line by its type, and gives one with no type its own key", async () => {
     const before = (await transcripts.scanUsage()).records.types;
@@ -249,6 +250,7 @@ describe("a scan counts what it made of each record", () => {
       turn(),
       user(),
       JSON.stringify({ type: 42, message: { usage: { input_tokens: 1 } } }),
+      JSON.stringify({ type: "", message: { usage: { input_tokens: 1 } } }),
       JSON.stringify({ message: { usage: { input_tokens: 1 } } }),
       "not json at all",
     ]);
@@ -259,7 +261,7 @@ describe("a scan counts what it made of each record", () => {
       [...Object.keys(before), "(no type)"].sort(),
       "the tally moved for a line that did not parse",
     );
-    assert.equal(after["(no type)"], 2);
+    assert.equal(after["(no type)"], 3);
     assert.equal(after.assistant, before.assistant + 1);
     assert.equal(after.user, before.user + 1);
     assert.equal(after.assistant_message, before.assistant_message);
