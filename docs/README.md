@@ -40,6 +40,12 @@
 
 - **[Architecture](architecture.md)** — module map and incremental transcript
   parsing.
+- **[Process maps](visuals/README.md)** — the journeys through the app drawn as
+diagrams: how a run starts, what the orchestrator chat does before it proposes,
+  what one work cycle does top to bottom, how a task gets closed, and where a
+  run ends. Mermaid sources render on GitHub; `visuals/how-the-foundry-works.html`
+  is a bundled single-page version, regenerated with
+  `node docs/visuals/build-visuals.mjs`.
 - **[Security](security.md)** — what the container holds and what is scoped away
   from whom.
 - **[Verification log](verification.md)** — indexes `verification/`, one file
