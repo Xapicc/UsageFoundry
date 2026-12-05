@@ -985,6 +985,91 @@ describe("the merge worker behind a checkout somebody else holds", () => {
     });
   }
 
+/**
+ * Wait for `mergeQueue.isWorking()` to be true — the worker claimed this
+ * repository and has not gone back to being idle — or give up and report. The
+ * case below presses a Cancel with it held, because a Cancel before the worker
+ * takes its row is the ordinary case above and never reaches `requeue` at all.
+ */
+async function settleWorking(ms = 30_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!mergeQueue.isWorking()) {
+    assert.ok(Date.now() <= deadline, "the merge worker never claimed this repository");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+/**
+ * The Cancel that lands while the worker is deciding about the row it took.
+ *
+ * Between `setStatus(row.id, "landing")` and the answer that follows it a row is
+ * neither `queued` nor yet answered, and `cancelBatch` reaches `queued` alone —
+ * so the Cancel takes nothing, and what decides is what the worker does when it
+ * comes back. `landRun` refusing the checkout sends the row back in line, and a
+ * requeue written as an unconditional `status='queued'` undoes the operator: the
+ * hold clears and the branch they had just cancelled merges anyway, with nothing
+ * saying the Cancel was ignored. A row cancelled in that window has to stay
+ * cancelled — which is why `requeue` revives only a row still `landing`, and why
+ * no door was widened to cancel a `landing` row directly instead: every other
+ * way to reach one interrupts a merge or a resolution part-way, and this row is
+ * the one place nothing has been started.
+ *
+ * The hold is the Deliver's `git remote` rather than the Land's `git merge`, so
+ * the row is refused at `landRun`'s claim before any merge: this case is about
+ * the window before work begins, which is the only one where a Cancel is free.
+ */
+it("keeps a Cancel pressed while the row is landing, cancelled", async () => {
+  makeRun("xxxxxxxx", "xxxxxxxx.txt");
+  makeRun("yyyyyyyy", "yyyyyyyy.txt");
+
+  const pressed = land.deliverRun("yyyyyyyy");
+  // Out here rather than in the `try`, so the `finally` can cancel the batch
+  // this case queued before it failed.
+  let batchId: string | undefined;
+  try {
+    await holdAt("remote");
+    const queued = mergeQueue.enqueue(["xxxxxxxx"], { strategy: "merge", autoResolve: false });
+    assert.ok(queued.ok, JSON.stringify(queued));
+    batchId = queued.batchId;
+
+    // Not the wait's `Waiting —` message: the row says that only once it has
+    // already been put back, which is past the window this case is in.
+    await settleWaiting(queued.batchId, /^Waiting — /);
+    await settleWorking();
+    assert.equal(mergeQueue.cancelBatch(queued.batchId), 1, "the Cancel reached nothing");
+
+    release("remote");
+    await pressed;
+
+    // Until the worker has nothing left to look at, for one that went on to
+    // land it anyway.
+    for (const deadline = Date.now() + 30_000; mergeQueue.isWorking(); ) {
+      assert.ok(Date.now() <= deadline, "the worker was still working 30 s after the Cancel");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    const [row] = mergeQueue.batchRows(queued.batchId);
+    assert.equal(row.status, "cancelled", `${row.status}: ${row.message ?? ""}`);
+    // Neither branch is on `main`: the cancelled one is the case's own point,
+    // and the Deliver's is there so a merge the hold would have blocked is not
+    // what the assertion is reading.
+    const mainBefore = git(repo, "rev-parse", "main").trim();
+    assert.throws(() => git(repo, "cat-file", "-e", "main:xxxxxxxx.txt"));
+    assert.equal(git(repo, "rev-parse", "main").trim(), mainBefore);
+  } finally {
+    // The Cancel first and before the release, and then the worker out of the
+    // way, for the same reasons the case above gives.
+    if (batchId !== undefined) mergeQueue.cancelBatch(batchId);
+    release("remote");
+    await pressed;
+    clearHold("remote");
+    for (const deadline = Date.now() + 5_000; mergeQueue.isWorking(); ) {
+      if (Date.now() > deadline) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+});
+
   it("leaves a batch waiting on the checkout to Cancel, which a row held `landing` would not", async () => {
     makeRun("vvvvvvvv", "vvvvvvvv.txt");
     makeRun("wwwwwwww", "wwwwwwww.txt");
