@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import {
   dbMod,
+  git,
+  landGate,
+  MOUNT_DIR,
   orch,
+  repoRoot,
   retuneReviewPoll,
   reviewPoll,
   reviewRunning,
   reviewScene,
   reviewsOf,
+  root,
   settledWithin,
   SLOW_REVIEW_MS,
   snapshotHooks,
@@ -26,6 +33,53 @@ function storedInstance(instanceId: string): { status: string; stoppedAt: number
     .db()
     .prepare("SELECT status, stopped_at AS stoppedAt FROM workflow_instances WHERE id=?")
     .get(instanceId) as { status: string; stoppedAt: number | null };
+}
+
+/* ------------------------------------------------------------------ */
+/* Helpers for the cases that stop a block under a verify command       */
+/* ------------------------------------------------------------------ */
+
+/** A branch carrying `check.js`, left on `main` with no checkout of its own. */
+function branchWithCheck(branch: string, body: string): void {
+  git(repoRoot(), "switch", "-q", "-c", branch);
+  fs.writeFileSync(path.join(repoRoot(), "check.js"), body);
+  git(repoRoot(), "add", "check.js");
+  git(repoRoot(), "commit", "-q", "-m", `check for ${branch}`);
+  git(repoRoot(), "switch", "-q", "main");
+}
+
+/** A checkout under the mount, standing on `branch`. */
+function slotOn(name: string, branch: string): string {
+  const slot = path.join(root, MOUNT_DIR, ".uf-worktrees", name);
+  git(repoRoot(), "worktree", "add", "-q", slot, branch);
+  return slot;
+}
+
+const itemOf = (instanceId: string, originRunId: string) =>
+  workflows.reviewItemsOf(instanceId, "r").find((i) => i.origin_run_id === originRunId)!;
+
+const fixesOf = (runId: string) =>
+  dbMod.db().prepare("SELECT id FROM runs WHERE continues_run = ?").all(runId) as Array<{ id: string }>;
+
+/**
+ * Count and time every verify command a block runs, for the cases that ask
+ * whether one ran at all after the halt.
+ *
+ * `verifyRunBranch` answers `busy` before it reaches here — a borrowed slot is
+ * refused ahead of any child — so a call is a command that really ran in a
+ * checkout.
+ */
+function countVerify(): { calls: () => number; restore: () => void } {
+  const real = landGate.runVerify;
+  let calls = 0;
+  (landGate as { runVerify: typeof real }).runVerify = (cwd, raw, deps = {}) => {
+    calls += 1;
+    return real(cwd, raw, deps);
+  };
+  return {
+    calls: () => calls,
+    restore: () => (landGate as { runVerify: typeof real }).runVerify = real,
+  };
 }
 
 describe("a review block whose workflow is halted", () => {
@@ -79,6 +133,161 @@ describe("a review block whose workflow is halted", () => {
     assert.ok(pressed, "the halt landed inside the review's preparation");
     assert.deepEqual(reviewsOf("gap-origin"), [], "a reviewer was spawned into a stopped workflow");
     assert.equal(workflows.getInstance("inst-gap")!.status, "stopped");
+  });
+
+  it("sets the branch nowhere over a refusal that was the halt", async () => {
+    // The press above, read off the branch's row: `startReview` refuses with
+    // "no longer wanted by the time it could start", which is not busy, not
+    // held and not a review already running — so without the question after the
+    // refusal the branch is set aside with that sentence as the reason a model
+    // could not review it, and no model was asked.
+    reviewScene("inst-gap-wording", {
+      runs: [{ id: "gap-wording-origin", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" }],
+    });
+    let pressed = false;
+    snapshotHooks.during = () => {
+      if (workflows.reviewItemsOf("inst-gap-wording", "r").length === 0) return false;
+      pressed = workflows.stopInstance("inst-gap-wording", { kind: "operator" }).ok;
+      return true;
+    };
+    try {
+      await settledWithin(
+        workflows.startReviewBlock("inst-gap-wording", "r", ["gap-wording-origin"]),
+        30_000,
+        "startReviewBlock",
+      );
+    } finally {
+      snapshotHooks.during = null;
+    }
+    assert.ok(pressed, "the halt landed inside the review's preparation");
+    assert.deepEqual(reviewsOf("gap-wording-origin"), [], "a reviewer was spawned into a stopped workflow");
+    assert.deepEqual(
+      workflows.reviewItemsOf("inst-gap-wording", "r").map((i) => [i.status, i.note]),
+      [["reviewing", null]],
+      "the branch was set aside over a refusal that was the halt, not a verdict on the work",
+    );
+  });
+
+  it("reads no verdict on the branch when the halt lands under its verify command", async () => {
+    // A command-verdict block, stopped while the command is running in the
+    // branch's checkout: what it prints when it finishes is no answer on a
+    // workflow that reads stopped, and the card would otherwise show the branch
+    // approved by a command nobody was waiting for.
+    branchWithCheck("uf/halt-cmd", "console.log('all green');\n");
+    const slot = slotOn("halt-cmd", "uf/halt-cmd");
+    reviewScene("inst-halt-cmd", {
+      verdictSource: { kind: "command", command: `${process.execPath} check.js` },
+      runs: [{ id: "halt-cmd", prompt: "Do it.", branch: "uf/halt-cmd", slot }],
+    });
+    const verify = countVerify();
+    let halted = false;
+    const real = landGate.runVerify;
+    (landGate as { runVerify: typeof real }).runVerify = (cwd, raw, deps = {}) => {
+      halted = workflows.stopInstance("inst-halt-cmd", { kind: "operator" }).ok;
+      return real(cwd, raw, deps);
+    };
+    try {
+      await settledWithin(
+        workflows.startReviewBlock("inst-halt-cmd", "r", ["halt-cmd"]),
+        30_000,
+        "startReviewBlock",
+      );
+    } finally {
+      (landGate as { runVerify: typeof real }).runVerify = real;
+    }
+    assert.ok(halted, "the halt did not land under the command");
+    assert.equal(verify.calls(), 1, "the command was not run at all, so this proves nothing");
+    assert.deepEqual(
+      workflows.reviewItemsOf("inst-halt-cmd", "r").map((i) => [i.status, i.note]),
+      [["reviewing", null]],
+      "the branch was judged by a command that ended after the halt",
+    );
+  });
+
+  it("runs no further verify command after a halt that lands in the wait for a busy slot", async () => {
+    // The same wait `reviewBlockRun.test.ts` covers for a check that ends:
+    // another command holds the checkout, so the block polls. A halt pressed in
+    // that poll must end it — the next ask would switch this run's checkout and
+    // run its suite under a workflow that already reads stopped.
+    branchWithCheck("uf/halt-wait-early", "console.log('all green');\n");
+    branchWithCheck("uf/halt-wait-late", "console.log('all green');\n");
+    // The slot stands on a branch the run is not on, as a reused checkout does.
+    const late = slotOn("halt-wait-shared", "uf/halt-wait-late");
+    reviewScene("inst-halt-wait", {
+      verdictSource: { kind: "command", command: `${process.execPath} check.js` },
+      runs: [{ id: "halt-wait", prompt: "Do it.", branch: "uf/halt-wait-early", slot: late }],
+    });
+
+    // A land's or a delivery's check, holding the slot as `verifyInSlot` does.
+    const release = orch.holdSlot(late);
+    assert.ok(release, "the slot was free to hold");
+    const verify = countVerify();
+    // The busy wait's poll is the block's only one, so its counter is the clock
+    // the halt is pressed against.
+    const roundsAtWait = reviewPoll.entered;
+    const driving = workflows.startReviewBlock("inst-halt-wait", "r", ["halt-wait"]);
+    let halted = false;
+    try {
+      await until("the block to be waiting on the busy slot", () => reviewPoll.entered > roundsAtWait);
+      halted = workflows.stopInstance("inst-halt-wait", { kind: "operator" }).ok;
+      // Free by the next ask, which is the one below is about: it runs the
+      // command rather than finding the slot busy again.
+      release();
+      await settledWithin(driving, 30_000, "startReviewBlock");
+    } finally {
+      verify.restore();
+      release();
+    }
+    assert.ok(halted, "the halt did not land in the wait");
+    assert.equal(
+      verify.calls(),
+      0,
+      "the block's verify command ran in the branch's checkout after the halt",
+    );
+    assert.deepEqual(
+      workflows.reviewItemsOf("inst-halt-wait", "r").map((i) => [i.status, i.note]),
+      [["reviewing", null]],
+      "the branch was judged by a command that ran after the halt",
+    );
+  });
+
+  it("stops waiting for its fix run the moment the block is closed under it", async () => {
+    // A fix run this case never ends, and the block's row closed as a halt
+    // writes it. Nothing stops that run here — no walk, no signal — so the wait
+    // has no other way out, and a block left polling one holds the review block
+    // open against a workflow that reads stopped.
+    branchWithCheck("uf/halt-fix", "console.error('FAIL a.test.ts');\nprocess.exitCode = 1;\n");
+    const slot = slotOn("halt-fix", "uf/halt-fix");
+    reviewScene("inst-halt-fix", {
+      fixRounds: 1,
+      runs: [{ provider: "local", id: "halt-fix", prompt: "Do it.", branch: "uf/halt-fix", slot }],
+    });
+    const driving = workflows.startReviewBlock("inst-halt-fix", "r", ["halt-fix"]);
+    await until("the check fix run", () => fixesOf("halt-fix").length === 1);
+    const [fix] = fixesOf("halt-fix");
+    assert.equal(
+      (dbMod.db().prepare("SELECT status FROM runs WHERE id=?").get(fix.id) as { status: string }).status,
+      "queued",
+      "the fix run had already ended, so nothing was left to wait for",
+    );
+    dbMod
+      .db()
+      .prepare(
+        "UPDATE workflow_instance_blocks SET status='halted' WHERE instance_id='inst-halt-fix' AND node_id='r'",
+      )
+      .run();
+
+    let settled = false;
+    void driving.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+    await until("the closed block to stop waiting for its fix run", () => settled, 3_000);
+    assert.equal(
+      itemOf("inst-halt-fix", "halt-fix").status,
+      "fixing",
+      "the fix run's end was read as a verdict on a closed block",
+    );
   });
 
   it("stops the reviews still running, and reads stopping until they end", async () => {
