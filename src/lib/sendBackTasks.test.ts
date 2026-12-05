@@ -317,6 +317,18 @@ describe("automatic send-back", () => {
     // nothing at all. The window is for the wrong one — a skip that did not fire
     // awaits `sendBack`, and the fix run's row lands some ticks after that — so
     // the absence can only be waited out, not awaited.
+    //
+    // 200 ms because of what that wrong path costs, not because of any timer: it
+    // is one `git` child (`branchTip`, inside `sendBackOffer`) and then an insert
+    // with nothing awaited from it to `createRun`. A `git` child in this
+    // container costs single-digit milliseconds — a bare `git status` measured
+    // 0.8 ms just now, and the scene builds measured earlier put a whole
+    // `init`/`add`/`commit` at 4.5 — so this is twenty to two hundred of them, the
+    // slack a loaded container needs to schedule a spawn and read its exit.
+    // Shorter would be measuring the machine's load; there is nothing to poll, since
+    // the assertion is that the row never appears, and the figure is the one
+    // `assistCredentialSpawn.test.ts` gives for a write landing a tick after the
+    // event that caused it.
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(fixRunOf("auto-3"), undefined);
   });
