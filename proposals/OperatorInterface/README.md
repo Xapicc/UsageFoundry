@@ -123,7 +123,7 @@ read by grep rather than opened:
 | [07-option-f-type-scale.md](07-option-f-type-scale.md) | Refused despite having the better science. The angular arithmetic, with every assumption named |
 | [08-option-g-document-outline.md](08-option-g-document-outline.md) | Filed as a sixteenth question for a person; the instrument is missing, not the effort |
 | [09-option-h-progressive-disclosure.md](09-option-h-progressive-disclosure.md) | Refused on four independent grounds, including a named prohibition |
-| [10-option-i-narrow-viewport.md](10-option-i-narrow-viewport.md) | Handed back to `docs/verification.md`, which owns it and has the procedure written |
+| [10-option-i-narrow-viewport.md](10-option-i-narrow-viewport.md) | Handed back to `docs/verification/interface-narrow-viewports.md`, which owns it and has the procedure written (`docs/verification.md` at `b1acfec93`, before the 2026-09-27 split) |
 | [11-comparison.md](11-comparison.md) | Seven weighted criteria, justified, and where the table misleads |
 | [12-recommendation.md](12-recommendation.md) | B then D, three refusals, two things to file, and the falsifier |
 | [13-validation.md](13-validation.md) | Four checks, two automatic, and what would count as this having failed |

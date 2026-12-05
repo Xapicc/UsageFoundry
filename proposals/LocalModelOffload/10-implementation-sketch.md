@@ -182,11 +182,12 @@ which cost source may reach what is settled).
 | 0 | The operator-side trial: a host HTTP MCP server in the operator's own `~/.claude` config; [`11-validation.md`](11-validation.md) | no app code | — |
 | 1 | Option B in-app: settings, client, containment, queue, `local_summarise`, config and argv, run events | ~4–5 days | phase 0 cleared the bar |
 | 2 | `local_explore`: the loop, `grep`, `list_files`, trimming | ~3–4 days | phase 1's own measurement shows the frontier using local output well |
-| 3 | Run-page total, settings probe row, `docs/agent/` and `docs/verification.md` entries for U1–U5 | ~2 days | with phase 2 |
+| 3 | Run-page total, settings probe row, `docs/agent/` and `docs/verification/` entries for U1–U5 (`docs/verification.md` at `c8c3b5d87`, before the 2026-09-27 split) | ~2 days | with phase 2 |
 
 Docs that change with it: `docs/agent/architecture.md` (the app now makes an
 outbound model call from the server — the inventory's "never over HTTP" stops
 being true — and it is not a cost source), `docs/agent/security.md` (§4's
 rule; the new server entry), `docs/agent/taskboard.md` (the config file is no
-longer the taskboard's alone), and `docs/verification.md` (U1–U5 as they are
-measured).
+longer the taskboard's alone), and the area files under `docs/verification/`
+(U1–U5 as they are measured; `docs/verification.md` at `c8c3b5d87`, before the
+2026-09-27 split).

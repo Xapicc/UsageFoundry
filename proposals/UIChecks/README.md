@@ -45,7 +45,7 @@ visual diffing (every page here renders live data).
 | **Page components rendered by a test** | **0** |
 | jsdom / `@testing-library` / Playwright / Puppeteer | **none in `package.json`** |
 | Viewport-conditional classes | **222 occurrences, 93 distinct, 39 files** |
-| Entries on `docs/verification.md`'s *not yet verified* list | **33** |
+| Entries on `docs/verification.md`'s *not yet verified* list | **33** (at `c506a3ae`, before the 2026-09-27 split, where the 33 are the lines opening `> **` in that section and its list bullets number 91; the list is now the *Not yet verified by hand* sections under `docs/verification/`, 458 bullets at `d91d9ba1`) |
 | Interface defects this repository has recorded | **1**, and it is a layout defect |
 | Browsers opened by this survey | **0** |
 

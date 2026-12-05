@@ -78,7 +78,7 @@ present and never whether its content is adequate.**
 | B | `renderToStaticMarkup` in `node --test` | **yes** — 11 files, 124 renders |
 | C | jsdom + `@testing-library` | no |
 | D | a real browser | no |
-| E | a person and a written list | partly — `docs/verification.md` |
+| E | a person and a written list | partly — `docs/verification/interface-narrow-viewports.md` (`docs/verification.md` at `c506a3ae`, before the 2026-09-27 split) |
 
 Two things follow immediately and neither is a matter of taste.
 

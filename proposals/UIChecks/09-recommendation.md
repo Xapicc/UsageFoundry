@@ -5,7 +5,9 @@ down either way. B, C1 and D refused by name.**
 
 ## The recommendation in order
 
-1. **A written pass in `docs/verification.md`** — four items, bound to what this
+1. **A written pass in
+   `docs/verification/interface-narrow-viewports.md`** (`docs/verification.md`
+   at `c506a3ae`, before the 2026-09-27 split) — four items, bound to what this
    app has got wrong, from [06](06-option-e-a-written-checklist.md). It costs
    an editor's afternoon, contradicts nothing, and is the only thing here that
    reaches the judgements no engine makes. Do it first because it is the only
@@ -58,8 +60,10 @@ argued then.
 starts the container and never exercises a run" — rewritten deliberately, and
 that sentence is a position rather than an accident. The smaller version, which
 is what is recommended: **run C2 by hand, from a `package.json` script, and put
-its result in `docs/verification.md`** until somebody decides the CI question on
-its own merits. That keeps the floor and defers the argument.
+its result in `docs/verification/interface-smoke-pages.md`**
+(`docs/verification.md` at `c506a3ae`, before the 2026-09-27 split) until
+somebody decides the CI question on its own merits. That keeps the floor and
+defers the argument.
 
 ## Refused by name
 

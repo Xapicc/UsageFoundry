@@ -46,7 +46,8 @@ without the other is a column of unnamed figures. `ui/Table.test.tsx` asserts th
 markup. Nothing has ever looked at the result. That is stated in
 `proposals/GapRegister/01-frontend.md`'s F5 and it is worth repeating here
 because it is the single strongest argument for the browser reading that
-`docs/verification.md` already prescribes.
+`docs/verification/interface-narrow-viewports.md` already prescribes
+(`docs/verification.md` at `b1acfec93`, before the 2026-09-27 split).
 
 **The narrow-viewport path is where the app's colour work is most exposed, and
 this survey did not extend to it.** Every ratio in `00-problem.md` is for the
@@ -66,9 +67,11 @@ tables are enumerated, and the two device-only checks are separated from the
 browser-only ones. What is missing is a browser at 390px, which is not in this
 container and was not in the last one.
 
-Folding it into this proposal would either duplicate `docs/verification.md` or
-quietly re-scope it, and `CLAUDE.md` says that file's "Not yet verified by hand"
-list "must stay honest". The honest thing is to point at it.
+Folding it into this proposal would either duplicate
+`docs/verification/interface-narrow-viewports.md` or quietly re-scope it, and
+`CLAUDE.md` says that file's "Not yet verified by hand" list "must stay
+honest" (`docs/verification.md` at `b1acfec93`, before the 2026-09-27 split).
+The honest thing is to point at it.
 
 `13-validation.md` therefore lists the narrow reading as a **prerequisite it does
 not own**: if somebody gets a browser to 390px to check Option B's ring, the

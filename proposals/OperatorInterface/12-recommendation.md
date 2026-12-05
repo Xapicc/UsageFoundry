@@ -2,7 +2,8 @@
 
 **Take Option B, then Option D, in that order, as one piece of work. Refuse E, F
 and H. File G and the type-scale question for a person. Hand I back to
-`docs/verification.md`, which already owns it.**
+`docs/verification/interface-narrow-viewports.md`, which already owns it
+(`docs/verification.md` at `b1acfec93`, before the 2026-09-27 split).**
 
 ## The whole of it
 

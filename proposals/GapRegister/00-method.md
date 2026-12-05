@@ -85,7 +85,9 @@ status` is clean.
   `workflows-and-schedules.md`, `git-and-review.md`, `security.md`,
   `conventions.md`, `environment.md`, `testing.md`.
 - `docs/verification.md`, in particular its "Not yet verified by hand" list from
-  `:1033`. Four of the twenty-two register rows lean on it.
+  `:1033` at `175ba57`, before the 2026-09-27 split (the list is now the
+  *Not yet verified by hand* sections under `docs/verification/`). Four of the
+  twenty-two register rows lean on it.
 - `proposals/README.md` and the READMEs of all five existing proposals. Their
   open questions are owned and are excluded by name in
   [06-recommendation.md](06-recommendation.md#the-five-existing-proposals-questions).

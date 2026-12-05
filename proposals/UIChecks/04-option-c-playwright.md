@@ -15,8 +15,10 @@ Everything in class D:
 
 - the `w-auto`/`w-full` defect, and every future one of its shape;
 - the 222 viewport-conditional classes, at whatever widths the harness is
-  pointed at — which is what would put `docs/verification.md`'s narrow-viewport
-  entries onto a machine instead of a list;
+  pointed at — which is what would put
+  `docs/verification/interface-narrow-viewports.md`'s narrow-viewport entries
+  onto a machine instead of a list (`docs/verification.md` at `c506a3ae`,
+  before the 2026-09-27 split);
 - a page that 500s on load, which today nothing anywhere would catch;
 - and, if wanted, an accessibility engine over a *rendered* page, which is the
   form `proposals/OperatorInterface/`'s Option E refused **conditionally**: it
