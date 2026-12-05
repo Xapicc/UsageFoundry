@@ -622,7 +622,7 @@ export function enqueue(
 /**
  * Stop a batch that has not finished.
  *
- * The row in flight is left alone. A merge is a multi-step write into a
+ * The row in flight is not interrupted. A merge is a multi-step write into a
  * directory a person works in and a resolution is a child process holding a
  * checkout; interrupting either part-way is worse than the second or two it
  * takes to finish, and both already clean up after themselves.
@@ -637,10 +637,15 @@ export function enqueue(
  * which the panel shows while the worker is still deciding, and the answer
  * `drainRepo` gives it.
  *
- * A merge already begun is still left to finish and still reported as landed,
- * because the write into the operator's checkout has started and this app cannot
- * take it back. A row caught `resolving` is not recorded at all: that merge is
- * in the run's own checkout, not the operator's, and only the resolution ends it.
+ * **Not every recorded Cancel is honoured, and the flag is read at exactly one
+ * place because that is the only outcome that leaves the row unanswered.** Every
+ * other answer `processOne` gives is already true of the branch — landed, failed,
+ * skipped, already landed — and overwriting it with a cancellation would trade a
+ * fact for a request. So a Cancel taken while the worker is deciding about a row
+ * whose checkout is free is followed by the merge anyway and the row says it
+ * landed: nothing between that decision and the merge itself looks at the flag.
+ * A row caught `resolving` is not recorded at all: that merge is in the run's own
+ * checkout, not the operator's, and only the resolution ends it.
  *
  * **The count returned is the rows this call cancelled**, and a recorded row is
  * not among them — it is not cancelled yet, and counting it would promise an
@@ -665,7 +670,7 @@ export function cancelBatch(batchId: string): number {
  * Cancel the queued merges belonging to these runs, whichever batch they are in.
  *
  * The same rule `cancelBatch` follows and for the same reason: the row *in
- * flight* is left alone, because a merge is a multi-step write into the
+ * flight* is not interrupted, because a merge is a multi-step write into the
  * operator's own checkout and a resolution is a child process holding one, and
  * interrupting either part-way is worse than the second it takes to finish.
  * What differs is the selection — a workflow instance being halted knows its

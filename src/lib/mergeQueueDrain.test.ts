@@ -1059,6 +1059,56 @@ describe("the merge worker behind a checkout somebody else holds", () => {
     }
   });
 
+  /**
+   * The same window through the other door into it: a workflow's halt rather than
+   * the operator's Cancel button. `cancelQueuedFor` selects by run id and carries
+   * the same recording, because a halted instance's branch behind a held checkout
+   * merged the moment the hold cleared exactly as a cancelled one did. Its
+   * statement is `cancelBatch`'s with a different `WHERE`, and nothing else in
+   * this file reaches it — so a clause wrong in it is a defect with no case and no
+   * error, one row merging into a checkout somebody had stopped.
+   */
+  it("keeps a halt that reached the row landing from merging its branch", async () => {
+    makeRun("zzzzzzzz", "zzzzzzzz.txt");
+    makeRun("oooooooo", "oooooooo.txt");
+
+    const pressed = land.deliverRun("oooooooo");
+    let batchId: string | undefined;
+    try {
+      await holdAt("remote");
+      const queued = mergeQueue.enqueue(["zzzzzzzz"], { strategy: "merge", autoResolve: false });
+      assert.ok(queued.ok, JSON.stringify(queued));
+      batchId = queued.batchId;
+
+      mergeQueue.cancelQueuedFor(["zzzzzzzz"], "Workflow instance stopped.");
+      const [taken] = mergeQueue.batchRows(queued.batchId);
+      assert.equal(taken.status, "landing", `${taken.status}: ${taken.message ?? ""}`);
+      assert.match(
+        taken.message ?? "",
+        /Cancellation recorded/,
+        "the halt left nothing on the row it reached",
+      );
+
+      release("remote");
+      await pressed;
+      const [row] = await settle(queued.batchId);
+      assert.equal(row.status, "cancelled", `${row.status}: ${row.message ?? ""}`);
+      assert.throws(() => git(repo, "cat-file", "-e", "main:zzzzzzzz.txt"));
+    } finally {
+      // A row still `queued` here — this case failing before the worker answered
+      // it — is the one thing `cancelQueuedFor` does reach, so this is the Cancel
+      // that hands the repository back rather than the one the case is about.
+      mergeQueue.cancelQueuedFor(["zzzzzzzz"], "Workflow instance stopped.");
+      release("remote");
+      await pressed;
+      clearHold("remote");
+      for (const deadline = Date.now() + 5_000; mergeQueue.isWorking(); ) {
+        if (Date.now() > deadline) break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    }
+  });
+
   it("leaves a batch waiting on the checkout to Cancel, which a row held `landing` would not", async () => {
     makeRun("vvvvvvvv", "vvvvvvvv.txt");
     makeRun("wwwwwwww", "wwwwwwww.txt");
