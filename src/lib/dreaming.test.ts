@@ -16,7 +16,7 @@ import {
   citedTaskIds,
   fitBatches,
   groupProjectRuns,
-  MAX_PROMPT_CHARS,
+  type ProjectBatch,
   isTestPath,
   memoryDirOf,
   parseRegressionLines,
@@ -26,6 +26,7 @@ import {
   type ProjectRun,
   type ProjectTask,
 } from "./dreamingProjects";
+import { MAX_RUN_PROMPT_BYTES } from "./orchestrator";
 import {
   buildDreamingPrompt,
   parseNoteLines,
@@ -560,7 +561,44 @@ describe("the project pass's board half", () => {
     assert.deepEqual(fitBatches(big, () => "z".repeat(50), 10), [], "nothing fits: nothing is shown, so nothing is claimed");
     // The real prompt, at the real limit, with the real caps.
     const real = buildDreamingPrompt([], "2026-11-10", fitBatches(big.map((b) => ({ ...b, runs: runs(20).map((r) => ({ ...r, report: "z".repeat(5_000), task: "t".repeat(2_000) })) })), (b) => buildDreamingPrompt([], "2026-11-10", b)));
-    assert.equal(real.length <= MAX_PROMPT_CHARS, true);
+    assert.equal(Buffer.byteLength(real, "utf8") <= MAX_RUN_PROMPT_BYTES, true);
+  });
+
+  it("cuts a night of multi-byte notes in bytes, and keeps a prompt at the limit", () => {
+    // The bound both ends keep is UTF-8 bytes: the kernel refuses one argument
+    // over 128 KiB, and `createRun` refuses a task over `MAX_RUN_PROMPT_BYTES`.
+    // A night counted in characters could fit here and be refused there, which
+    // records it as a refused night having written nothing.
+    const euro = "€".repeat(1_000); // 1,000 characters, 3,000 bytes
+    const runs = (n: number): ProjectRun[] =>
+      Array.from({ length: n }, (_, i) => ({
+        runId: `r${i}`, repository: "/workspace/UsageFoundry", status: "completed", stopReason: null,
+        needsReviewReason: null, landed: false, finishedAt: 100 - i, task: "t", report: euro,
+      }));
+    const whole: ProjectBatch[] = [{ name: "UsageFoundry", runs: runs(40), tasks: [] }];
+    const render = (batches: readonly { runs: unknown[] }[]) =>
+      "€".repeat(batches.reduce((n, x) => n + x.runs.length, 0) * 1_000);
+    const unfitted = render(whole);
+    assert.ok(unfitted.length <= MAX_RUN_PROMPT_BYTES, "the premise: under the limit in characters");
+    assert.ok(Buffer.byteLength(unfitted, "utf8") > MAX_RUN_PROMPT_BYTES, "over it in bytes");
+
+    const fitted = fitBatches(whole, render);
+    assert.ok(Buffer.byteLength(render(fitted), "utf8") <= MAX_RUN_PROMPT_BYTES);
+    assert.ok(fitted[0].runs.length < 40, "it drops the oldest rather than hand a night over to `createRun` it will refuse");
+    assert.equal(fitted[0].runs[0].runId, "r0", "the newest run is kept");
+
+    // The limit itself is admitted, and one byte past it empties the night,
+    // which is what `createRun` does with the same string.
+    const one = [{ name: "UsageFoundry", runs: runs(1), tasks: [] }];
+    // 1 ASCII byte + 33,333 three-byte characters: `MAX_RUN_PROMPT_BYTES` exactly.
+    const atLimit = "a" + "€".repeat(33_333);
+    assert.equal(Buffer.byteLength(atLimit, "utf8"), MAX_RUN_PROMPT_BYTES);
+    assert.equal(fitBatches(one, () => atLimit).length, 1, "the limit itself is admitted");
+    assert.deepEqual(
+      fitBatches(one, () => `${atLimit}b`),
+      [],
+      "one byte over: nothing fits, so nothing is shown and nothing is claimed",
+    );
   });
 
   it("knows a test by the layouts of the repositories here", () => {

@@ -5369,10 +5369,8 @@ export function frozenRunModel(
  * the whole argument, because the cycle joins its own text around the task —
  * about 2.6 KB of notices by default, more with a vault or project note, and a
  * pick-up's note goes into the same argument. 100,000 is the figure Dreaming's
- * project pass already fits its prompt under (`MAX_PROMPT_CHARS`) — counted in
- * characters there, so a night whose notes are not ASCII can fit that and still
- * be refused here, which records the night as refused rather than failing it at
- * the spawn.
+ * project pass fits its prompt under (`fitBatches`' default in
+ * `dreamingProjects.ts`, imported from here rather than repeated).
  */
 export const MAX_RUN_PROMPT_BYTES = 100_000;
 
