@@ -7,6 +7,8 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { after, beforeEach } from "node:test";
 
+import { seedScene } from "./deliverSceneTemplate";
+
 /**
  * A link planted at a path Land, Deliver or a conflict resolution proved
  * before an `await` is not written through.
@@ -282,16 +284,14 @@ export function scene(
   opts: { conflicting?: boolean; markerless?: boolean; slotGone?: boolean } = {},
 ): Scene {
   const repo = path.join(ws, name);
-  fs.mkdirSync(repo);
-  git(repo, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(repo, "shared.txt"), "base\n");
-  if (opts.markerless) fs.writeFileSync(path.join(repo, "gone.txt"), "base\n");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "base");
-  const base = git(repo, "rev-parse", "main");
-
   const remote = path.join(remotes, `${name}.git`);
-  git(root, "init", "-q", "--bare", remote);
+  // Copied from the one template this file builds, the way `deliverRun.test.ts`
+  // and its family take theirs: the init, add, commit and rev-parse of a scene
+  // built in place, and the bare repository's init, were most of the git
+  // children a scene spent, and there are close to fifty of these across the
+  // three files. What the copy cannot carry is the scene's own history, which is
+  // all of it below this line.
+  const base = seedScene(root, git, repo, remote, opts.markerless ? { "gone.txt": "base\n" } : {});
   git(repo, "remote", "add", "origin", githubRemote(name));
   git(repo, "push", "-q", "origin", "main:refs/heads/main");
 

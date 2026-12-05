@@ -311,6 +311,25 @@ describe("automatic send-back", () => {
     const review = rejectedBranch("auto-3");
     dbMod.db().prepare("UPDATE run_reviews SET verdict = 'approve' WHERE id = ?").run(review);
     certifying.autoSendBack("auto-3", review);
+    // Nothing is waited *for* here: the skip for a review that did not reject is
+    // `quiet` and has no await before its return, so `autoSendBack` has already
+    // decided by the time it gives the caller back, and the correct path writes
+    // nothing at all. The window is for the wrong one — a skip that did not fire
+    // awaits `sendBack`, and the fix run's row lands some ticks after that — so
+    // the absence can only be waited out, not awaited.
+    //
+    // 200 ms because of what that wrong path costs, not because of any timer: it
+    // is one `git` child (`branchTip`, inside `sendBackOffer`) and then an insert
+    // with nothing awaited from it to `createRun`, so no production timer is in
+    // the wait. A single `git` child in this container is single-digit
+    // milliseconds — 0.8 ms for a bare `git status`, timed by hand on 2026-12-05,
+    // and 4.5 ms for a whole scene's `init`/`add`/`commit` in the pass that moved
+    // scenes onto `seedScene` — so the window is tens of children wide. That is
+    // the slack a loaded container needs to schedule a spawn and read its exit,
+    // not a measured duration: shorter would be timing the machine, and there is
+    // nothing to poll either way, since the assertion is that the row never
+    // appears. It is the figure `assistCredentialSpawn.test.ts` gives for a write
+    // landing a tick after the event that caused it.
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(fixRunOf("auto-3"), undefined);
   });

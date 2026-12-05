@@ -7,6 +7,7 @@ import { after, before, describe, it } from "node:test";
 
 import { HOOKS_PATH_PREFIX } from "./apiTypes";
 import { compareGitDir, type GitDirBaseline, type GitDirReport } from "./gitDirWatch";
+import { seedScene } from "./deliverSceneTemplate";
 
 /**
  * Covers reading a run's repository git directory, against a real repository
@@ -63,11 +64,18 @@ function writeHook(hooksDir: string, name: string, body: string) {
 /** A repository with a linked worktree, as an isolated run has. */
 function makeRepository(parent: string, name: string): { repo: string; worktree: string } {
   const repo = path.join(parent, name);
-  fs.mkdirSync(repo, { recursive: true });
-  setupGit(repo, ["init", "-q", "-b", "main"]);
-  fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
-  setupGit(repo, ["add", "a.txt"]);
-  setupGit(repo, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one"]);
+  // The repository is copied from one template built for this file, its plants
+  // cleared by `setupGit` exactly as they are in a build: what a case plants is
+  // written to the copy's own git directory afterwards, and every repository
+  // here spent an init, an add and a commit on a base none of them varies.
+  // The linked worktree is the scene's own and stays here.
+  seedScene(
+    root,
+    (cwd, ...args) => setupGit(cwd, ["-c", "user.name=t", "-c", "user.email=t@t", ...args]),
+    repo,
+    null,
+    { "a.txt": "one\n" },
+  );
   const worktree = path.join(parent, ".uf-worktrees", `${name}-1`);
   setupGit(repo, ["worktree", "add", "-q", "-b", "uf/run", worktree]);
   return { repo, worktree };

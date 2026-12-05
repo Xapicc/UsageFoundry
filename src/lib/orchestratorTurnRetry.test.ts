@@ -142,6 +142,20 @@ async function until(what: string, ready: () => boolean): Promise<void> {
   assert.equal(ready(), true, `never happened: ${what}`);
 }
 
+/**
+ * The window a case asserting that no further child was started has to hold
+ * open. A turn started by mistake is spawned asynchronously and announces
+ * itself only once the stub has booted and written its `calls` file, and no
+ * state this process owns says whether it is coming, so the absence cannot be
+ * awaited — only waited out. 300 ms is twenty times the stub's boot (a node
+ * child measured 8-13 ms to its first write here, and this one reads a plan
+ * file and writes an argv file first) and is the length the suite's other
+ * negative assertions use.
+ */
+async function graceForAnUnwantedTurn(): Promise<void> {
+  await sleep(300);
+}
+
 function graphWith(turnRetries: number | undefined, provider: string | null = null): string {
   return JSON.stringify({
     nodes: [
@@ -298,7 +312,7 @@ describe("an orchestrator block whose deciding turn failed", () => {
     plan("cap", "cap", "cap");
     const id = instance("cap", { turnRetries: 2 });
     const after = await run(id);
-    await sleep(300);
+    await graceForAnUnwantedTurn();
 
     const argv = JSON.parse(fs.readFileSync(path.join(stubDir, "argv-0"), "utf8")) as string[];
     assert.equal(argv[argv.indexOf("--max-budget-usd") + 1], "0.5", "the turn was handed the limit");
@@ -321,7 +335,7 @@ describe("an orchestrator block whose deciding turn failed", () => {
     // The dying child's turn is banked as one that never reported, and that
     // write is the evidence its ending was read.
     await until("the stopped turn was read", () => block(id).cost_unreported === 1);
-    await sleep(300);
+    await graceForAnUnwantedTurn();
 
     assert.equal(calls(), 1, "a halt's dying child is not a failed turn to retry");
     assert.equal(block(id).status, "failed");
@@ -334,7 +348,7 @@ describe("an orchestrator block whose deciding turn failed", () => {
     plan("fail", "ok");
     const id = instance("budget", { turnRetries: 2, budget: { maxInstanceCostUSD: 0.15 } });
     const after = await run(id);
-    await sleep(300);
+    await graceForAnUnwantedTurn();
 
     // The first attempt was started under a total of zero. The retry would have
     // been the second, with the failed attempt's 0.2 already over the limit.
@@ -367,7 +381,7 @@ describe("an orchestrator block whose deciding turn failed", () => {
 
     assert.equal(block(id).status, "failed");
     assert.match(block(id).notes ?? "", /It tried to emit runs and was refused/);
-    await sleep(300);
+    await graceForAnUnwantedTurn();
     assert.equal(calls(), 0, "nothing was spawned");
 
     // The same ending without the refusal is started again, so the case above is
@@ -532,7 +546,7 @@ describe("a deciding turn that set tasks aside or called the work complete", () 
     workflows.settleBlockTurn(id, "o", FAILED, 0);
 
     assert.equal(block(id).status, "emitted", "a recorded decision is not a failed turn");
-    await sleep(300);
+    await graceForAnUnwantedTurn();
     assert.equal(calls(), 0, "and not a turn to buy again");
     assert.notEqual(block(id).plan_notes, null);
   });
