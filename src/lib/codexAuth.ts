@@ -321,10 +321,11 @@ export function normalizeApiKey(input: unknown): CodexAuthResult<string> {
  * Environment for a Codex auth child — `authEnv`'s denylist verbatim, plus the
  * one variable that decides where the credential lands.
  *
- * A copy rather than an import for the reason `claudeAuth.ts` gives for its own
- * copy: an auth route has no business pulling the run loop in behind it. The two
- * therefore move together or they disagree, which is a thing to know when
- * editing either.
+ * A copy rather than an import, for the reason `authEnv`'s own docblock gives
+ * and `docs/agent/security/child-uid-and-credentials.md` states: a denylist that
+ * moves has to be read at every site that spawns, and an import is what stops it
+ * being read. The two therefore move together or they disagree, which is a thing
+ * to know when editing either.
  *
  * `OPENAI_API_KEY` and `CODEX_API_KEY` are deliberately **not** stripped, and
  * unlike next door that is not because the panel has to answer for them:

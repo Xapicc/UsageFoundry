@@ -329,12 +329,13 @@ to read — reaches something that is not this run's business.
   earlier version of the script wrote, which is SQLite's `0644` less the umask.
   What is left is the directory: on the shipped default it is the `./backups` in
   your clone, so it is yours and the agents are your uid, and a run can delete a
-  snapshot or put its own in its place. `restore-db.mjs` checks only that a file is sound SQLite with
-  `runs` and `settings` tables, so restoring one a run replaced restores what the
-  run wrote, settings included. `UF_SANDBOX=1` denies a sandboxed command reads of
-  `/backups`; nothing else here does. None of this has been measured in a
-  container; `docs/verification/security-and-sandboxing-privilege-and-auth.md`
-  has the probe.
+  snapshot or put its own in its place. `restore-db.mjs` checks only that a file
+  is sound SQLite with `runs` and `settings` tables, so restoring one a run
+  replaced restores what the run wrote, settings included. `UF_SANDBOX=1` denies
+  a sandboxed command reads of `/backups`; nothing else here does. None of this
+  has been measured in a container;
+  `docs/verification/security-and-sandboxing-privilege-and-auth.md` has the
+  probe.
 
 There is one thing the split *does* close that reads similarly and is worth not
 confusing with the above: an agent can no longer read the **server's**
