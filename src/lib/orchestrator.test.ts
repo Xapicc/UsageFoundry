@@ -10924,18 +10924,23 @@ describe("buildPiArgs", () => {
     assert.equal(off.some((a) => a.includes("mcp__")), false);
   });
 
-  it("offers mgvault's tools in every mode while its plugin is on, with the board off as well", () => {
+  it("offers mgvault's two tools by name in every mode while its plugin is on, with the board off as well",
+    // project_brief is cut for local cycles (PI_MGVAULT_LOCAL_TOOLS' reason): with
+    // --tools naming only search and read, and tool_search undeclared, Pi never
+    // declares it and the model cannot reach it even by name.
+    () => {
     const file = "/p/cycles/abc/uf-mgvault.js";
     for (const mode of ["plan", "default", "acceptEdits", "bypassPermissions"] as const) {
       const args = buildPiArgs({ ...base, permissionMode: mode, pi: { ...pi, mcp: false, mgvaultFile: file } });
       const tools = args[args.indexOf("--tools") + 1]!;
-      assert.equal(tools, [...PI_TOOLS[mode], "mcp__mgvault__*"].join(","));
+      assert.equal(tools, [...PI_TOOLS[mode], "mcp__mgvault__search", "mcp__mgvault__read"].join(","));
+      assert.equal(args.includes("mcp__mgvault__*"), false, "a wildcard would re-admit project_brief");
       assert.equal(args[args.indexOf(file) - 1], "-e");
       assert.ok(args.includes("builtin:mcp"), "an extension whose tools no server declares");
       assert.equal(args.includes("--no-mcp"), false);
     }
     const both = buildPiArgs({ ...base, pi: { ...pi, mgvaultFile: file } });
-    assert.match(both[both.indexOf("--tools") + 1]!, /,mcp__uf__\*,mcp__mgvault__\*$/);
+    assert.match(both[both.indexOf("--tools") + 1]!, /,mcp__uf__\*,mcp__mgvault__search,mcp__mgvault__read$/);
   });
 
   it("loads the operator's Pi extensions after its own, names their tools, and only in a mode with bash", () => {

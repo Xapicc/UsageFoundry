@@ -148,7 +148,9 @@ describe("the mgvault extension", () => {
     };
     const fresh = await run(false);
     assert.equal(fresh.first.action, "transform");
-    assert.match(fresh.first.text, /^Do it\.\n\n<mgvault>\nThe index\.[\s\S]*A record\./);
+    // The rules ride ahead of the service's index, inside the same fence, so a
+    // cut at the byte cap takes the index's tail and never the rules.
+    assert.match(fresh.first.text, /^Do it\.\n\n<mgvault>\nIf your task references[\s\S]*The index\./);
     assert.doesNotMatch(fresh.second.text, /The index/);
     assert.match(fresh.second.text, /^Again\.\n\n<mgvault>\nA record\./);
     assert.match(fresh.bodies[0]!, /auto_memory=off&session_id=sid&source=startup/);
@@ -158,6 +160,7 @@ describe("the mgvault extension", () => {
     assert.equal(entry, PI_MGVAULT_INDEX_ENTRY);
     assert.equal(data.compaction, "c1");
     assert.match(data.content, /The index\./);
+    assert.match(data.content, /If your task references/, "the rules survive the compaction's carry-over");
     const resumed = await run(true);
     assert.doesNotMatch(resumed.first.text, /The index/);
     assert.match(resumed.first.text, /A record/);
@@ -194,6 +197,35 @@ describe("the mgvault extension", () => {
     assert.equal(await resumed.get("input")!(prompt("Do it."), ctx), undefined);
   });
 
+  it("strips the calls to a tool this cycle is not declared, from the index and the hook alike", async () => {
+    const on = load(false, async (url) => ({
+      ok: true,
+      text: async () =>
+        url.includes("/loop/hook")
+          ? JSON.stringify({ hookSpecificOutput: { additionalContext: 'Run project_brief(project="P") first, then search("q", project="P").' } })
+          : 'The tools open them: project_brief(project="P"), search("<question>", project="P").',
+    }));
+    const first = await on.get("input")!(prompt("Do it."), ctx);
+    assert.doesNotMatch(first.text, /project_brief/, "a mention invites a call that cannot be made");
+    assert.match(first.text, /search\("<question>", project="P"\)\./, "the rest of the sentence stays");
+    assert.match(first.text, /then search\("q", project="P"\)\./, "the hook's copy too");
+  });
+
+  it("carries the documents a session read onto the compaction, once each", async () => {
+    const kept: unknown[][] = [];
+    const on = load(false, async () => ({ ok: true, text: async () => "{}" }), kept);
+    const read = (p: string) => on.get("tool_result")!({ toolName: "mcp__mgvault__read", isError: false, input: { path: p } }, ctx);
+    await read("1 Projects/P/note.md");
+    await read("1 Projects/P/note.md");
+    await read("2 Notes/other.md");
+    await on.get("tool_result")!({ toolName: "mcp__mgvault__read", isError: true, input: { path: "gone.md" } }, ctx);
+    await on.get("session_compact")!({ compactionEntry: { id: "c1" } }, ctx);
+    const [, data] = kept[0] as [string, { content: string }];
+    assert.match(data.content, /- 1 Projects\/P\/note\.md\n- 2 Notes\/other\.md/);
+    assert.doesNotMatch(data.content, /gone\.md/, "a failed read is not a document this session has");
+    assert.equal((data.content.match(/note\.md/g) ?? []).length, 1, "each path once");
+  });
+
   it("goes on without the service, telling the model once and the log once for each thing missing", async () => {
     const lines: string[] = [];
     const original = console.error;
@@ -204,6 +236,7 @@ describe("the mgvault extension", () => {
       });
       const first = await on.get("input")!(prompt("Do it."), ctx);
       assert.match(first.text, /MGVAULT UNAVAILABLE/);
+      assert.doesNotMatch(first.text, /If your task references/, "no rules for a service that is not answering");
       assert.equal(await on.get("input")!(prompt("Again."), ctx), undefined);
       on.get("before_provider_request")!({ payload: { tools: [{ function: { name: "bash" } }] } }, ctx);
       assert.equal(lines.length, 4, lines.join("\n"));

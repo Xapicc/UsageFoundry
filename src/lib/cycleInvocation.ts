@@ -16,7 +16,7 @@
 import path from "node:path";
 import { sessionAgentArgs, type AgentDefinition } from "./agents";
 import { MCP_SELF_SERVER } from "./config";
-import { PI_MGVAULT_TOOL_PREFIX } from "./piMgvault";
+import { PI_MGVAULT_LOCAL_TOOLS } from "./piMgvault";
 import { pluginDirArgs } from "./plugins";
 import type { PermissionMode, Settings } from "./settings";
 import type { CodexEffortLevel, EffortLevel, RunProviderDTO } from "./apiTypes";
@@ -2894,7 +2894,7 @@ export function buildPiArgs(opts: Parameters<typeof buildArgs>[0]): string[] {
     [
       ...PI_TOOLS[opts.permissionMode],
       ...(pi.mcp ? [`mcp__${MCP_SELF_SERVER}__*`] : []),
-      ...(mgvaultFile ? [`${PI_MGVAULT_TOOL_PREFIX}*`] : []),
+      ...(mgvaultFile ? [...PI_MGVAULT_LOCAL_TOOLS] : []),
       ...new Set(extensions.flatMap((extension) => extension.tools)),
     ].join(","),
   );
