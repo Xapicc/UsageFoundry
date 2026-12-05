@@ -3898,12 +3898,14 @@ function unregisteredSlotContents(slotPath: string): string | null {
  *
  * It names no registration and recommends no `git worktree prune`, which is
  * deliberate. This runs after `ensureWorktree`'s own prune, so an entry git can
- * read no more — a rebuilt one whose `gitdir` line carries the prefix, the form
- * board task `b31a568b`'s hand-repair left — is already gone by now, and a
- * locked entry is not one `list` calls prunable. Either way the advice would be
- * for a state that is not standing, and an operator who ran it on the host, where
- * every slot inside the container reads as missing, would drop every live slot's
- * registration: the very failure this refusal exists for.
+ * read no more is already gone by now, and a locked entry is not one `list`
+ * calls prunable. (What the pruned entry looked like before it went is not
+ * known: board task `b31a568b`'s hand-repair leaving a prefixed `gitdir` line is
+ * a hypothesis about it, not a measurement — the entry has since been replaced.)
+ * Either way the advice would be for a state that is not standing, and an
+ * operator who ran it on the host, where every slot inside the container reads
+ * as missing, would drop every live slot's registration: the very failure this
+ * refusal exists for.
  */
 function unregisteredCheckoutRefusal(slotPath: string, branch: string, holding: string): string {
   return (
