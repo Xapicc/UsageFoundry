@@ -157,6 +157,20 @@ function ballastDatabase(file: string): void {
   db.close();
 }
 
+/**
+ * The modes `backupPartialModeHook.ts` recorded for one instant, in the order it
+ * read them. Empty when the hook recorded nothing at all, which is a failure of
+ * the case rather than a mode nobody saw.
+ */
+function recordedModes(marker: string, instant: string): string[] {
+  if (!fs.existsSync(marker)) return [];
+  return fs
+    .readFileSync(marker, "utf8")
+    .split("\n")
+    .filter((line) => line.startsWith(`${instant} `))
+    .map((line) => line.split(" ")[1]);
+}
+
 describe("what a backup leaves on disk", () => {
   it("makes the snapshot 0600 from the first byte of its .partial on", async () => {
     // A snapshot is the whole database — the local provider's plaintext token
@@ -164,36 +178,28 @@ describe("what a backup leaves on disk", () => {
     // 0644 under the usual umask, and a chmod once it was done would leave the
     // `.partial` that wide for the whole write.
     //
-    // So the mode is read from inside the child, at the instant it renames the
-    // finished snapshot into place — the last instant it can be read, the file
-    // having had this mode since before its first byte — rather than by listing
-    // the directory from here while the child writes. The listing was a race:
-    // the `.partial` lives only as long as the write takes, and a test process
-    // that gets no time on the CPU between the write and the rename sees no
+    // So the mode is read from inside the child rather than by listing the
+    // directory from here while the child writes. The listing was a race: the
+    // `.partial` lives only as long as the write takes, and a test process that
+    // gets no time on the CPU between the write and the rename sees no
     // `.partial` at all and fails on an assertion about a file that was always
-    // there. `backupPartialModeHook.ts` says what it records, and the case fails
-    // if the hook never read one.
+    // there. The rename the hook reads is the last instant the finished
+    // snapshot's mode can be read; the case below covers the write itself, which
+    // no instant here can see.
     const source = path.join(root, "ballast.db");
     ballastDatabase(source);
     const dir = path.join(root, "private");
     fs.mkdirSync(dir, { recursive: true });
-    const recordedModes = path.join(root, "partial-modes.txt");
+    const recorded = path.join(root, "partial-modes.txt");
 
     const result = await runScript("backup-db.mjs", [dir, "--db", source], {
       umask: "022",
-      partialModes: recordedModes,
+      partialModes: recorded,
     });
     assert.equal(result.code, 0, result.stderr);
 
-    assert.ok(
-      fs.existsSync(recordedModes),
-      `the hook read no mode, so the mode was never checked: ${result.stdout}`,
-    );
-    const modes = fs
-      .readFileSync(recordedModes, "utf8")
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => line.split(" ").at(-1));
+    const modes = recordedModes(recorded, "renamed");
+    assert.ok(modes.length > 0, `the hook read no mode for the snapshot it renamed: ${result.stdout}`);
     assert.deepEqual(modes, ["600"], "the .partial existed with a wider mode");
     assert.equal((fs.statSync(newestBackup(dir)).mode & 0o777).toString(8), "600");
   });
@@ -202,20 +208,39 @@ describe("what a backup leaves on disk", () => {
     // A full disk is the usual night this happens on, and the leftover's name
     // is not one `--keep` matches, so nothing ever removed it: each failure
     // added another copy of the whole database to the directory.
+    //
+    // The modes it records on the way out are the case above's other half: the
+    // partial here still holds every byte SQLite wrote before the failure, so
+    // what the hook reads at the discard is the mode the write itself ran under.
+    // A script that let SQLite create the file and narrowed it only after a
+    // successful write — the fix this pair exists to refuse — reads 0600 at the
+    // rename and never reaches its chmod on this path.
     const source = path.join(root, "ballast-for-failure.db");
     ballastDatabase(source);
     const dir = path.join(root, "failed");
     fs.mkdirSync(dir, { recursive: true });
+    const recorded = path.join(root, "discarded-modes.txt");
 
     // 1024 blocks is 512 KB under `dash` and 1 MB under `bash` — part-way
     // through an 18 MB snapshot under either spelling of a block (see the
     // interrupted-restore case for why both matter).
-    const backup = await runScript("backup-db.mjs", [dir, "--db", source], { fileLimitBlocks: 1024 });
+    const backup = await runScript("backup-db.mjs", [dir, "--db", source], {
+      fileLimitBlocks: 1024,
+      partialModes: recorded,
+    });
 
     assert.equal(backup.code, 1);
     assert.match(backup.stderr, /could not be written/);
     assert.match(backup.stderr, /has been deleted/);
     assert.deepEqual(fs.readdirSync(dir), [], "the failed backup left a file behind");
+
+    const modes = recordedModes(recorded, "discarded");
+    assert.ok(modes.length > 0, `the hook read no mode for the files the failed write left: ${backup.stderr}`);
+    assert.deepEqual(
+      [...new Set(modes)],
+      ["600"],
+      "the part-written snapshot, and the journal beside it, were readable by others",
+    );
   });
 });
 
