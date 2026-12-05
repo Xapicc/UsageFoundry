@@ -550,8 +550,12 @@ services:
       #
       # The repository ships an empty ./backups so the default works with no
       # setup. Point UF_BACKUP_DIR somewhere else and the directory has to exist
-      # first: Docker creates a missing bind source as root, and the children
-      # that write it run as UF_AGENT_UID.
+      # first: Docker creates a missing bind source as root. Both ways this
+      # repository runs the script run it as root — `docker compose exec` takes
+      # the service's `user: "0:0"` above, the updater's pre-update backup is
+      # `docker exec -u 0` — so root ownership stops neither. It stops an
+      # operator who runs the script at UF_AGENT_UID instead; see
+      # docs/backup-and-restore.md.
       - ${UF_BACKUP_DIR:-./backups}:/backups
 
       # The stacks an operator declared: one directory each, holding a
