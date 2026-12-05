@@ -258,7 +258,7 @@ describe("readCompactions", () => {
    */
   const BIG_SESSION = "sess-big";
   const CHUNK = TRANSCRIPT_READ_CHUNK_BYTES;
-  /** A filler line's own frame, newline included, before any padding. */
+  /** The shortest filler line the layout may ask for; `fillerLine`'s frame is 185. */
   const MIN_FILLER_BYTES = 512;
 
   let bigWritten = 0;
@@ -297,8 +297,8 @@ describe("readCompactions", () => {
       size += bytes.length;
     };
     const typical = 2_000;
-    // Stopped a whole line plus a frame early, so the line that ends at `cutAt`
-    // is never shorter than a frame can be.
+    // Stopped a whole line above the floor early, so the line that has to end at
+    // `cutAt` is never shorter than a frame can be.
     while (size + typical + MIN_FILLER_BYTES <= cutAt) push(fillerOfLength(typical));
     push(fillerOfLength(cutAt - size));
     assert.equal(size, cutAt, "the filler did not stop where the layout said");

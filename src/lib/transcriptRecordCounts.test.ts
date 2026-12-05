@@ -189,11 +189,12 @@ describe("a scan counts what it made of each record", () => {
    * is the zero-token turn of the case above it.
    */
   it("counts a turn written under a renamed type, and reports it at one record", async () => {
-    write("renamed", [turn(), renamedType(), renamedType(), user()]);
+    const renamed = write("renamed", [turn(), renamedType(), renamedType(), user()]);
 
     const scan = await transcripts.scanUsage();
-    // Three ordinary turns and two under another name: the other name reaches
-    // neither `seen` nor an entry, and only this count says so.
+    // Four ordinary turns are read — the three the cases above left on disk plus
+    // this case's one — and the two under another name reach neither `seen` nor
+    // an entry, so this count is the only thing that says they were turns.
     assert.deepEqual(scan.records, {
       seen: 3 + 1,
       accepted: 3 + 1,
@@ -207,6 +208,14 @@ describe("a scan counts what it made of each record", () => {
       { kind: "zeroTokens", count: 1, of: 4 },
       { kind: "foreignUsage", count: 2, of: 6 },
     ]);
+
+    // The new count follows the offset cache's rule like the others do, which the
+    // case above cannot show because its `foreignUsage` is zero: an unchanged tree
+    // adds nothing, and an appended record adds one rather than the file's three.
+    const unchanged = await transcripts.scanUsage();
+    assert.equal(unchanged.records.foreignUsage, 2);
+    fs.appendFileSync(renamed, `${renamedType()}\n`);
+    assert.equal((await transcripts.scanUsage()).records.foreignUsage, 3);
   });
 });
 
