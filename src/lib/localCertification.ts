@@ -489,6 +489,62 @@ export function listedReviewOutcome(
 /** `runs.origin` of a run started by Send back. One of `RUN_ORIGINS`. */
 export const SEND_BACK_ORIGIN = "review-fix";
 
+/** The review a fix round answers, reduced to what deciding its review's scope reads. */
+export interface AnsweredReview {
+  kind: string;
+  runId: string;
+  status: string;
+  verdict: string | null;
+  model: string | null;
+  /** `run_reviews.checked_by`: `command` when no model wrote the rejection. */
+  checkedBy: "command" | null;
+  headSha: string | null;
+  truncated: boolean;
+  /** What it left out and did not read; null when that was not recorded. */
+  unread: readonly string[] | null;
+}
+
+/**
+ * Whether a fix round's review may read only what was committed since the
+ * review it answers (`since`), or has to read the whole branch.
+ *
+ * Reading only the fix is the operator's trade (2026-12-05): 94 of 236 reviews
+ * that week re-read a whole branch for a fix round, at 45% of review spend.
+ * The approval still certifies the tip, so the branch's earlier commits are
+ * vouched for by the rejection's reading of them and by nothing after it. That
+ * is acceptable only where that reading was a frontier model's and covered
+ * every changed line; every other case reads the whole branch as before,
+ * because a fix round scoped against a reading nobody made lands work no model
+ * read. A `reason` is said on the run's log; null means this is no fix round.
+ * The git half — `from` still an ancestor of the tip, no merge since — is
+ * `review.ts`'s, since it needs the repository.
+ */
+export function fixRoundScope(
+  run: { origin: string | null; originRef: string | null; continuesRun: string | null },
+  answered: AnsweredReview | null,
+): { kind: "since"; from: string } | { kind: "whole"; reason: string | null } {
+  if (run.origin !== SEND_BACK_ORIGIN || !run.originRef) return { kind: "whole", reason: null };
+  const whole = (reason: string) => ({ kind: "whole" as const, reason: `Reviewing the whole branch: ${reason}.` });
+  if (!answered) return whole("the review this fix round answers is gone");
+  if (answered.kind !== "review" || answered.runId !== run.continuesRun) {
+    return whole("what this fix round answers is not a review of the run it carries on");
+  }
+  if (answered.status !== "completed" || verdictOf(answered.verdict) !== "reject") {
+    return whole("the review this fix round answers is not a finished rejection");
+  }
+  if (answered.checkedBy === "command") {
+    return whole("the verify command rejected the earlier tip, so no model has read the branch");
+  }
+  if (!isFrontierReviewModel(answered.model)) {
+    return whole(`the earlier review ran on ${answered.model}, which is not a frontier model`);
+  }
+  if (!answered.headSha) return whole("the earlier review recorded no commit");
+  if (answered.truncated && (answered.unread === null || answered.unread.length > 0)) {
+    return whole("the earlier review was not shown the whole branch and did not read all of what it was not shown");
+  }
+  return { kind: "since", from: answered.headSha };
+}
+
 /** One run in a send-back chain, reduced to what `sendBackChain` reads. */
 export interface ChainRun {
   origin: string | null;

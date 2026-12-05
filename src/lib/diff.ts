@@ -535,6 +535,20 @@ async function rangeDiff(run: RunRow, limits: PatchLimits): Promise<RunDiff> {
   // were read from three different tips is one no recorded sha describes.
   const head = resolved.stdout;
   const measuredFrom = await targetMergeOn(repoRoot, run.worktree_base_branch, base, head);
+  return diffOfRange(repoRoot, { base, branch, head, measuredFrom }, limits, () => uncommittedIn(run));
+}
+
+/**
+ * What a branch changed from `base` (or from `measuredFrom`'s commit) to
+ * `head`, read from those two commits and never from the branch's name.
+ */
+async function diffOfRange(
+  repoRoot: string,
+  at: { base: string; branch: string; head: string; measuredFrom: TargetMerge | null },
+  limits: PatchLimits,
+  uncommitted: () => Promise<string[]>,
+): Promise<RunDiff> {
+  const { base, branch, head, measuredFrom } = at;
   const { from, range } = diffRange(base, head, measuredFrom);
   const numstat = await git(repoRoot, ["diff", ...DIFF_FLAGS, "--numstat", "-z", range], {
     maxBytes: MAX_DIFF_BYTES,
@@ -565,7 +579,7 @@ async function rangeDiff(run: RunRow, limits: PatchLimits): Promise<RunDiff> {
       reason: measuredFrom
         ? `Nothing on this branch differs from ${measuredFrom.target} as it was merged in.`
         : "The agent committed nothing to this branch.",
-      uncommitted: await uncommittedIn(run),
+      uncommitted: await uncommitted(),
     };
   }
 
@@ -591,9 +605,34 @@ async function rangeDiff(run: RunRow, limits: PatchLimits): Promise<RunDiff> {
     filesChanged: entries.length,
     added: entries.reduce((n, e) => n + (e.added ?? 0), 0),
     deleted: entries.reduce((n, e) => n + (e.deleted ?? 0), 0),
-    uncommitted: await uncommittedIn(run),
+    uncommitted: await uncommitted(),
     caveat: null,
   };
+}
+
+/**
+ * What a run's branch changed from `from`, a commit the branch already holds,
+ * to `head` — a fix round's own commits, where `from` is the tip the review
+ * it answers was shown. `base` is `from`, so every reader that measures from
+ * a diff's base (the coverage of a cut prompt, the commands a reviewer is told
+ * to run) measures from there too. The caller proves `from` is an ancestor of
+ * `head` with no merge between, which is what makes `from...head` exactly
+ * those commits.
+ */
+export async function commitsSinceDiff(
+  run: RunRow,
+  from: string,
+  head: string,
+  limits: PatchLimits = PATCH_LIMITS,
+): Promise<RunDiff> {
+  const repoRoot = run.repo_root ? repoPathFor(run.repo_root) : null;
+  if (!repoRoot || !run.worktree_branch) return nothing("This run has no branch of its own to diff.");
+  return diffOfRange(
+    repoRoot,
+    { base: from, branch: run.worktree_branch, head, measuredFrom: null },
+    limits,
+    () => uncommittedIn(run),
+  );
 }
 
 /**

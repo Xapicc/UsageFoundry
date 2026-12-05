@@ -283,3 +283,106 @@ describe("what a certifying review is held to", () => {
     assert.match((await landRefusal()) ?? "", /was not recorded/);
   });
 });
+
+describe("what a fix round's review is shown", () => {
+  const repo3 = path.join(root, "workspace", "repo3");
+  const BRANCH3 = "uf/repo3-1";
+  const git3 = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repo3, encoding: "utf8" }).trim();
+  let base3: string;
+  let rejected: string;
+  let fixTip: string;
+  let elsewhere: string;
+  const prior = (sql: string, ...args: string[]) => dbMod.db().prepare(`UPDATE run_reviews SET ${sql} WHERE id = 'prior'`).run(...args);
+  const logged = () =>
+    (dbMod.db().prepare("SELECT payload FROM run_events WHERE run_id = 'fix' AND kind = 'log'").all() as Array<{ payload: string }>)
+      .map((e) => (JSON.parse(e.payload) as { message: string }).message);
+
+  before(() => {
+    fs.mkdirSync(repo3, { recursive: true });
+    git3("init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(repo3, "README"), "base\n");
+    git3("add", "-A");
+    git3("commit", "-q", "-m", "base");
+    base3 = git3("rev-parse", "HEAD");
+    git3("switch", "-q", "-c", "elsewhere");
+    fs.writeFileSync(path.join(repo3, "other.txt"), "other\n");
+    git3("add", "-A");
+    git3("commit", "-q", "-m", "elsewhere");
+    elsewhere = git3("rev-parse", "HEAD");
+    git3("switch", "-q", "-c", BRANCH3, base3);
+    fs.writeFileSync(path.join(repo3, "original.ts"), "export const original = 'MARK-ORIGINAL';\n");
+    git3("add", "-A");
+    git3("commit", "-q", "-m", "work");
+    rejected = git3("rev-parse", "HEAD");
+    fs.writeFileSync(path.join(repo3, "fix.ts"), "export const fix = 'MARK-FIX';\n");
+    git3("add", "-A");
+    git3("commit", "-q", "-m", "fix");
+    fixTip = git3("rev-parse", "HEAD");
+
+    const run = dbMod.db().prepare(
+      `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations, created_at, isolation,
+         worktree_branch, worktree_base, worktree_base_branch, repo_root, provider, stop_reason, origin, origin_ref, continues_run)
+       VALUES (?, ?, 'Add it.', 'completed', '{}', 1, 1, 1, 'worktree', ?, ?, 'main', ?, 'local', 'Agent reported the task complete.', ?, ?, ?)`,
+    );
+    run.run("rejected", repo3, BRANCH3, base3, repo3, null, null, null);
+    run.run("fix", repo3, BRANCH3, base3, repo3, "review-fix", "prior", "rejected");
+    dbMod.db()
+      .prepare(
+        `INSERT INTO run_reviews (id, run_id, kind, created_at, finished_at, status, model, text, verdict, base_sha, head_sha, truncated, unread_paths)
+         VALUES ('prior', 'rejected', 'review', 1, 2, 'completed', 'claude-opus-4-5', ?, 'reject', ?, ?, 0, '[]')`,
+      )
+      .run("## Risks\noriginal.ts lacks a test. MARK-PRIOR\n\n## Verdict\nREJECT\n", base3, rejected);
+  });
+
+  it("is only what the fix committed since the rejection, with the rejection beside it, and its approval certifies the tip", async () => {
+    const { row, sent } = await reviewed([], "fix");
+    assert.match(sent.prompt, /MARK-FIX/);
+    assert.doesNotMatch(sent.prompt, /MARK-ORIGINAL/, "the commits the rejection read are not shown again");
+    const block = /<(review-[0-9a-f]{8})>\n([\s\S]*?)\n<\/\1>/.exec(sent.prompt);
+    assert.ok(block, "no fenced earlier review in the prompt");
+    assert.match(block[2], /MARK-PRIOR/);
+    assert.match(sent.prompt, /The whole branch changes 2 file\(s\)[^\n]*:\n {2}fix\.ts\n {2}original\.ts\n/);
+    assert.equal(row.base_sha, rejected);
+    assert.equal(row.head_sha, fixTip);
+    assert.equal(row.diff_files, 1);
+    assert.match(logged().at(-1) ?? "", new RegExp(`only what this fix round committed since ${rejected.slice(0, 8)}`));
+    const { certificationRefusal } = await import("./localCertification");
+    assert.equal(certificationRefusal(landState.certificationOf(orch.getRun("fix")!, fixTip), "land"), null);
+  });
+
+  it("is the whole branch when no model read it before, and says why", async () => {
+    prior("checked_by = 'command', model = NULL");
+    try {
+      const { row, sent } = await reviewed([], "fix");
+      assert.match(sent.prompt, /MARK-ORIGINAL/);
+      assert.doesNotMatch(sent.prompt, /<review-[0-9a-f]{8}>/);
+      assert.equal(row.base_sha, base3);
+      assert.match(logged().at(-1) ?? "", /^Reviewing the whole branch: the verify command/);
+    } finally {
+      prior("checked_by = NULL, model = 'claude-opus-4-5'");
+    }
+  });
+
+  it("is the whole branch when the commit the rejection was shown is not on it", async () => {
+    prior("head_sha = ?", elsewhere);
+    try {
+      const { row, sent } = await reviewed([], "fix");
+      assert.match(sent.prompt, /MARK-ORIGINAL/);
+      assert.equal(row.base_sha, base3);
+      assert.match(logged().at(-1) ?? "", /is no longer on this branch/);
+    } finally {
+      prior("head_sha = ?", rejected);
+    }
+  });
+
+  // Last, because it moves the branch: a merge since the rejection brings in
+  // work neither the rejection nor a fix-only review would read.
+  it("is the whole branch when a merge came in since the rejection", async () => {
+    git3("merge", "-q", "--no-ff", "-m", "merge elsewhere", "elsewhere");
+    const { row, sent } = await reviewed([], "fix");
+    assert.match(sent.prompt, /MARK-ORIGINAL/);
+    assert.notEqual(row.base_sha, rejected);
+    assert.match(logged().at(-1) ?? "", /a merge since/);
+  });
+});
