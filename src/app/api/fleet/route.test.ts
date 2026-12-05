@@ -312,10 +312,15 @@ describe("POST /api/fleet reopen — the install's ceiling on Claude's windows",
   const shared = globalThis as unknown as {
     __ufSnapshotInflight?: Promise<import("../../../lib/windows").UsageSnapshot> | null;
   };
-  const { saveSettings } = require("../../../lib/settings") as typeof import("../../../lib/settings");
+  // Imported inside the hook, as every other case here does: a `require` in a
+  // `describe` body runs while the file is still being collected, and
+  // `lib/settings` reaches `config.ts`, which reads `DATA_DIR` at module load —
+  // ahead of the `before` above that names this file's temporary one.
+  let saveSettings: typeof import("../../../lib/settings").saveSettings;
   let over: import("../../../lib/windows").UsageSnapshot;
 
   before(async () => {
+    saveSettings = (await import("../../../lib/settings")).saveSettings;
     const { currentSnapshot } = await import("../../../lib/orchestrator");
     const base = await currentSnapshot();
     over = {

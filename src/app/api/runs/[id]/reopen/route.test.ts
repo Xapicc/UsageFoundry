@@ -228,11 +228,13 @@ describe("POST /api/runs/[id]/reopen — the install's ceiling on Claude's windo
     assert.deepEqual(storedBudget(runId), {}, `${reason}: the stored budget changed`);
   });
 
-  it("admits a local run under the same limit and the same reading", async () => {
+  it("admits a local run under the same limit", async () => {
     // The provider line, and the half that is silent when wrong: a local run
     // spends no part of a Claude subscription, so a door that asked the limit
-    // without `installWindowVerdictForRun`'s provider gate would leave it
-    // stopped for a window it is not in.
+    // without the provider gate would leave it stopped for a window it is not
+    // in. The route holds that line in its fetch condition too, through
+    // `spendsClaudeWindows`, so no scan is paid for a run the limit cannot
+    // refuse; the gate itself is pinned in `budget.test.ts`.
     const runId = newStoppedRun("local");
     const answer = await reopenOverLimit(runId);
     assert.equal(answer.status, 200, JSON.stringify(answer.body));

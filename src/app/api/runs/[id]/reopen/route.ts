@@ -8,6 +8,7 @@ import {
   installWindowReopenRefusal,
   normalizePolicy,
   policyNumberRefusal,
+  spendsClaudeWindows,
   windowGuardRefusal,
 } from "../../../../../lib/budget";
 import { installWindowPolicy } from "../../../../../lib/installBudget";
@@ -102,21 +103,26 @@ async function postHandler(req: Request, ctx: Ctx) {
   // was rather than flickering queued → stopped.
   //
   // **The install's ceiling on Claude's windows is asked off the same reading,**
-  // which is why the fetch below is not conditioned on this run's own guards:
+  // which is why the fetch below no longer hangs off this run's own guards alone:
   // that limit is install-wide and set on its own two settings. `POST /api/runs`
-  // widened its fetch the same way; a `local` or `codex` run is never refused by
-  // it, so this one is still judged on the provider `installWindowReopenRefusal`
-  // holds, and the dollar limit is *not* asked here either — `installBudgetRefusal`
-  // sits inside `createRun`, which a put-back does not pass through.
+  // widened its fetch the same way; the dollar limit is *not* asked here either —
+  // `installBudgetRefusal` sits inside `createRun`, which a put-back does not
+  // pass through.
+  //
+  // The provider stays in the condition, and that is not an oversight: the limit
+  // bounds a share of a Claude subscription, so a `local` or `codex` run is never
+  // refused by it and a reading fetched for one is a transcript scan (or a Codex
+  // usage call) whose answer is never read. `fleetGuardWindows` holds the same
+  // line for the bulk door, through `spendsClaudeWindows`.
   const windowPolicy = installWindowPolicy();
   const windowQuestion = !installWindowPolicyIsOff(windowPolicy);
+  const provider = getRun(id)?.provider ?? null;
   if (
     policy.maxWeeklyFraction !== null ||
     policy.maxSessionFraction !== null ||
-    windowQuestion
+    (windowQuestion && spendsClaudeWindows(provider))
   ) {
-    // The run's own provider's windows, as the guard will read them.
-    const provider = getRun(id)?.provider ?? null;
+    // The run's own provider's windows, as both guards will read them.
     const snapshot =
       provider === "codex" ? await codexGuardSnapshot() : await currentSnapshot();
     const refusal = windowGuardRefusal(policy, snapshot, provider);
