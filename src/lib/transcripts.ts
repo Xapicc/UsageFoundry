@@ -197,12 +197,32 @@ export interface TranscriptRecordCounts {
    * (`docs/verification/metering-and-cost.md`, under "Not yet verified by hand").
    */
   foreignUsage: number;
+  /**
+   * Every parsed line, tallied by its `type`: the vocabulary this disk's CLI is
+   * writing right now, and the only count here that can see a rename of the
+   * `type` value itself. A rename moves the mass to a new key and shrinks
+   * `"assistant"`, while every share above is of what the reader *recognised*
+   * and so moves nowhere.
+   *
+   * Lines that did not parse are not in it — `seen` already counts those — and a
+   * parsed object whose `type` is missing or not a string lands on
+   * `UNTYPED_RECORD_KEY`, which is a format change of its own rather than a
+   * type worth a key of its own.
+   *
+   * Read it off `/api/usage`'s `meta.records` beside `foreignUsage`: the tally
+   * says which types exist, `foreignUsage` says whether any of them but
+   * `"assistant"` carries token counts.
+   */
+  types: Record<string, number>;
 }
 
 /** Past this share, records that yielded nothing — unread, or zero tokens — are reported. */
 const RECORD_DRIFT_SHARE_UNREAD = 0.001;
 /** Past this share, records with no dedupe key are reported. */
 const RECORD_DRIFT_SHARE_UNKEYED = 0.01;
+
+/** The tally key for a parsed record whose `type` is missing or not a string. */
+const UNTYPED_RECORD_KEY = "(no type)";
 
 /** One share that crossed its threshold: `count` records of `of`. */
 export interface RecordDrift {
@@ -240,7 +260,8 @@ export function recordDrift(c: TranscriptRecordCounts): RecordDrift[] {
     // as there is one — and no threshold belongs here, because the share is 0
     // today and near 1 under a renamed `type` with nothing meaningful in
     // between. `of` is every record that carried token counts at all, so the
-    // notice reads "184,509 of 184,509".
+    // notice reads "N of N" only once the whole history is in the new format;
+    // until then it also counts the turns read before the change.
     { kind: "foreignUsage", count: c.foreignUsage, of: c.accepted + c.foreignUsage, over: 0 },
   ];
   return shares
@@ -249,26 +270,35 @@ export function recordDrift(c: TranscriptRecordCounts): RecordDrift[] {
 }
 
 function emptyRecordCounts(): TranscriptRecordCounts {
-  return { seen: 0, accepted: 0, synthetic: 0, zeroTokens: 0, unkeyed: 0, foreignUsage: 0 };
+  return {
+    seen: 0,
+    accepted: 0,
+    synthetic: 0,
+    zeroTokens: 0,
+    unkeyed: 0,
+    foreignUsage: 0,
+    types: {},
+  };
 }
 
 // Persist across hot reloads in dev; a fresh Map per module evaluation would
 // silently re-parse every transcript on each request.
 //
 // A **new key** each time the shape at it changes — `__ufTranscriptCache`, then
-// `V2` for `toolCalls`, `V3` for `records`, now `V4` for the count `records`
-// gained on a renamed `type` — because `??=` only initialises when the key is
-// absent, so a pre-upgrade entry would survive a dev hot reload and every pass
-// over it would throw on a field that is not there. That is
-// `__ufInterrupts`' rule, and the cost of obeying it is one full re-read of the
-// tree after an upgrade — the same cost every container restart already pays.
+// `V2` for `toolCalls`, `V3` for `records`, `V4` for the count `records` gained
+// on a renamed `type`, `V5` for the per-`type` tally it gained beside it —
+// because `??=` only initialises when the key is absent, so a pre-upgrade entry
+// would survive a dev hot reload and every pass over it would throw on a field
+// that is not there. That is `__ufInterrupts`' rule, and the cost of obeying it
+// is one full re-read of the tree after an upgrade — the same cost every
+// container restart already pays.
 const globalCache = globalThis as unknown as {
-  __ufTranscriptCacheV4?: Map<string, FileCacheEntry>;
+  __ufTranscriptCacheV5?: Map<string, FileCacheEntry>;
   __ufTranscriptCacheStats?: { evictions: number };
 };
 const cache: Map<string, FileCacheEntry> =
-  globalCache.__ufTranscriptCacheV4 ??
-  (globalCache.__ufTranscriptCacheV4 = new Map());
+  globalCache.__ufTranscriptCacheV5 ??
+  (globalCache.__ufTranscriptCacheV5 = new Map());
 /** Pinned beside the cache it counts, for that Map's reason. */
 const cacheStats =
   globalCache.__ufTranscriptCacheStats ??
@@ -607,6 +637,17 @@ function countRecord(
   record: Record<string, unknown> | undefined,
   entry: UsageEntry | null,
 ): void {
+  // Every parsed line goes into the tally whatever its `type`, because the shares
+  // below are all of what the reader recognised and a CLI that renamed the `type`
+  // value itself moves none of them.
+  if (record !== undefined) {
+    const type =
+      typeof record.type === "string" && record.type !== ""
+        ? record.type
+        : UNTYPED_RECORD_KEY;
+    counts.types[type] = (counts.types[type] ?? 0) + 1;
+  }
+
   // A JSON object of another type is a record that could not have been a turn;
   // a line that is not a JSON object could have been anything.
   if (record !== undefined && record.type !== "assistant") {
@@ -1431,6 +1472,9 @@ async function runScan(): Promise<ScanResult> {
     records.zeroTokens += r.records.zeroTokens;
     records.unkeyed += r.records.unkeyed;
     records.foreignUsage += r.records.foreignUsage;
+    for (const [type, count] of Object.entries(r.records.types)) {
+      records.types[type] = (records.types[type] ?? 0) + count;
+    }
   }
 
   const result: ScanResult = {

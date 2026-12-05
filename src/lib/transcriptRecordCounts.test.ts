@@ -143,6 +143,10 @@ describe("a scan counts what it made of each record", () => {
       zeroTokens: 1,
       unkeyed: 1,
       foreignUsage: 0,
+      // Seven turns and one user record, and neither of the two lines that did
+      // not parse: the tally is of parsed lines, and `seen` is what carries the
+      // others.
+      types: { assistant: 7, user: 1 },
     });
     // The counts describe the entries, never adjust them.
     assert.equal(scan.entries.length, 5);
@@ -174,6 +178,8 @@ describe("a scan counts what it made of each record", () => {
       zeroTokens: 1,
       unkeyed: 0,
       foreignUsage: 0,
+      // The shrunk file's three records, and none of what it dropped.
+      types: { assistant: 3 },
     });
   });
 
@@ -202,6 +208,10 @@ describe("a scan counts what it made of each record", () => {
       zeroTokens: 1,
       unkeyed: 0,
       foreignUsage: 2,
+      // The rename is visible here and nowhere else: `"assistant_message"` is a
+      // key no share counts, and `"assistant"` is one turn short of the four
+      // turns that were read.
+      types: { assistant: 4, assistant_message: 2, user: 1 },
     });
     assert.equal(scan.entries.length, 4);
     assert.deepEqual(transcripts.recordDrift(scan.records), [
@@ -214,8 +224,45 @@ describe("a scan counts what it made of each record", () => {
     // adds nothing, and an appended record adds one rather than the file's three.
     const unchanged = await transcripts.scanUsage();
     assert.equal(unchanged.records.foreignUsage, 2);
+    assert.deepEqual(
+      unchanged.records.types,
+      scan.records.types,
+      "an unchanged tree tallied twice",
+    );
     fs.appendFileSync(renamed, `${renamedType()}\n`);
-    assert.equal((await transcripts.scanUsage()).records.foreignUsage, 3);
+    const appended = await transcripts.scanUsage();
+    assert.equal(appended.records.foreignUsage, 3);
+    assert.equal(appended.records.types.assistant_message, 3);
+  });
+
+  /**
+   * The tally is the one count that can see a renamed `type`, so it has to be
+   * right about the records that have no readable one: `type: 42` and an object
+   * with no `type` at all are format changes of their own, and neither may
+   * invent a key or throw. A line that did not parse is not in it at all —
+   * `seen` already counts those — which the key set is what asserts.
+   */
+  it("tallies every parsed line by its type, and gives one with no type its own key", async () => {
+    const before = (await transcripts.scanUsage()).records.types;
+
+    write("untypes", [
+      turn(),
+      user(),
+      JSON.stringify({ type: 42, message: { usage: { input_tokens: 1 } } }),
+      JSON.stringify({ message: { usage: { input_tokens: 1 } } }),
+      "not json at all",
+    ]);
+
+    const after = (await transcripts.scanUsage()).records.types;
+    assert.deepEqual(
+      Object.keys(after).sort(),
+      [...Object.keys(before), "(no type)"].sort(),
+      "the tally moved for a line that did not parse",
+    );
+    assert.equal(after["(no type)"], 2);
+    assert.equal(after.assistant, before.assistant + 1);
+    assert.equal(after.user, before.user + 1);
+    assert.equal(after.assistant_message, before.assistant_message);
   });
 });
 
@@ -227,6 +274,7 @@ describe("recordDrift", () => {
     zeroTokens: 0,
     unkeyed: 0,
     foreignUsage: 0,
+    types: {},
     ...c,
   });
 

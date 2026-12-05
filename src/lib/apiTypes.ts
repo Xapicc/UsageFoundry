@@ -532,6 +532,12 @@ export interface UsageResponse {
        * `"assistant"` looks like from here.
        */
       foreignUsage: number;
+      /**
+       * Every parsed line by its `type`, the CLI's record vocabulary on this
+       * disk. A rename of `"assistant"` moves the mass to a new key while every
+       * share above stays put, so this is what says what the CLI is writing.
+       */
+      types: Record<string, number>;
       drift: {
         kind: "rejected" | "zeroTokens" | "unkeyed" | "foreignUsage";
         count: number;
