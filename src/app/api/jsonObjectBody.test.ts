@@ -286,6 +286,7 @@ test("PATCH /api/tasks/[id] refuses a title that is not a string and leaves the 
 });
 
 // `String()` read `["squash"]` as "squash", the strategy that picks a git command.
+// `String()` read `["squash"]` as "squash", the strategy that picks a git command.
 test("POST /api/branches/queue refuses a strategy that is not a string", async () => {
   const { POST } = await import("./branches/queue/route");
   const body = JSON.stringify({ runIds: [runId], strategy: ["squash"] });
@@ -295,8 +296,48 @@ test("POST /api/branches/queue refuses a strategy that is not a string", async (
   assert.match(String(reply.error), /"strategy" has to be a string when it is given; got an array/);
 });
 
-// The twin the queue fix left alone: `String(["squash"])` is "squash", so the
-// array passed the two-literal narrowing and picked the git command.
+// A member that is not a string was filtered out rather than refused, so
+// `[queued, 5]` queued one branch and answered 200 as though both had, and a
+// list of nothing but non-strings answered "No branches were selected." — a
+// sentence about nothing having been selected rather than about what was sent.
+test("POST /api/branches/queue refuses a runIds member that is not a string, and queues nothing", async () => {
+  const { POST } = await import("./branches/queue/route");
+  const { queueView } = await import("../../lib/mergeQueue");
+  const { db } = await import("../../lib/db");
+  // A row `enqueue` would take, so the drop is the difference between a 200 with
+  // a row in the queue and a 400: with the fixture run alone the old route also
+  // answered 400, refusing the run rather than the list.
+  const queued = "run-json-body-queued";
+  db()
+    .prepare(
+      "INSERT INTO runs (id, folder, prompt, status, budget, created_at, isolation, repo_root, worktree_branch)" +
+        " VALUES (?, ?, ?, ?, ?, ?, 'worktree', ?, ?)",
+    )
+    .run(queued, path.join(root, "ws"), "task", "stopped", "{}", Date.now(), path.join(root, "repo"), "uf/queued");
+  const before = queueView();
+
+  for (const runIds of [[queued, 5], [queued, null], [5], [{}]]) {
+    const reply = await send(POST, "POST", "/api/branches/queue", "", JSON.stringify({ runIds }));
+    assert.equal(reply.status, 400, `${JSON.stringify(runIds)}: ${String(reply.error)}`);
+    assert.match(String(reply.error), /^"runIds" has to be a list of strings/);
+    assert.deepEqual(queueView(), before, "a refused batch reached the queue");
+  }
+});
+
+// The half that keeps the case above honest: the refusal has to be about a
+// member that is not a string and not about the list being short. An empty list
+// and no list at all are the route's own "nothing was selected" as they always
+// were, and a route that widened them into the new sentence would be changing
+// an answer no caller asked to have changed.
+test("POST /api/branches/queue still refuses an empty or absent runIds", async () => {
+  const { POST } = await import("./branches/queue/route");
+
+  for (const body of [{ runIds: [] }, {}]) {
+    const reply = await send(POST, "POST", "/api/branches/queue", "", JSON.stringify(body));
+    assert.equal(reply.status, 400, `${JSON.stringify(body)}: ${String(reply.error)}`);
+    assert.match(String(reply.error), /No branches were selected\./);
+  }
+});
 test("POST /api/runs/[id]/land refuses a strategy that is not a string", async () => {
   const { POST } = await import("./runs/[id]/land/route");
   const body = JSON.stringify({ strategy: ["squash"] });

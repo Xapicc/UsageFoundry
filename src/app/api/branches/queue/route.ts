@@ -9,7 +9,7 @@ import {
 } from "../../../../lib/mergeQueue";
 import { getRun } from "../../../../lib/orchestrator";
 import { getSettings } from "../../../../lib/settings";
-import { jsonNoStore, optionalStringField, readJsonObject } from "../../../../lib/http";
+import { jsonKind, jsonNoStore, optionalStringField, readJsonObject } from "../../../../lib/http";
 import { auditMutation } from "../../../../lib/requestLog";
 
 export const runtime = "nodejs";
@@ -108,10 +108,32 @@ async function postHandler(req: Request) {
   if (!read.ok) return read.response;
   const body = read.body;
 
-  const runIds = Array.isArray(body.runIds)
-    ? body.runIds.filter((v): v is string => typeof v === "string")
-    : null;
-  if (!runIds || runIds.length === 0) {
+  // Absent and `null` stay what this route always answered — nothing was
+  // selected — and only a list that was sent is a list that is refused.
+  if (body.runIds === undefined || body.runIds === null) {
+    return NextResponse.json({ error: "No branches were selected." }, { status: 400 });
+  }
+  // Refused rather than filtered: dropping a member queued the branches that
+  // were strings and answered 200 as though the whole list had, so
+  // `["a", 5]` queued one branch and a list of nothing but non-strings answered
+  // "No branches were selected." — about nothing having been selected rather
+  // than about what was sent. The order in the body is the order they land in,
+  // so a list that has had a member quietly taken out is not the list the
+  // operator asked for.
+  if (!Array.isArray(body.runIds)) {
+    return NextResponse.json(
+      { error: `"runIds" has to be a list of strings; got ${jsonKind(body.runIds)}.` },
+      { status: 400 },
+    );
+  }
+  if (!body.runIds.every((v): v is string => typeof v === "string")) {
+    return NextResponse.json(
+      { error: `"runIds" has to be a list of strings; got an array holding something that is not a string.` },
+      { status: 400 },
+    );
+  }
+  const runIds = body.runIds;
+  if (runIds.length === 0) {
     return NextResponse.json({ error: "No branches were selected." }, { status: 400 });
   }
 
