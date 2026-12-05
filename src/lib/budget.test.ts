@@ -15,6 +15,7 @@ import {
   installBudgetIsOff,
   evaluateInstallWindowGuard,
   installWindowDoorRefusal,
+  installWindowParkForRun,
   installWindowPolicyIsOff,
   installWindowResumeAt,
   installWindowVerdictForRun,
@@ -1904,6 +1905,55 @@ describe("installWindowResumeAt — which install refusals a live-resume run wai
     const under = evaluateInstallWindowGuard(policy, window(0.1), window(0.1));
     assert.equal(under.allowed, true);
     assert.equal(installWindowResumeAt("live-resume", under, session), null);
+  });
+});
+
+/**
+ * The same decision as a verdict, for the reader that has a run rather than a
+ * spawn — `sweepPaused`, which asks "does this clear the pause".
+ *
+ * Not decoration over `installWindowResumeAt`: that answer is already tested
+ * above and is one number, where this is the shape `planPausedRun` consumes.
+ * Both gates re-derived here would be a third copy of "the 5-hour code, and only
+ * under `live-resume`", and a stale copy parks a run that should have gone back
+ * to work or sends one back that should have waited — either of which looks like
+ * a fleet that is working.
+ */
+describe("installWindowParkForRun — the install's limit as a pause a run waits out", () => {
+  const SESSION_ENDS_AT = 1_700_000_300_000;
+  const session = window(0.9, SESSION_ENDS_AT);
+  const policy: InstallWindowPolicy = { maxSessionFraction: 0.6, maxWeeklyFraction: 0.8 };
+  const overSession = evaluateInstallWindowGuard(policy, session, window(0.1));
+  const overWeekly = evaluateInstallWindowGuard(policy, session, window(0.9));
+
+  it("is the refusal wearing the pause shape, carrying the sentence and the meters", () => {
+    // Narrowed here rather than at the fixture's edge, so the sentence compared
+    // below is the verdict's own and not a second spelling of it.
+    assert.ok(!overSession.allowed);
+    const park = installWindowParkForRun("live-resume", overSession, session);
+    assert.ok(park && !park.allowed);
+    assert.equal(park.allowed, false);
+    // The code, not `session_fraction`: a row parked on the install's limit and
+    // one parked on its own 5-hour guard are different events to an operator
+    // reading the run, and `stopCause` maps the two to different sentences.
+    assert.equal(park.code, "install_session");
+    assert.equal(park.disposition, "pause");
+    assert.equal(park.resumeAt, SESSION_ENDS_AT + RESUME_MARGIN_MS);
+    assert.equal(park.reason, overSession.reason, "the install's own words, not the run's");
+    assert.equal(park.meters, overSession.meters);
+  });
+
+  it("answers null for everything `installWindowResumeAt` answers null for", () => {
+    // Both gates, one at a time: the weekly code has no reset instant, and the
+    // other two enforcement modes end a run on this limit rather than waiting it
+    // out. A `local` or `codex` run never reaches here —
+    // `installWindowVerdictForRun` hands them `null` — so what comes back for
+    // those is an allowed verdict, which is the last case.
+    assert.equal(installWindowParkForRun("live-resume", overWeekly, session), null);
+    assert.equal(installWindowParkForRun("between-cycles", overSession, session), null);
+    assert.equal(installWindowParkForRun("live", overSession, session), null);
+    const under = evaluateInstallWindowGuard(policy, window(0.1), window(0.1));
+    assert.equal(installWindowParkForRun("live-resume", under, session), null);
   });
 });
 

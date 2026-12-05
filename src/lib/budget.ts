@@ -252,13 +252,18 @@ export type BudgetVerdict =
   | {
       allowed: false;
       /**
-       * Only one cause can be waited out, and this is it: the 5-hour window is
-       * the sole quantity here that refills on its own, on a schedule, with no
+       * Only one *window* can be waited out, and this is it: the 5-hour window
+       * is the sole quantity here that refills on its own, on a schedule, with no
        * configuration. The weekly window does not qualify — in its default
        * rolling mode it has no reset instant at all, only a total that decays
        * over days.
+       *
+       * Two codes share the shape rather than one, because both are that same
+       * window: the run's own `maxSessionFraction` and the install's
+       * `installSessionFractionLimit`. They are kept apart so the row a park
+       * leaves and the ending a run stops on name the limit that was reached.
        */
-      code: "session_fraction";
+      code: "session_fraction" | "install_session";
       reason: string;
       disposition: "pause";
       /** Epoch ms at which the run should try again. */
@@ -1572,7 +1577,9 @@ export function installWindowPolicyIsOff(policy: InstallWindowPolicy): boolean {
  * and there is no run here: what this verdict answers is "may something new
  * start", so the caller refuses and the next attempt reads the window again.
  * The 5-hour sentence still names its reset, because the person reading a
- * refusal wants to know whether to wait.
+ * refusal wants to know whether to wait. A caller that *does* have a run turns
+ * this verdict into that run's park through `installWindowParkForRun` below,
+ * which holds the mode and code gates for it.
  */
 export function evaluateInstallWindowGuard(
   policy: InstallWindowPolicy,
@@ -1798,6 +1805,41 @@ export function installWindowResumeAt(
   if (verdict.code !== "install_session") return null;
   if (enforcement !== "live-resume") return null;
   return session.endsAt + RESUME_MARGIN_MS;
+}
+
+/**
+ * The park a run waits out on the install's 5-hour limit, as a `BudgetVerdict`,
+ * or `null` when there is nothing to wait out.
+ *
+ * `installWindowResumeAt` answers the two loop doors, which act on the instant
+ * alone; this answers the third reader, `planPausedRun`, which needs a verdict
+ * because the question there is not "when" but "does this clear the pause".
+ * Turning the same answer into a verdict here rather than at that call keeps the
+ * mode gate and the code gate in the one function that holds them — a sweeper
+ * that spelled them out again would be a third copy of "only the 5-hour one, and
+ * only under `live-resume`", and the failure of a stale copy is a fleet that
+ * parks or resumes wrongly and looks busy either way.
+ *
+ * `null` for a `local` or `codex` run's verdict, an off limit, the weekly code
+ * and any mode but `live-resume`, because `installWindowResumeAt` returns `null`
+ * for each — and a run parked on the weekly code never parks in the first place,
+ * since the pre-cycle guard ends a run on it.
+ */
+export function installWindowParkForRun(
+  enforcement: EnforcementMode,
+  verdict: BudgetVerdict,
+  session: WindowState,
+): BudgetVerdict | null {
+  const resumeAt = installWindowResumeAt(enforcement, verdict, session);
+  if (resumeAt === null || verdict.allowed) return null;
+  return {
+    allowed: false,
+    code: "install_session",
+    reason: verdict.reason,
+    disposition: "pause",
+    resumeAt,
+    meters: verdict.meters,
+  };
 }
 
 /**
