@@ -17,6 +17,8 @@ import {
   SEND_BACK_ORIGIN,
   sendBackChain,
   sendBackRefusal,
+  fixRoundScope,
+  type AnsweredReview,
   type AutoReviewCandidate,
   type CertificationState,
   type CertifyingReview,
@@ -490,4 +492,56 @@ describe("sendBackRefusal", () => {
     assert.match(sendBackRefusal({ ...ready, required: false }) ?? "", /local model/);
     assert.match(sendBackRefusal({ ...ready, review: null }) ?? "", /latest review/);
   });
+});
+
+describe("fixRoundScope", () => {
+  const PRIOR = "b".repeat(40);
+  const fixRun: Parameters<typeof fixRoundScope>[0] = { origin: SEND_BACK_ORIGIN, originRef: "rev-prior", continuesRun: "run-rejected" };
+  const rejection: AnsweredReview = {
+    kind: "review",
+    runId: "run-rejected",
+    status: "completed",
+    verdict: "reject",
+    model: "claude-opus-4-5",
+    checkedBy: null,
+    headSha: PRIOR,
+    truncated: false,
+    unread: null,
+  };
+  const scope = (answered: Partial<AnsweredReview> | null, run = fixRun) =>
+    fixRoundScope(run, answered && { ...rejection, ...answered });
+
+  it("reads only the fix after a frontier model's whole reading rejected the branch", () => {
+    assert.deepEqual(scope({}), { kind: "since", from: PRIOR });
+    assert.deepEqual(scope({ truncated: true, unread: [] }), { kind: "since", from: PRIOR }, "cut, but every left-out line was read");
+  });
+
+  it("says nothing of a run that is no fix round", () => {
+    assert.deepEqual(scope({}, { ...fixRun, origin: "form" }), { kind: "whole", reason: null });
+    assert.deepEqual(scope({}, { ...fixRun, originRef: null }), { kind: "whole", reason: null });
+  });
+
+  // Each of these is a fix round whose rejection is not a reading of the whole
+  // branch by a frontier model, so scoping to the fix would land lines no model read.
+  const wholeBranch: Array<[string, Partial<AnsweredReview> | null]> = [
+    ["the answered review is gone", null],
+    ["it is another run's review", { runId: "someone-else" }],
+    ["it is a resolution, not a review", { kind: "resolve" }],
+    ["it is still running", { status: "running" }],
+    ["it failed", { status: "failed", verdict: null }],
+    ["it approved", { verdict: "approve" }],
+    ["it escalated", { verdict: "escalate" }],
+    ["the verify command wrote it", { checkedBy: "command", model: null }],
+    ["a Haiku wrote it", { model: "claude-haiku-4-5" }],
+    ["it recorded no commit", { headSha: null }],
+    ["it was cut and its reads were not recorded", { truncated: true, unread: null }],
+    ["it was cut and left a file unread", { truncated: true, unread: ["a.ts"] }],
+  ];
+  for (const [why, answered] of wholeBranch) {
+    it(`reads the whole branch when ${why}`, () => {
+      const got = scope(answered);
+      assert.equal(got.kind, "whole");
+      assert.match(got.kind === "whole" ? got.reason ?? "" : "", /^Reviewing the whole branch: /);
+    });
+  }
 });
