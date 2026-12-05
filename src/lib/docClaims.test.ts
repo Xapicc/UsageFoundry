@@ -605,6 +605,7 @@ describe("docs/agent/testing's \"Also in\" cells", () => {
     "docs/agent/testing.md",
     "docs/agent/testing-git-and-landing.md",
     "docs/agent/testing-edges-and-pages.md",
+    "docs/agent/testing-workflows-and-loops.md",
   ];
   const rowPattern = /^\| `([^`]+)` \| ([^|]*) \|$/;
   const labelPattern = /^\[([^\]]+)\]: (testing\/\S+\.md)$/;
