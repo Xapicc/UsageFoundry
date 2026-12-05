@@ -1565,6 +1565,43 @@ export function localWorkDirNotice(workDir: string): string {
 }
 
 /**
+ * What a local cycle is told about waiting on its own commands.
+ *
+ * Read off this install's sessions on 2026-12-05 over the thirteen most recent
+ * local runs (four repos): of 12,152 s wall time, 7,046 s was tool execution
+ * and 3,648 s of that was plain `sleep` — the model backgrounding a long
+ * command with `setsid`/`nohup` and then `sleep 240; tail log` instead of
+ * waiting on it, one run at `sleep 600` between log tails, plus `sleep 60;
+ * echo waited` calls that waited for nothing at all. Pi's `bash` tool has no
+ * default timeout (pi 1.7.0, `timeout: undefined` runs until the command
+ * exits), so nothing in the harness asks for the backgrounding; it is a
+ * trained-agent habit, the same kind `LOCAL_ARITHMETIC_NOTICE` and
+ * `localWorkDirNotice` were added for. Some of the waits were genuinely slow
+ * targets — an embedded database taking minutes to start in the sandbox — but
+ * those are waited on just as well in the foreground.
+ *
+ * Measured on a local model alone, and whether it shortens a local run is not
+ * yet measured. No digits, for the standing notices' rule.
+ *
+ * A Pi session resumed under a changed appended prompt gets the new prompt as a
+ * system message mid-conversation (`piAppendedPrompt`), so adding this costs
+ * every local run in flight that once, at the deploy. Do not reword it for
+ * style.
+ *
+ * Exported for the exact-equality test of `piSystemPrompt`.
+ */
+export const LOCAL_WAIT_NOTICE =
+  "A bash command you run in the foreground is not timed out: a build or a " +
+  "test that takes minutes simply takes minutes. Do not background a long " +
+  "command with setsid or nohup and then sleep for minutes and tail its log — " +
+  "the sleep is waiting you added yourself, and the command finishes just as " +
+  "soon in the foreground. If a command genuinely has to run in the " +
+  "background, block on it with wait in the same call, or poll in a short " +
+  "loop that returns the moment the work is done; never sleep for longer " +
+  "than the thing you wait for can take, and never sleep with nothing to " +
+  "check afterwards.";
+
+/**
  * What a run is told about the operator's board, and only when it has one.
  *
  * **Behavioural rather than descriptive**, which is the whole of why it is worth
@@ -2831,6 +2868,7 @@ export function piSystemPrompt(
     // holds it to.
     LOCAL_ARITHMETIC_NOTICE,
     localWorkDirNotice(workDir),
+    LOCAL_WAIT_NOTICE,
   ]
     .filter((notice): notice is string => Boolean(notice?.trim()))
     .join("\n\n");

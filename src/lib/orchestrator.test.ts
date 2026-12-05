@@ -10859,7 +10859,7 @@ describe("isRunStatus", () => {
  * sandbox in front of Pi confines nothing.
  */
 describe("buildPiArgs", () => {
-  const { buildPiArgs, PI_TOOLS, piSystemPrompt, codexPromptPreamble, LOCAL_ARITHMETIC_NOTICE, localWorkDirNotice } =
+  const { buildPiArgs, PI_TOOLS, piSystemPrompt, codexPromptPreamble, LOCAL_ARITHMETIC_NOTICE, localWorkDirNotice, LOCAL_WAIT_NOTICE } =
     require("./cycleInvocation") as typeof import("./cycleInvocation");
   const pi = {
     sandbox: ["--ro-bind", "/", "/", "--new-session", "--die-with-parent", "--"],
@@ -11012,14 +11012,14 @@ describe("buildPiArgs", () => {
     assert.throws(() => buildPiArgs({ ...base, model: null }), /no model/);
   });
 
-  it("appends the notice set a Codex cycle carries, the board's only with the board, then the two local notices", () => {
+  it("appends the notice set a Codex cycle carries, the board's only with the board, then the three local notices", () => {
     // The same judgement as `codexPromptPreamble`: no delegation notice for a
     // harness with no sub-agent tool, no rendering notice for a model declared
-    // text-only, no tmpdir notice about Claude's sandbox. The arithmetic and
-    // working-directory notices are the additions, each measured on a local
-    // model alone.
+    // text-only, no tmpdir notice about Claude's sandbox. The arithmetic,
+    // working-directory and wait notices are the additions, each measured on a
+    // local model alone.
     const workDir = "/workspace/.uf-worktrees/repo-0123456789ab-7";
-    const local = `${LOCAL_ARITHMETIC_NOTICE}\n\n${localWorkDirNotice(workDir)}`;
+    const local = `${LOCAL_ARITHMETIC_NOTICE}\n\n${localWorkDirNotice(workDir)}\n\n${LOCAL_WAIT_NOTICE}`;
     assert.equal(piSystemPrompt({}, true, workDir), `${codexPromptPreamble(null, true)}\n\n${local}`);
     assert.equal(piSystemPrompt({}, false, workDir), `${codexPromptPreamble(null, false)}\n\n${local}`);
     assert.notEqual(piSystemPrompt({}, true, workDir), piSystemPrompt({}, false, workDir));
