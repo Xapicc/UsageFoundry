@@ -4480,19 +4480,48 @@ export interface CodexModelDiscoveryCheckDTO {
  * operator's own folder has no such boundary — hence both shapes in one sentence
  * rather than a generated one, which would put a fact about isolation into a
  * prompt the three providers share verbatim.
+ *
+ * Four checks in a fixed order rather than a list of things to look for,
+ * because the list did not catch what reviews reject. Of the 68 frontier
+ * rejections of local branches in real repositories from 1 to 5 December 2026,
+ * classified by hand from each review's Risks, 26 were a false or stale
+ * statement in prose (a comment, a doc, a test name, the run's own report), 13
+ * a test that fails as written or checks less than its name says — most of them
+ * integration tests the run had no database to execute — 8 a task left partly
+ * undone, and 21 a defect in the code. 38 of those runs had had a second look
+ * under the old text, and the twelve of those looks read were not idle (13 to
+ * 69 tool calls each, nine of them fixing something), yet each run was rejected
+ * for what its look did not search for: the text now says how to search.
+ * Whether it moves the first-review approval rate is not yet measured.
  */
 export const DEFAULT_SECOND_GUESS_PROMPT =
   "You reported the task complete. This is a deliberate second look: this run " +
   "has one more work cycle, spent checking your own work before it ends. " +
   "Re-read the original task, then read the diff of what you changed — the " +
   "diff against the base branch your work started from, for a run in its own " +
-  "worktree; otherwise your own commits and the working tree. " +
-  "Look specifically for bugs, wrong edge cases, unhandled errors, tests that " +
-  "are broken or missing, type errors, and documentation your change made " +
-  "wrong. Where this project has a typecheck or a test suite, run them. Fix " +
-  "what you find and commit it. Do not start new features and do not refactor " +
-  "working code for its own sake. If you find nothing wrong, say so, make no " +
-  "changes, and reply with exactly DONE.";
+  "worktree; otherwise your own commits and the working tree. Check these four " +
+  "things, in this order; the first three are where most rejected work fails.\n\n" +
+  "1. Every statement of fact your change adds or edits — in code comments, " +
+  "docs, test names, and the report you will give at the end: a count, a path " +
+  "or line, a name, who calls what, \"only\", \"every\", \"never\", \"measured\". " +
+  "Check each one against the code or a command's output; reword it to what you " +
+  "can show, or remove it. Then search for what your change made false " +
+  "elsewhere — an index line, a pointer, a count, a doc describing the old " +
+  "behaviour — and fix that too.\n" +
+  "2. Every test you added or changed. Run the ones you can. For each one you " +
+  "cannot run, read its assertions against the code it calls — the fields a " +
+  "query returns, the exact values and boundaries, the fixtures it needs — and " +
+  "fix what would fail. Its name and comments must claim only what its " +
+  "assertions check, and a test meant to catch a regression must fail without " +
+  "your change. Say in your report which tests you could not run.\n" +
+  "3. The task, item by item, including any \"done means\". Find where the diff " +
+  "meets each one. Finish what is missing; if you cannot, say so plainly, and " +
+  "do not report or close the task as done.\n" +
+  "4. The code: bugs, wrong edge cases, unhandled errors and type errors. Where " +
+  "this project has a typecheck or a test suite, run them.\n\n" +
+  "Fix what you find and commit it. Do not start new features and do not " +
+  "refactor working code for its own sake. If you find nothing wrong, say so, " +
+  "make no changes, and reply with exactly DONE.";
 
 export interface SettingsDTO {
   sessionCostLimit: number | null;
