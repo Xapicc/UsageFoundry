@@ -88,6 +88,8 @@ export interface QueueRow {
   started_at: number | null;
   finished_at: number | null;
   resolve_cost: number;
+  /** A Cancel reached this row while the worker had it. See `cancelBatch`. */
+  cancel_asked: number;
 }
 
 /** Statuses that mean this row still expects the worker to touch it. */
@@ -620,10 +622,34 @@ export function enqueue(
 /**
  * Stop a batch that has not finished.
  *
- * The row in flight is left alone. A merge is a multi-step write into a
+ * The row in flight is not interrupted. A merge is a multi-step write into a
  * directory a person works in and a resolution is a child process holding a
  * checkout; interrupting either part-way is worse than the second or two it
  * takes to finish, and both already clean up after themselves.
+ *
+ * **A Cancel pressed while the worker has taken the row is recorded on the row,
+ * not dropped**, and the worker honours it at the one place that would otherwise
+ * undo it: `drainRepo`'s answer to `landRun` refusing the checkout somebody
+ * else holds. That refusal used to send the row back to the head of the queue
+ * whatever Cancel had done in between, so the branch merged as soon as the hold
+ * cleared — after the operator had cancelled it, with nothing on the row to say
+ * the Cancel had been undone. The row here is written twice: the recording below,
+ * which the panel shows while the worker is still deciding, and the answer
+ * `drainRepo` gives it.
+ *
+ * **Not every recorded Cancel is honoured, and the flag is read at exactly one
+ * place because that is the only outcome that leaves the row unanswered.** Every
+ * other answer `processOne` gives is already true of the branch — landed, failed,
+ * skipped, already landed — and overwriting it with a cancellation would trade a
+ * fact for a request. So a Cancel taken while the worker is deciding about a row
+ * whose checkout is free is followed by the merge anyway and the row says it
+ * landed: nothing between that decision and the merge itself looks at the flag.
+ * A row caught `resolving` is not recorded at all: that merge is in the run's own
+ * checkout, not the operator's, and only the resolution ends it.
+ *
+ * **The count returned is the rows this call cancelled**, and a recorded row is
+ * not among them — it is not cancelled yet, and counting it would promise an
+ * answer this call did not give.
  */
 export function cancelBatch(batchId: string): number {
   const res = db()
@@ -632,6 +658,11 @@ export function cancelBatch(batchId: string): number {
         " WHERE batch_id = ? AND status = 'queued'",
     )
     .run("Cancelled before it started.", Date.now(), batchId);
+  db()
+    .prepare(
+      "UPDATE merge_queue SET cancel_asked=1, message=? WHERE batch_id = ? AND status='landing'",
+    )
+    .run(CANCEL_RECORDED, batchId);
   return res.changes;
 }
 
@@ -639,12 +670,17 @@ export function cancelBatch(batchId: string): number {
  * Cancel the queued merges belonging to these runs, whichever batch they are in.
  *
  * The same rule `cancelBatch` follows and for the same reason: the row *in
- * flight* is left alone, because a merge is a multi-step write into the
+ * flight* is not interrupted, because a merge is a multi-step write into the
  * operator's own checkout and a resolution is a child process holding one, and
  * interrupting either part-way is worse than the second it takes to finish.
  * What differs is the selection — a workflow instance being halted knows its
  * runs, not which batch someone queued their branches in, and a batch may hold
  * branches from other work that has nothing to do with the halt.
+ *
+ * The row the worker has taken is recorded rather than dropped, exactly as
+ * `cancelBatch` records it and for exactly its reasons; `message` above is what
+ * the rows this call cancels say, and the recorded one says only that a
+ * cancellation was asked for until the worker answers it.
  *
  * An empty list is answered with 0 rather than built into `IN ()`, which SQLite
  * refuses outright.
@@ -660,6 +696,12 @@ export function cancelQueuedFor(
         ` WHERE status = 'queued' AND run_id IN (${runIds.map(() => "?").join(",")})`,
     )
     .run(message, Date.now(), ...runIds);
+  db()
+    .prepare(
+      "UPDATE merge_queue SET cancel_asked=1, message=?" +
+        ` WHERE status='landing' AND run_id IN (${runIds.map(() => "?").join(",")})`,
+    )
+    .run(CANCEL_RECORDED, ...runIds);
   return res.changes;
 }
 
@@ -846,6 +888,23 @@ function setStatus(
 }
 
 /**
+ * What a row says from the moment a Cancel is recorded against it, and what it
+ * says once the worker has acted on it. Two sentences rather than one because
+ * the first is true before the worker has answered and the second only after:
+ * a merge already begun is still reported as landed whatever Cancel asked.
+ */
+const CANCEL_RECORDED = "Cancellation recorded.";
+const CANCELLED_BEFORE_MERGE = "Cancelled before it merged.";
+
+/** Whether a Cancel was recorded against this row while the worker had it. */
+function cancelAsked(id: string): boolean {
+  const row = db()
+    .prepare("SELECT cancel_asked FROM merge_queue WHERE id = ?")
+    .get(id) as { cancel_asked: number } | undefined;
+  return row?.cancel_asked === 1;
+}
+
+/**
  * Put a row the worker took back at the head of its line, saying what holds it.
  *
  * `queued` rather than left `landing`, so that everything that reaches a row
@@ -854,6 +913,13 @@ function setStatus(
  * inside its grace, and `nextQueuedIn` hands it out first again, since its
  * `created_at` and `position` are unchanged. `started_at` is cleared because
  * nothing was started.
+ *
+ * **Never reached for a row somebody cancelled while this drain had it** —
+ * `drainRepo` reads `cancelAsked` first and answers the row `cancelled` there,
+ * which is the whole of the guard and is why this write needs none of its own.
+ * A `WHERE status='landing'` clause here was tried and removed: nothing else in
+ * the process moves a row off `landing` while a drain holds it, so the clause
+ * matched every row that reached it and cancelled nothing that should not have.
  */
 function requeue(id: string, waitingOn: string, resolveCost: number): void {
   db()
@@ -924,12 +990,13 @@ export function startWorker(): void {
  * says so once, and still says nothing about any other.
  *
  * **A row is answered even when this app is the thing that broke**, which is
- * the one status transition nothing else in the process can make. `setStatus`
- * is reachable only from here; `cancelBatch` and `cancelQueuedFor` touch
- * `queued` rows alone; and `reconcileMergeQueueOnBoot` needs a restart. So a
- * throw escaping this loop left the row it was on stuck at `landing` or
- * `resolving` for the life of the container — with `enqueue` then refusing that
- * run by name for ever, since `queuedRunIds` counts it as still in the queue,
+ * the one status transition nothing else in the process can make. `setStatus` is
+ * reachable only from here — `cancelBatch` and `cancelQueuedFor` write `cancelled`
+ * over a `queued` row and record a request against one this loop has taken, and
+ * `reconcileMergeQueueOnBoot` needs a restart — so a throw escaping this loop
+ * left the row it was on stuck at `landing` or `resolving` for the life of the
+ * container — with `enqueue` then refusing that run by name for ever, since
+ * `queuedRunIds` counts it as still in the queue,
  * and the panel pinning its batch as unfinished under a spinner. The operator
  * lands the branch by hand, it works, and the queue goes on saying `landing`.
  * That was reachable: `git()` documents that it never rejects and now holds to
@@ -1025,6 +1092,15 @@ async function drainRepo(repo: string): Promise<void> {
         });
 
         if (outcome.heldCheckout) {
+          // The Cancel that reached this row while this drain was deciding about
+          // it, which `cancelBatch` can only record — a row `landing` is out of
+          // its `WHERE`, and interrupting the merge behind it is worse than the
+          // second it takes to finish. Without the check here the row went back
+          // to the head of the line and merged as soon as the hold cleared.
+          if (cancelAsked(row.id)) {
+            setStatus(row.id, "cancelled", { message: CANCELLED_BEFORE_MERGE, resolveCost: outcome.resolveCost ?? 0 });
+            continue;
+          }
           requeue(row.id, outcome.message, outcome.resolveCost ?? 0);
           held = outcome.heldCheckout;
           continue;

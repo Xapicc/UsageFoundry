@@ -3091,7 +3091,10 @@ function walkMembers(
 
   // A merge already in flight is left alone, exactly as cancelling a batch
   // leaves it: it is a multi-step write into the operator's own checkout, and
-  // stopping half way through is worse than the second it takes to finish.
+  // stopping half way through is worse than the second it takes to finish. One
+  // the worker has taken is recorded on the row, and cancelled at its turn when
+  // it comes back off a held checkout rather than merging — the one place where
+  // nothing has begun.
   report.mergesCancelled = cancelQueuedFor(
     steps.map((s) => s.runId),
     `${cause}.`,
@@ -3154,7 +3157,9 @@ function haltBlocks(instanceId: string, cause: string): number {
         now,
         // The merges already queued are cancelled by `walkMembers` a moment
         // later; one in flight is left to finish, exactly as `cancelBatch` has
-        // it, so the batch's own rows stay the record of which branches landed.
+        // it, so the batch's own rows stay the record of which branches landed —
+        // and one taken is cancelled at its turn if it comes back off a held
+        // checkout rather than merging.
         `${cause} while it was landing branches.`,
         // A push already under way is not cancelled: `deliverRun` writes the
         // pull request to the run's row, which is the record of what was

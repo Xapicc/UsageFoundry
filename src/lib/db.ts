@@ -3408,6 +3408,21 @@ function migrate(db: Database.Database) {
       ON stack_request_runs(run_id, released_at);
   `);
 
+  // A Cancel that reached a row the merge worker had already taken.
+  //
+  // `cancelBatch` and `cancelQueuedFor` reach `queued` rows by design, because
+  // interrupting a merge into the operator's checkout or a resolution holding a
+  // run's own is worse than the second it takes to finish — and so, before this
+  // column, a Cancel pressed between `drainRepo` marking a row `landing` and its
+  // answer landed on nothing at all. What undid it was `requeue`: `landRun`
+  // refusing a held checkout put the row back at the head of the line whatever
+  // Cancel had asked for, so the branch merged as soon as the hold cleared.
+  // The flag is the request, and the worker reads it at that one point and
+  // answers the row `cancelled`. A row already merging is still left to finish,
+  // and one caught `resolving` is not flagged, since that merge is in the run's
+  // own checkout and only the resolution ends it.
+  addColumn(db, "merge_queue", "cancel_asked", "INTEGER NOT NULL DEFAULT 0");
+
   adoptModelsInUse(db);
   // After it, and never instead of it: the two answer different questions and an
   // install that needs adopting needs it done before there is a list to merge

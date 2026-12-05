@@ -13,9 +13,10 @@ import type Database from "better-sqlite3";
  * That the worker always answers the row it took, and only that.
  *
  * `setStatus` is reachable from `drainRepo` and from nowhere else: `cancelBatch`
- * and `cancelQueuedFor` touch `queued` rows alone, and `reconcileMergeQueueOnBoot`
- * needs a restart. So this loop is the only thing in the process that can move a
- * row off `landing` or `resolving`, and a throw escaping it stranded that row
+ * and `cancelQueuedFor` write `cancelled` over a `queued` row and record a request
+ * against one the worker has taken, and `reconcileMergeQueueOnBoot` needs a
+ * restart. So this loop is the only thing in the process that can move a row off
+ * `landing` or `resolving`, and a throw escaping it stranded that row
  * for the life of the container — while `queuedRunIds` went on counting the run
  * as queued, so `enqueue` refused it by name and the operator's only retry was
  * the manual Land button, which worked, on a branch whose queue row still said
@@ -984,6 +985,145 @@ describe("the merge worker behind a checkout somebody else holds", () => {
       }
     });
   }
+
+  /**
+   * The Cancel pressed while the worker is deciding about the row it took.
+   *
+   * A row the worker has taken is `landing`, and `cancelBatch` reaches `queued`
+   * alone — interrupting a merge or a resolution part-way is worse than the
+   * second it takes to finish — so the Cancel is recorded on the row instead and
+   * the worker reads it at the one place that would undo it: `drainRepo`'s answer
+   * to `landRun` refusing the held checkout. Without that read the row went back
+   * to the head of the line and merged as soon as the hold cleared, with nothing
+   * on it to say the Cancel had been undone.
+   *
+   * **The window needs no machinery to reach, and nothing here waits for it.**
+   * `enqueue` ends in `startWorker`, which claims the repository and runs
+   * `drainRepo` synchronously up to its first `await`; `setStatus(row.id,
+   * "landing")` is before that await, so the row is already `landing` when
+   * `enqueue` returns and this Cancel — no `await` between the two — is inside
+   * the window on every run. Everything below it waits on a condition rather
+   * than the clock, per `docs/agent/testing/waits-and-scene-templates.md`.
+   *
+   * The hold is the Deliver's `git remote` rather than the Land's `git merge`,
+   * so the row is refused at `landRun`'s folder claim and never merges.
+   */
+  it("keeps a Cancel pressed while the row is landing, cancelled", async () => {
+    makeRun("xxxxxxxx", "xxxxxxxx.txt");
+    makeRun("yyyyyyyy", "yyyyyyyy.txt");
+
+    const pressed = land.deliverRun("yyyyyyyy");
+    // Out here rather than in the `try`, so the `finally` can cancel the batch
+    // this case queued before it failed.
+    let batchId: string | undefined;
+    try {
+      await holdAt("remote");
+      const queued = mergeQueue.enqueue(["xxxxxxxx"], { strategy: "merge", autoResolve: false });
+      assert.ok(queued.ok, JSON.stringify(queued));
+      batchId = queued.batchId;
+
+      // No `await` between the two, and that is the whole of the case: the row is
+      // the worker's to answer whatever Cancel does to it, and the operator is
+      // told so on the row itself rather than left to press twice.
+      mergeQueue.cancelBatch(queued.batchId);
+      const [taken] = mergeQueue.batchRows(queued.batchId);
+      assert.equal(taken.status, "landing", `${taken.status}: ${taken.message ?? ""}`);
+      assert.match(
+        taken.message ?? "",
+        /Cancellation recorded/,
+        "the Cancel left nothing on the row it reached",
+      );
+
+      // Wait for the worker to read the flag and answer the row `cancelled` before
+      // releasing the Deliver's hold. Without this, the Deliver and the worker race:
+      // if the Deliver drops its claim first, `landRun` finds the folder free and
+      // the merge proceeds on correct code, producing a false failure.
+      for (let i = 0; i < 3_000; i++) {
+        const [poll] = mergeQueue.batchRows(queued.batchId);
+        if (poll.status !== "landing") break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+
+      release("remote");
+      await pressed;
+
+      // Until the worker owes the batch nothing, for one that went on to land it.
+      const [row] = await settle(queued.batchId);
+      assert.equal(row.status, "cancelled", `${row.status}: ${row.message ?? ""}`);
+      // No merge ran for it. Read after the Deliver has finished, so this is not
+      // a repository whose merge is still in flight.
+      assert.throws(() => git(repo, "cat-file", "-e", "main:xxxxxxxx.txt"));
+    } finally {
+      // The Cancel first and before the release, and then the worker out of the
+      // way, for the same reasons the case above gives.
+      if (batchId !== undefined) mergeQueue.cancelBatch(batchId);
+      release("remote");
+      await pressed;
+      clearHold("remote");
+      for (const deadline = Date.now() + 5_000; mergeQueue.isWorking(); ) {
+        if (Date.now() > deadline) break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    }
+  });
+
+  /**
+   * The same window through the other door into it: a workflow's halt rather than
+   * the operator's Cancel button. `cancelQueuedFor` selects by run id and carries
+   * the same recording, because a halted instance's branch behind a held checkout
+   * merged the moment the hold cleared exactly as a cancelled one did. Its
+   * statement is `cancelBatch`'s with a different `WHERE`, and nothing else in
+   * this file reaches it — so a clause wrong in it is a defect with no case and no
+   * error, one row merging into a checkout somebody had stopped.
+   */
+  it("keeps a halt that reached the row landing from merging its branch", async () => {
+    makeRun("zzzzzzzz", "zzzzzzzz.txt");
+    makeRun("oooooooo", "oooooooo.txt");
+
+    const pressed = land.deliverRun("oooooooo");
+    let batchId: string | undefined;
+    try {
+      await holdAt("remote");
+      const queued = mergeQueue.enqueue(["zzzzzzzz"], { strategy: "merge", autoResolve: false });
+      assert.ok(queued.ok, JSON.stringify(queued));
+      batchId = queued.batchId;
+
+      mergeQueue.cancelQueuedFor(["zzzzzzzz"], "Workflow instance stopped.");
+      const [taken] = mergeQueue.batchRows(queued.batchId);
+      assert.equal(taken.status, "landing", `${taken.status}: ${taken.message ?? ""}`);
+      assert.match(
+        taken.message ?? "",
+        /Cancellation recorded/,
+        "the halt left nothing on the row it reached",
+      );
+
+      // Wait for the worker to read the flag and answer the row `cancelled` before
+      // releasing the Deliver's hold (same race as the case above).
+      for (let i = 0; i < 3_000; i++) {
+        const [poll] = mergeQueue.batchRows(queued.batchId);
+        if (poll.status !== "landing") break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+
+      release("remote");
+      await pressed;
+      const [row] = await settle(queued.batchId);
+      assert.equal(row.status, "cancelled", `${row.status}: ${row.message ?? ""}`);
+      assert.throws(() => git(repo, "cat-file", "-e", "main:zzzzzzzz.txt"));
+    } finally {
+      // A row still `queued` here — this case failing before the worker answered
+      // it — is the one thing `cancelQueuedFor` does reach, so this is the Cancel
+      // that hands the repository back rather than the one the case is about.
+      mergeQueue.cancelQueuedFor(["zzzzzzzz"], "Workflow instance stopped.");
+      release("remote");
+      await pressed;
+      clearHold("remote");
+      for (const deadline = Date.now() + 5_000; mergeQueue.isWorking(); ) {
+        if (Date.now() > deadline) break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    }
+  });
 
   it("leaves a batch waiting on the checkout to Cancel, which a row held `landing` would not", async () => {
     makeRun("vvvvvvvv", "vvvvvvvv.txt");
