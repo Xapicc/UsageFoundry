@@ -7541,8 +7541,9 @@ async function settleReviewByCommand(
     // not a verdict on the branch. It ends within `VERIFY_TIMEOUT_MS`, and a
     // halt or a shutdown ends this wait at the same check as every other.
     while (outcome.busy) {
-      // The question before the wait is masked by the one after it — a halt
-      // landing in `pause()` is caught there, and no case can separate them.
+      // Defence in depth rather than pinned: this one is for a halt that landed
+      // in the `verifyOne` above. Skip it and the one after `pause()` still ends
+      // the wait before the next command runs, so no case can separate them.
       if (!reviewStillOpen(instanceId, blockId)) return;
       await pause();
       if (!reviewStillOpen(instanceId, blockId)) return;

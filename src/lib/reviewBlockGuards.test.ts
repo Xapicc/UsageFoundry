@@ -279,33 +279,38 @@ describe("a review block whose workflow is halted", () => {
     }
     assert.ok(halted, "the halt did not land in the turn after the review started");
     const stoppedAt = storedInstance("inst-signal").stoppedAt!;
-    assert.equal(reviewRunning("signal-origin"), false, "the reviewer was never signalled");
+    // The one assertion here that tells "with the check" from "without it": the
+    // stub answers by itself after `SLOW_REVIEW_MS`, so a reviewer left to run on
+    // finishes close to that and this fails on the arithmetic.
     const [review] = reviewsOf("signal-origin");
-    // The stub answers by itself after `SLOW_REVIEW_MS`, so a reviewer that was
-    // not signalled finishes close to that and this fails on the arithmetic.
     assert.ok(
       review.finished_at! - stoppedAt < SLOW_REVIEW_MS - 500,
       `the reviewer ran on to its own answer ${review.finished_at! - stoppedAt} ms after the halt`,
     );
+    // The two below hold either way and say only that the case reached the
+    // moment: the block cannot settle before its reviewer ends, and what keeps the
+    // reviewer's exit off the item is the `!open()` after the `review_id` write.
+    assert.equal(reviewRunning("signal-origin"), false, "the reviewer was still running when the block settled");
     assert.deepEqual(
       workflows.reviewItemsOf("inst-signal", "r").map((i) => [i.status, i.note]),
       [["reviewing", null]],
-      "the signalled reviewer's exit was read as a verdict on a halted block",
+      "the reviewer's own answer was written onto the item",
     );
   });
 
   it("stops waiting for its fix run the moment the block is closed under it", async () => {
-    // A fix run this case never ends, and the block's row closed as a halt
-    // writes it. Nothing stops that run here — no walk, no signal — so the wait
+    // A fix run this case never ends, and the block's row closed the way a halt
+    // closes one. Nothing stops that run here — no walk, no signal — so the wait
     // has no other way out, and a block left polling one holds the review block
     // open against a workflow that reads stopped.
     //
-    // A simulation of the halt rather than one: a real `stopInstance` walks the
-    // instance's runs and ends a `queued` fix run, so it cannot leave the state
-    // this question exists for, and `reviewStillOpen` reads only the block row
-    // and the shutdown flag. That is the judgement call — the row is written the
-    // way a halt writes it, not by pressing Stop — and it is the reason this case
-    // can pin the check at all.
+    // The halt is written rather than pressed, and that is the judgement call:
+    // a real `stopInstance` walks the instance's runs and ends a `queued` fix
+    // run, so it cannot leave the state this question exists for. What it writes
+    // is written here instead — `haltBlocks`' own row for a review block that was
+    // `thinking`, down to the sentence `haltCause` composes — and because
+    // `reviewStillOpen` reads only the block's row and the shutdown flag, that
+    // row is the whole of what the question asks.
     //
     // The fix run is left `queued` and never ended. Nothing promotes it only
     // because the harness sets `maxConcurrentRuns: 0`, so a case that raises that
@@ -324,12 +329,20 @@ describe("a review block whose workflow is halted", () => {
       "queued",
       "the fix run had already ended, so nothing was left to wait for",
     );
-    dbMod
+    // The same statement `haltBlocks` runs for a block whose kind is `review` and
+    // whose status is `thinking`, guarded on that status so the write below is
+    // known to have closed one rather than nothing.
+    const closed = dbMod
       .db()
       .prepare(
-        "UPDATE workflow_instance_blocks SET status='halted' WHERE instance_id='inst-halt-fix' AND node_id='r'",
+        "UPDATE workflow_instance_blocks SET status='failed', finished_at=?, error=?" +
+          " WHERE instance_id='inst-halt-fix' AND node_id='r' AND status='thinking'",
       )
-      .run();
+      .run(
+        Date.now(),
+        `${workflows.haltCause({ kind: "operator" }, "Reviewed inst-halt-fix")} while it was reviewing branches.`,
+      );
+    assert.equal(closed.changes, 1, "the block was not `thinking`, so nothing below was closed as a halt would");
 
     // A deadline of the case's own rather than the harness's 30 s: the fix run is
     // never ended, so on a block that kept waiting this is the only thing that
