@@ -21,7 +21,11 @@ const READ_FAILURE = /could not be read:/;
 const CACHE_BOUND = /Transcript cache at its bound\./;
 const DRIFT = /Transcripts may be in a format this app does not read:/;
 
-type Drift = { kind: "rejected" | "zeroTokens" | "unkeyed"; count: number; of: number };
+type Drift = {
+  kind: "rejected" | "zeroTokens" | "unkeyed" | "foreignUsage";
+  count: number;
+  of: number;
+};
 
 interface Conditions {
   noCeilings?: boolean;
@@ -184,4 +188,16 @@ test("a drifted share says which way the figures are wrong", () => {
   assert.match(long, /900 of 40,000<\/span> turns carried no request id/);
   assert.match(long, /more than once/);
   assert.doesNotMatch(long, /may be short/);
+
+  // A renamed `type` reads as every turn missing rather than as a few missing:
+  // "short" is right about the direction and wrong about the amount.
+  const renamed = render(
+    "dashboard",
+    { drift: [{ kind: "foreignUsage", count: 40_000, of: 40_000 }] },
+  );
+  assert.match(
+    renamed,
+    /40,000 of 40,000<\/span> records carried token counts under a type this app does not read as a turn/,
+  );
+  assert.match(renamed, /may be short/);
 });

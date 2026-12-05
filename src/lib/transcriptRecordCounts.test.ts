@@ -68,6 +68,19 @@ function user(): string {
   });
 }
 
+/**
+ * A turn written under a renamed `type` — the one format change every share in
+ * `recordDrift` is blind to, because they are all shares of what the reader
+ * recognised. Nothing else about it is unusual, which is the point: `parseLine`
+ * drops it before any count would notice, `seen` stops growing and the
+ * dashboard shows a quiet week.
+ */
+function renamedType(): string {
+  const rec = JSON.parse(turn()) as Record<string, unknown>;
+  rec.type = "assistant_message";
+  return JSON.stringify(rec);
+}
+
 function write(name: string, lines: string[], trailing = ""): string {
   const file = path.join(projects, `${name}.jsonl`);
   fs.writeFileSync(file, `${lines.join("\n")}\n${trailing}`);
@@ -129,6 +142,7 @@ describe("a scan counts what it made of each record", () => {
       synthetic: 1,
       zeroTokens: 1,
       unkeyed: 1,
+      foreignUsage: 0,
     });
     // The counts describe the entries, never adjust them.
     assert.equal(scan.entries.length, 5);
@@ -159,7 +173,40 @@ describe("a scan counts what it made of each record", () => {
       synthetic: 0,
       zeroTokens: 1,
       unkeyed: 0,
+      foreignUsage: 0,
     });
+  });
+
+  /**
+   * The gap this count exists for. A CLI that renamed `type: "assistant"`
+   * itself leaves every turn parseable, uncounted and unreported: the ordinary
+   * turns are still read, the ones written under another name are not turns as
+   * far as anything else here is concerned, and the only thing that says so is
+   * the token count they carry.
+   *
+   * Written against the running totals rather than fresh ones, because the cases
+   * above leave their fixtures on disk; the `zeroTokens` entry beside the new one
+   * is the zero-token turn of the case above it.
+   */
+  it("counts a turn written under a renamed type, and reports it at one record", async () => {
+    write("renamed", [turn(), renamedType(), renamedType(), user()]);
+
+    const scan = await transcripts.scanUsage();
+    // Three ordinary turns and two under another name: the other name reaches
+    // neither `seen` nor an entry, and only this count says so.
+    assert.deepEqual(scan.records, {
+      seen: 3 + 1,
+      accepted: 3 + 1,
+      synthetic: 0,
+      zeroTokens: 1,
+      unkeyed: 0,
+      foreignUsage: 2,
+    });
+    assert.equal(scan.entries.length, 4);
+    assert.deepEqual(transcripts.recordDrift(scan.records), [
+      { kind: "zeroTokens", count: 1, of: 4 },
+      { kind: "foreignUsage", count: 2, of: 6 },
+    ]);
   });
 });
 
@@ -170,12 +217,15 @@ describe("recordDrift", () => {
     synthetic: 0,
     zeroTokens: 0,
     unkeyed: 0,
+    foreignUsage: 0,
     ...c,
   });
 
   it("reports nothing for the records this container's transcripts held", () => {
     // 2026-12-03: 184,509 assistant records, none rejected; 61,323 synthetic;
-    // none of the rest with zero tokens; 82 with no request id.
+    // none of the rest with zero tokens; 82 with no request id. That reading
+    // classified every line but named only `assistant`, so `foreignUsage` is 0
+    // here on the assumption it left open rather than on a measurement.
     assert.deepEqual(
       transcripts.recordDrift(
         counts({ seen: 184_509, accepted: 184_509, synthetic: 61_323, unkeyed: 82 }),
@@ -200,6 +250,23 @@ describe("recordDrift", () => {
     assert.deepEqual(transcripts.recordDrift(unkeyedOver), [
       { kind: "unkeyed", count: 101, of: 10_000 },
     ]);
+  });
+
+  /**
+   * The one share with no threshold. A renamed `type` is 0% of records today and
+   * near 100% after the change, so any share in between reads the workload
+   * rather than the format — one record is the report.
+   */
+  it("reports a token count on a record of another type at any count", () => {
+    assert.deepEqual(transcripts.recordDrift(counts({ foreignUsage: 1 })), [
+      { kind: "foreignUsage", count: 1, of: 1 },
+    ]);
+    // Against a week that still has assistant turns: 2 of 1,002, and it reports
+    // all the same.
+    assert.deepEqual(
+      transcripts.recordDrift(counts({ seen: 1_000, accepted: 1_000, foreignUsage: 2 })),
+      [{ kind: "foreignUsage", count: 2, of: 1_002 }],
+    );
   });
 
   it("leaves the CLI's own synthetic records out of the denominator", () => {
