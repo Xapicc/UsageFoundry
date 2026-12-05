@@ -142,6 +142,20 @@ async function until(what: string, ready: () => boolean): Promise<void> {
   assert.equal(ready(), true, `never happened: ${what}`);
 }
 
+/**
+ * The window a case asserting that no further child was started has to hold
+ * open. A turn started by mistake is spawned asynchronously and announces
+ * itself only once the stub has booted and written its `calls` file, and no
+ * state this process owns says whether it is coming, so the absence cannot be
+ * awaited — only waited out. 300 ms is twenty times the stub's boot (a node
+ * child measured 8-13 ms to its first write here, and this one reads a plan
+ * file and writes an argv file first) and is the length the suite's other
+ * negative assertions use.
+ */
+async function graceForAnUnwantedTurn(): Promise<void> {
+  await sleep(300);
+}
+
 function graphWith(turnRetries: number | undefined, provider: string | null = null): string {
   return JSON.stringify({
     nodes: [
@@ -298,7 +312,7 @@ describe("an orchestrator block whose deciding turn failed", () => {
     plan("cap", "cap", "cap");
     const id = instance("cap", { turnRetries: 2 });
     const after = await run(id);
-    await sleep(300);
+    await graceForAnUnwantedTurn();
 
     const argv = JSON.parse(fs.readFileSync(path.join(stubDir, "argv-0"), "utf8")) as string[];
     assert.equal(argv[argv.indexOf("--max-budget-usd") + 1], "0.5", "the turn was handed the limit");
