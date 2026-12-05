@@ -655,3 +655,77 @@ describe("a work cycle whose output has a line that cannot be read", () => {
     );
   });
 });
+
+/**
+ * That a chunk of a cycle's stderr whose log write throws costs the log line
+ * and not the tail.
+ *
+ * The stderr half of the stdout case above. The handler called `log` — which
+ * `emit` implements as an INSERT plus a synchronous call of every bus
+ * subscriber — before it appended to `stderrTail`, so a throw there skipped the
+ * append and left the exception in the stream's `data` handler, to reach the
+ * server process the way a stdout throw did. The tail is what the refusal
+ * branches read, and a refusal the CLI writes only to stderr is otherwise
+ * unavailable to the branch that decides whether the run failed or the window
+ * is simply full. A real child for the rest of this file's reason: what is
+ * pinned is the handler a real pipe's chunk reaches.
+ */
+describe("a work cycle whose stderr cannot be written to the run's log", () => {
+  it("keeps the tail, and says so on the log", { timeout: 20_000 }, async () => {
+    const id = insertRun();
+    const bus = (await import("./runEvents")).bus;
+    // A throwing subscriber is one of the two ways `emit` throws, the other
+    // being the INSERT. It is the one arrangeable here without breaking every
+    // later write as well, which the cycle's own ending needs to report.
+    const failStderrLog = (event: { kind: string; payload: Record<string, unknown> }) => {
+      if (event.kind === "log" && event.payload.stream === "stderr") {
+        throw new Error("the log write failed");
+      }
+    };
+    bus.on(id, failStderrLog);
+    // A throw out of a stream's `data` handler reaches the process, and an
+    // uncaught exception here would take the whole file with it rather than
+    // failing this case. Captured instead of installed, so the assertion below
+    // is what says whether the handler contained it.
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown) => uncaught.push(err);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const res = await orchestrator.runIteration(
+        id,
+        workspace,
+        ["-e", 'console.error("a refusal the CLI writes only to stderr")'],
+        orchestrator.selectCycleAdapter(null),
+        launcher(),
+        false,
+        60_000,
+        () => {},
+        false,
+      );
+
+      assert.deepEqual(
+        uncaught,
+        [],
+        "the throw from the log write escaped the stderr handler into the server process",
+      );
+      assert.match(
+        res.stderrTail,
+        /a refusal the CLI writes only to stderr/,
+        "the chunk never reached `stderrTail`, which is what the refusal branches read",
+      );
+      const said = orchestrator
+        .runEvents(id)
+        .events.filter((e) => e.kind === "log")
+        .map((e) => String(e.payload.message ?? ""));
+      assert.ok(
+        said.some((m) =>
+          /could not be written to the run's log \(the log write failed\)/.test(m),
+        ),
+        "an unlogged chunk must be on the run's log, not swallowed",
+      );
+    } finally {
+      bus.off(id, failStderrLog);
+      process.off("uncaughtException", onUncaught);
+    }
+  });
+});
