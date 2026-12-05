@@ -272,9 +272,10 @@ describe("stampBranchCommits stamps the run's commits and nothing else", () => {
   function scene(name: string): { repo: string; base: string } {
     const repo = path.join(root, name);
     // The base commit is copied from one template built for this describe rather
-    // than made ten times: `stampBranchCommits` reads commits and never the
-    // index, so nothing here is the first `status` re-read a copy's stat data
-    // costs. The branch cut is the scene's own and stays here.
+    // than made ten times. `stampBranchCommits` runs `rev-list`, `cat-file`,
+    // `commit-tree` and `update-ref` and never reads the index, so the one-off
+    // re-read a copy's stat data costs falls on nothing here. The branch cut is
+    // the scene's own and stays here.
     const base = seedScene(root, sh, repo, null, { "a.txt": "base\n" });
     sh(repo, "checkout", "-q", "-b", "uf/work");
     return { repo, base };

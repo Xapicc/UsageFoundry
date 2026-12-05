@@ -149,8 +149,8 @@ function sh(cwd: string, ...args: string[]): string {
 }
 
 function makeRepo(at: string): string {
-  // Copied from one template built for this file rather than initialised eight
-  // times over: the seed commit is the same every time, and the init, add,
+  // Copied from one template built for this file rather than initialised for
+  // every case: the seed commit is the same every time, and the init, add and
   // commit it stood for were most of the git children a scene spent.
   seedScene(tmp, sh, at, null, { "seed.txt": "seed\n" });
   return at;

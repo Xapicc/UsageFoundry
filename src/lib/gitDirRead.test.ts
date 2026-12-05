@@ -65,9 +65,9 @@ function writeHook(hooksDir: string, name: string, body: string) {
 function makeRepository(parent: string, name: string): { repo: string; worktree: string } {
   const repo = path.join(parent, name);
   // The repository is copied from one template built for this file, its plants
-  // cleared by `setupGit` as they are in a build: what a case plants is written
-  // to the copy's own git directory afterwards, and the fourteen repositories
-  // here spent an init, an add and a commit each on a base none of them varies.
+  // cleared by `setupGit` exactly as they are in a build: what a case plants is
+  // written to the copy's own git directory afterwards, and every repository
+  // here spent an init, an add and a commit on a base none of them varies.
   // The linked worktree is the scene's own and stays here.
   seedScene(
     root,
