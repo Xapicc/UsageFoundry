@@ -348,7 +348,7 @@ describe("an orchestrator block whose deciding turn failed", () => {
     plan("fail", "ok");
     const id = instance("budget", { turnRetries: 2, budget: { maxInstanceCostUSD: 0.15 } });
     const after = await run(id);
-    await sleep(300);
+    await graceForAnUnwantedTurn();
 
     // The first attempt was started under a total of zero. The retry would have
     // been the second, with the failed attempt's 0.2 already over the limit.
