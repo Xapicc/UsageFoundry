@@ -1033,8 +1033,15 @@ describe("the merge worker behind a checkout somebody else holds", () => {
       assert.ok(queued.ok, JSON.stringify(queued));
       batchId = queued.batchId;
 
-      // Not the wait's `Waiting —` message: the row says that only once it has
-      // already been put back, which is past the window this case is in.
+      // Two conditions, and the order they are read in is the case. The worker
+      // has claimed this repository — `enqueue` returns before it is started —
+      // and its own look, `waitForCheckout` at this file's 20 ms, is over, so
+      // this row is waiting and the next pass takes it. Measured 2026-12-05:
+      // between those two and the Cancel the row is `queued` and says `Waiting —`,
+      // which is why waiting for the message first is not the same as waiting for
+      // both, and why neither order is redundant. A Cancel earlier is the case
+      // above's, and one taken after this row's refusal is too: both reach a
+      // `queued` row and never reach `requeue`.
       await settleWaiting(queued.batchId, /^Waiting — /);
       await settleWorking();
       assert.equal(mergeQueue.cancelBatch(queued.batchId), 1, "the Cancel reached nothing");
