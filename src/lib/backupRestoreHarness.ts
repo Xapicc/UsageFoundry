@@ -60,14 +60,24 @@ interface ScriptRun {
  * raises `ENOSPC`, which is the same unhandled throw out of the same call.
  * `umask` goes through the same shell, so a case about file modes starts from
  * the usual 022 rather than whatever this process inherited.
+ *
+ * `partialModes` names a file the child appends the mode of every `*partial*`
+ * file it renames into, read by `backupPartialModeHook.ts` and `--require`d in
+ * ahead of the script. It is here rather than a poll of the directory from this
+ * side because the `.partial` exists only while the snapshot is being written:
+ * the child can finish before a parent that is busy lists it, and a mode that
+ * was wrong for the whole write then reads as a mode nobody ever saw.
  */
 export function runScript(
   script: string,
   args: string[],
-  opts: { fileLimitBlocks?: number; umask?: string } = {},
+  opts: { fileLimitBlocks?: number; umask?: string; partialModes?: string } = {},
 ): Promise<ScriptRun> {
   let file = process.execPath;
   let argv = [path.join(repoRoot(), "scripts", script), ...args];
+  if (opts.partialModes !== undefined) {
+    argv = ["--require", path.join(__dirname, "backupPartialModeHook.js"), ...argv];
+  }
   const steps: string[] = [];
   const params: string[] = [];
   if (opts.umask !== undefined) {
@@ -84,7 +94,11 @@ export function runScript(
   }
   return new Promise((resolve) => {
     const child = spawn(file, argv, {
-      env: { ...process.env, DATA_DIR: dataDir },
+      env: {
+        ...process.env,
+        DATA_DIR: dataDir,
+        ...(opts.partialModes === undefined ? {} : { UF_PARTIAL_MODE_MARKER: opts.partialModes }),
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
