@@ -3561,6 +3561,16 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
     // the predecessor's commits and this run's own are the same ref, and that
     // ref is what is being checked out. The half of the guard that is a real
     // fact is kept: a branch that has been deleted is refused by name.
+    //
+    // A slot that stands on disk while git does not hold it is refused before
+    // any git runs — see `unregisteredCheckoutRefusal`. Adoption is not the
+    // answer here either: this app cannot explain why the registration is gone,
+    // so handing a billed agent a tree whose provenance it cannot read is the
+    // same call the operator is being asked to make.
+    const standing = unregisteredSlotContents(slotPath);
+    if (standing !== null) {
+      throw new Error(unregisteredCheckoutRefusal(slotPath, branch, standing));
+    }
     await requireBranch(repoRoot, run, branch);
     const add = await addWorktree(repoRoot, slotPath, branch, { timeoutMs: CHECKOUT_GIT_TIMEOUT_MS, movedRefusal });
     if (!add.ok) {
@@ -3844,6 +3854,53 @@ function unfinishedCheckoutRefusal(moved: string, repoRoot: string, slotPath: st
     `\`git worktree unlock ${slotPath}\` and then \`git worktree prune\` in ${repoRoot} clear git's record ` +
     `of it, and the next start checks ${branch} out there again; a branch this run made, only while it still ` +
     "points at the commit the run started from."
+  );
+}
+
+/**
+ * What stands at a slot git does not register, in the words a refusal needs,
+ * or null when nothing does.
+ *
+ * Null for a path that is not there and for one that is there but **empty**:
+ * `git worktree add` writes into an existing empty directory without complaint,
+ * where one holding even a single file or a stale `.git` file is git's
+ * `fatal: '<path>' already exists` (measured, git 2.39.5). So an empty
+ * directory loses nothing by the add below, and refusing it would stop a run
+ * over a directory that holds no work.
+ *
+ * A directory that cannot be listed counts as standing there: refusing is the
+ * recoverable mistake, the same call `slotIsDirty` makes.
+ */
+function unregisteredSlotContents(slotPath: string): string | null {
+  let names: string[];
+  try {
+    names = fs.readdirSync(slotPath);
+  } catch (err) {
+    return `It could not be listed (${err instanceof Error ? err.message : String(err)})`;
+  }
+  if (names.length === 0) return null;
+  return `It still holds ${names.length} ${names.length === 1 ? "entry" : "entries"}`;
+}
+
+/**
+ * Why a continuation stopped where its predecessor's checkout stands on disk
+ * and git no longer registers it.
+ *
+ * Not `reusedCheckoutRefusal`'s or `unfinishedCheckoutRefusal`'s: git has no
+ * record of this directory at all, so there is no lock to describe and nothing
+ * to promise about what the next start does with it — with the directory gone
+ * the next start checks the branch out afresh. What the operator needs is the
+ * directory, the fact that nothing here read or wrote it, and the one move that
+ * unblocks the run.
+ */
+function unregisteredCheckoutRefusal(slotPath: string, branch: string, holding: string): string {
+  return (
+    `Refusing to check out ${branch} at ${slotPath}: that directory is there and git no longer holds it as a ` +
+    `checkout, so this run is neither handed the predecessor's tree nor given a fresh one. ${holding}, and ` +
+    "`git worktree add` will not write a checkout into a directory that is not empty. Nothing here adopted or " +
+    "deleted what stands there, and whether it is still worth keeping is the operator's call — this app cannot " +
+    `say why git stopped registering it. ${branch} itself is untouched. Move ${slotPath} aside, then reopen ` +
+    "the run."
   );
 }
 

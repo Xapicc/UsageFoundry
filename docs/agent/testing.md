@@ -45,6 +45,7 @@ Twenty-one are renderings rather than functions — every `*.test.tsx` in the tr
 | `slotLeafLink.test.ts` |  |
 | `slotLinkAfterCycle.test.ts` | [slot-links], [land-verify], [link-rechecks] |
 | `slotProbes.test.ts` |  |
+| `slotUnregisteredContinuation.test.ts` |  |
 
 ## [A link planted at a run's slot or repository root](testing/slot-links.md)
 
