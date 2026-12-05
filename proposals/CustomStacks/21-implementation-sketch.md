@@ -102,7 +102,9 @@ grant.
 
 **Test:** none.
 
-**Output:** a `docs/verification.md` entry, whatever the answer, because that
+**Output:** an entry in
+`docs/verification/security-and-sandboxing-stacks.md` (`docs/verification.md`
+at `68a8aa7`, before the 2026-09-27 split), whatever the answer, because that
 file's honesty is the point of it and `01c-` §6 already writes the *Not yet
 verified by hand* sentence it replaces.
 
@@ -210,7 +212,8 @@ Three, and the first is the strongest case in the plan.
 > phase 1, where it was taken early — the `childEnv().PATH` repair. What it was
 > measured to do is in `docs/verification.md`'s *Container and environment*
 > section, and what it still has not done is in the *Not yet verified* half of
-> the same file.
+> the same file — `docs/verification/container-and-environment-stacks.md`'s
+> *Not yet verified by hand* section, since the 2026-09-27 split.
 >
 > **Three deviations, each argued here.**
 >
@@ -357,7 +360,9 @@ and the repair is one line.
 > `expandTokens`, `refuseEnv` and the conflict rule were taken early by phase 2
 > and are unchanged; tests 7 and 8 were written there. What this phase measured
 > is in `docs/verification.md`'s *Container and environment*, and what it did
-> not is in the *Not yet verified* half of the same file.
+> not is in the *Not yet verified* half of the same file —
+> `docs/verification/container-and-environment-stacks.md`'s *Not yet verified by
+> hand* section, since the 2026-09-27 split.
 >
 > **Three deviations, each argued where it is made.**
 >

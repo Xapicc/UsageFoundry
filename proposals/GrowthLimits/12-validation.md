@@ -159,8 +159,9 @@ evicted and the trail is shorter than its whole history, which is
 G4 is wrong and the rate driver is something else. The third query is the one
 figure nobody has: **how many days 20,000 rows buys.**
 `docs/verification/run-lifecycle.md` already lists "the audit trail on a real
-database" among the things not verified by hand (`docs/verification.md` at
-`ffe6687`, before the 2026-09-27 split).
+database" among the things not verified by hand — its *The audit trail has not
+been read off a running install* entry, *The audit trail in a browser and in
+SQLite* at `docs/verification.md:1274` at `ffe6687`, before the 2026-09-27 split.
 
 ## §5 — Repositories per mount
 
