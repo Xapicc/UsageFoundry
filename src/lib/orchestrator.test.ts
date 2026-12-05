@@ -182,7 +182,8 @@ const { BWRAP_BIN, CLAUDE_BIN, CLAUDE_CONFIG_DIR, CODEX_BIN, WORKSPACE_MOUNTS, s
   require("./config") as typeof import("./config");
 const { CODEX_FORBIDDEN_COMMANDS, codexRulesText } =
   require("./codexRules") as typeof import("./codexRules");
-const { normalizePolicy } = require("./budget") as typeof import("./budget");
+const { normalizePolicy, RESUME_MARGIN_MS } =
+  require("./budget") as typeof import("./budget");
 const { revokeIngestTokens, runForIngestToken } =
   require("./otlp") as typeof import("./otlp");
 const { db } = require("./db") as typeof import("./db");
@@ -10376,6 +10377,149 @@ describe("the install's window ceiling on the live tick", () => {
     } finally {
       shared.__ufLiveGuards.delete(id);
     }
+  });
+});
+
+/**
+ * The install's window ceiling on the sweeper — the third reader of that limit,
+ * and the one whose absence looks like a fleet that is working.
+ *
+ * A `live-resume` run parked on the install's 5-hour limit had its own guards
+ * clear and its `resume_at` pass at the same moment, so `sweepPaused` — which
+ * read `evaluateBudget` alone — handed it back to the queue and its next
+ * pre-cycle guard parked it again. Nothing throws, nothing stops wrongly, and
+ * the runs list shows the same fleet either way; the evidence is a row that
+ * keeps flipping out of `paused`. Fabricated reading through the same seam the
+ * live tick's cases above use, for the same reason: this fixture's transcripts
+ * hold no usage, so the real snapshot has no `guardFraction` and the limit has
+ * nothing to compare.
+ */
+describe("the install's window ceiling on the parked-run sweeper", () => {
+  const shared = globalThis as unknown as {
+    __ufSnapshotInflight?: Promise<import("./windows").UsageSnapshot> | null;
+  };
+  const LIVE_RESUME = '{"maxIterations":5,"maxDurationMinutes":600,"enforcement":"live-resume"}';
+  let seq = 0;
+
+  function insertParked(provider: string, name: string): string {
+    const id = `sweep-install-${++seq}`;
+    db()
+      .prepare(
+        `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations,
+                           iterations, created_at, started_at, work_dir, provider)
+         VALUES (?, ?, 'do the thing', 'paused', ?, 5, 0, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        `${ws}/${name}`,
+        LIVE_RESUME,
+        Date.now() + seq,
+        Date.now() - 60_000,
+        `${ws}/${name}`,
+        provider,
+      );
+    return id;
+  }
+
+  /** The real snapshot with the 5-hour window read at `OVER`. */
+  async function overLimit(): Promise<import("./windows").UsageSnapshot> {
+    const base = await currentSnapshot();
+    return {
+      ...base,
+      // `fraction` as well as `guardFraction`: a window with no `fraction` is a
+      // window with no reading, which is the `no_ceiling` this limit holds
+      // rather than acts on.
+      session: { ...base.session, fraction: 0.95, guardFraction: 0.95 },
+    };
+  }
+
+  /**
+   * Sweep once with the window over a limit, nothing able to start, and answer
+   * what the row became.
+   *
+   * The snapshot is handed in rather than read inside, because this fixture has
+   * no transcripts and the window a transcript-less install is given is built
+   * around the moment it is built: two reads a few milliseconds apart disagree
+   * about when it ends, which is a difference the `resume_at` assertion below
+   * would read as a bug.
+   *
+   * The cap and the occupant are the device the "applying the sweeper's
+   * decision" cases use: a resumed run stays `queued` where it can be read, and
+   * the `promoteQueued` at the end of the tick spawns nothing. The folder is per
+   * case for `pauseVerdictClears`' folder read.
+   */
+  async function sweepWith(
+    limit: number | null,
+    provider: string,
+    name: string,
+    snapshot: import("./windows").UsageSnapshot,
+  ): Promise<ReturnType<typeof getRun>> {
+    saveSettings({ maxConcurrentRuns: 1, installSessionFractionLimit: limit });
+    db()
+      .prepare(
+        `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations,
+                           iterations, created_at, started_at, work_dir, provider)
+         VALUES (?, ?, 'blocking', 'running', ?, 5, 0, ?, ?, ?, 'claude')`,
+      )
+      .run(
+        `blocker-${seq}`,
+        `${ws}/sweeper-blocker-${seq}`,
+        LIVE_RESUME,
+        Date.now(),
+        Date.now() - 60_000,
+        `${ws}/sweeper-blocker-${seq}`,
+      );
+    const id = insertParked(provider, name);
+    shared.__ufSnapshotInflight = Promise.resolve(snapshot);
+    try {
+      await sweepPaused();
+      return getRun(id);
+    } finally {
+      shared.__ufSnapshotInflight = null;
+      saveSettings({ maxConcurrentRuns: null, installSessionFractionLimit: null });
+      db().prepare("UPDATE runs SET status='stopped' WHERE id LIKE 'sweep-%' OR id LIKE 'blocker-%'").run();
+    }
+  }
+
+  afterEach(() => saveSettings({ installSessionFractionLimit: null }));
+
+  it("keeps a run parked on the install's 5-hour limit instead of handing it back", async () => {
+    const snapshot = await overLimit();
+    const row = await sweepWith(0.5, "claude", "parked-on-install-limit", snapshot);
+
+    assert.equal(
+      row?.status,
+      "paused",
+      "the guard that parked it is the guard that clears it, and the install's " +
+        "limit is what parked this one — `queued` here means the sweeper resumed " +
+        "it and the next pre-cycle guard parked it again",
+    );
+    assert.match(
+      row?.stop_reason ?? "",
+      /at or past this install's 50\.0% limit/,
+      "the reason has to name the limit that is holding it, not the run's own guards",
+    );
+    assert.equal(
+      row?.resume_at,
+      snapshot.session.endsAt + RESUME_MARGIN_MS,
+      "parked until the window it is waiting out actually opens",
+    );
+  });
+
+  it("hands the same run back when the install's limit is off", async () => {
+    // The control, and the fixture's proof: with the limit off this exact row is
+    // resumed, so the case above is about the limit and not about a sweeper that
+    // parks everything.
+    const row = await sweepWith(null, "claude", "resumed-with-limit-off", await overLimit());
+    assert.equal(row?.status, "queued");
+  });
+
+  it("hands back a local run parked under the same limit", async () => {
+    // A local run spends no part of a Claude subscription, so the sweeper must
+    // not hold it on a limit over a window it is not in — the same provider gate
+    // `installWindowVerdictForRun` holds, asked here by a third caller.
+    const row = await sweepWith(0.5, "local", "local-under-install-limit", await overLimit());
+    assert.equal(row?.status, "queued");
   });
 });
 

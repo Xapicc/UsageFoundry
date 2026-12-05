@@ -26,7 +26,7 @@ import { after, before, describe, it } from "node:test";
 
 let root: string;
 let reopen: (runId: string, body: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
-let newStoppedRun: (provider?: "claude" | "codex") => string;
+let newStoppedRun: (provider?: "claude" | "codex" | "local") => string;
 let statusOf: (runId: string) => string;
 let storedBudget: (runId: string) => Record<string, unknown>;
 
@@ -163,6 +163,97 @@ describe("POST /api/runs/[id]/reopen — a fraction guard with nothing to read",
       assert.equal(statusOf(runId), "stopped", reason);
     } finally {
       saveSettings({ weeklyCostLimit: null });
+    }
+  });
+});
+
+/**
+ * The install's ceiling on Claude's windows, at the single-run put-back.
+ *
+ * The third of the three put-back doors, and the one the task's note named: the
+ * two bulk ones refuse per run and report it, where this one answers 400 with a
+ * sentence, so the shape of the refusal is the route's own. Fabricated reading
+ * through the seam `currentSnapshot` shares with the run loop, because the state
+ * worth testing cannot be arranged from transcripts a test owns.
+ *
+ * The dollar limit is **not** asked here and stays unasked: `installBudgetRefusal`
+ * sits inside `createRun`, which a put-back does not pass through. That is a
+ * separate question about a separate limit and is left where it is.
+ */
+describe("POST /api/runs/[id]/reopen — the install's ceiling on Claude's windows", () => {
+  const LIMIT = 0.6;
+  const shared = globalThis as unknown as {
+    __ufSnapshotInflight?: Promise<import("../../../../../lib/windows").UsageSnapshot> | null;
+  };
+  let over: import("../../../../../lib/windows").UsageSnapshot;
+
+  before(async () => {
+    const { currentSnapshot } = await import("../../../../../lib/orchestrator");
+    const base = await currentSnapshot();
+    over = {
+      ...base,
+      // `fraction` as well as `guardFraction`: a window with no `fraction` is a
+      // window with no reading, which is *no ceiling* and not an over-limit one.
+      session: { ...base.session, fraction: 0.9, guardFraction: 0.9 },
+    };
+  });
+
+  const reopenOverLimit = async (runId: string) => {
+    const { saveSettings } = await import("../../../../../lib/settings");
+    saveSettings({ installSessionFractionLimit: LIMIT });
+    shared.__ufSnapshotInflight = Promise.resolve(over);
+    try {
+      return await reopen(runId, { budget: { maxIterations: 1 } });
+    } finally {
+      shared.__ufSnapshotInflight = null;
+      saveSettings({ installSessionFractionLimit: null });
+    }
+  };
+
+  it("refuses the run and leaves it stopped, under a sentence naming the limit", async () => {
+    // No fraction in the budget at all, which is the point: the limit is
+    // install-wide and set on its own two settings, so nothing on the wire
+    // announces it. The fetch below the budget checks used to be conditioned on
+    // a fraction being set, so the route never read the window either.
+    const runId = newStoppedRun();
+    const answer = await reopenOverLimit(runId);
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+    assert.equal(answer.status, 400, reason);
+    assert.match(
+      String(answer.body.error),
+      /at or past this install's 60\.0% limit/,
+      reason,
+    );
+    assert.equal(statusOf(runId), "stopped", `${reason}: the run was reopened over the limit`);
+    assert.deepEqual(storedBudget(runId), {}, `${reason}: the stored budget changed`);
+  });
+
+  it("admits a local run under the same limit", async () => {
+    // The provider line, and the half that is silent when wrong: a local run
+    // spends no part of a Claude subscription, so a door that asked the limit
+    // without the provider gate would leave it stopped for a window it is not
+    // in. The route holds that line in its fetch condition too, through
+    // `spendsClaudeWindows`, so no scan is paid for a run the limit cannot
+    // refuse; the gate itself is pinned in `budget.test.ts`.
+    const runId = newStoppedRun("local");
+    const answer = await reopenOverLimit(runId);
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.notEqual(statusOf(runId), "stopped");
+  });
+
+  it("reopens the same run when the limit is off", async () => {
+    // The control: the run above is refused for the limit and not for a fixture
+    // that will not reopen anything.
+    const runId = newStoppedRun();
+    const { saveSettings } = await import("../../../../../lib/settings");
+    saveSettings({ installSessionFractionLimit: null });
+    shared.__ufSnapshotInflight = Promise.resolve(over);
+    try {
+      const answer = await reopen(runId, { budget: { maxIterations: 1 } });
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      assert.notEqual(statusOf(runId), "stopped");
+    } finally {
+      shared.__ufSnapshotInflight = null;
     }
   });
 });

@@ -2,9 +2,13 @@ import {
   carriesFractionGuard,
   fractionGuardRefusal,
   guardWindowsOf,
+  installWindowPolicyIsOff,
+  installWindowReopenRefusal,
+  spendsClaudeWindows,
   type GuardSnapshots,
   type GuardWindows,
 } from "./budget";
+import { installWindowPolicy } from "./installBudget";
 import { db } from "./db";
 import { newWorkPaused, setNewWorkPaused } from "./settings";
 import {
@@ -329,12 +333,20 @@ function pickUpBudget(
  * neither fraction, so for nearly every batch this answers nothing and no
  * transcript scan is paid for. Ids with no row are skipped here and refused by
  * name in the loop.
+ *
+ * **And a second reason to fetch Claude's reading**, on installs that turned the
+ * ceiling on Claude's windows: `reopenFleet` asks that limit of every run it
+ * picks up, and it is install-wide and set on its own two settings rather than
+ * on anything in the budget the sheet sends. `POST /api/runs` widened its own
+ * fetch the same way for the same reason. A `local` or `codex` run is never
+ * refused by that limit, so a batch of nothing but those still fetches nothing.
  */
 export function fleetGuardWindows(
   ids: readonly string[],
   budget: unknown,
 ): GuardWindows[] {
   const { moreIterations, ...wire } = (budget ?? {}) as Record<string, unknown>;
+  const windowLimitOn = !installWindowPolicyIsOff(installWindowPolicy());
   const needed = new Set<GuardWindows>();
   for (const id of ids) {
     const run = getRun(id);
@@ -342,6 +354,7 @@ export function fleetGuardWindows(
     if (carriesFractionGuard(pickUpBudget(run, wire, moreIterations))) {
       needed.add(guardWindowsOf(run));
     }
+    if (windowLimitOn && spendsClaudeWindows(run.provider)) needed.add("claude");
   }
   return [...needed];
 }
@@ -408,6 +421,13 @@ export function fleetGuardWindows(
  * loop and hands them in as `snapshots` — the loop itself still awaits nothing.
  * A caller that passes none gets every fraction-guarded run refused, which is
  * the safe way to be wrong.
+ *
+ * The install's ceiling on Claude's windows is asked of every run in the same
+ * loop, off the same `snapshots.claude`, and refused the same way. Without it a
+ * pick-up of stopped Claude runs over the limit answered 200 and queued them,
+ * each one then ended at its first pre-cycle guard on `install_session` — so the
+ * limit held, but the operator got N stopped runs and a torn-down checkout
+ * instead of one refusal at the button.
  */
 export function reopenFleet(
   ids: readonly string[],
@@ -416,6 +436,9 @@ export function reopenFleet(
 ): FleetReopenReport {
   const report: FleetReopenReport = { reopened: [], refused: [] };
   const { moreIterations, ...wire } = (budget ?? {}) as Record<string, unknown>;
+  // Once for the pick-up rather than once per run: it is a settings read, and
+  // `installWindowReopenRefusal` answers `null` for an off limit either way.
+  const windowPolicy = installWindowPolicy();
 
   for (const id of dependenciesFirst(ids)) {
     const run = getRun(id);
@@ -444,6 +467,15 @@ export function reopenFleet(
     const unreadable = fractionGuardRefusal(run, merged, snapshots);
     if (unreadable) {
       report.refused.push({ id, reason: unreadable });
+      continue;
+    }
+    // Then the install's own ceiling, which is install-wide and so is asked of
+    // every run rather than only of the ones whose budget carries a fraction.
+    // `installWindowReopenRefusal` holds the provider line: a `local` or `codex`
+    // run in this batch is admitted whatever the window says.
+    const overWindow = installWindowReopenRefusal(run.provider, windowPolicy, snapshots.claude);
+    if (overWindow) {
+      report.refused.push({ id, reason: overWindow });
       continue;
     }
     const outcome = reopenRun(id, merged);

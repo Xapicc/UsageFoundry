@@ -74,10 +74,14 @@ import {
   fractionGuardRefusal,
   guardEnding,
   guardWindowsOf,
+  installWindowParkForRun,
+  installWindowPolicyIsOff,
+  installWindowReopenRefusal,
   installWindowResumeAt,
   installWindowVerdictForRun,
   normalizePolicy,
   planReadingAgeMs,
+  spendsClaudeWindows,
   tighterHeadroom,
 } from "./budget";
 import {
@@ -12790,6 +12794,10 @@ export async function sweepPaused(): Promise<void> {
     const held = newWorkPaused();
     let freed = false;
     let resumeSlots = MAX_RESUMES_PER_SWEEP - forStack.released;
+    // Once for the tick rather than once per run: it is a settings read, and
+    // `installWindowVerdictForRun` answers `null` for an off limit either way.
+    // `liveGuardTick`'s rule, applied to the third reader of this limit.
+    const installWindow = installWindowPolicy();
 
     for (const run of due) {
       const stored = parseStoredBudget(run);
@@ -12842,6 +12850,44 @@ export async function sweepPaused(): Promise<void> {
         now,
       );
 
+      // The install's own ceiling on Claude's windows, judged on the snapshot
+      // this tick already read for the run's own fraction guards — the same call
+      // the pre-cycle guard and the live ticker make, and `null` for a `local` or
+      // a `codex` run and for an off limit.
+      //
+      // Without it the rule in this function's docstring is false: the guard that
+      // parked a run is not always the guard that clears it. A `live-resume` run
+      // parked on the install's 5-hour limit had its own guards clear and its
+      // `resume_at` pass in the same moment, so it flipped to `queued` and parked
+      // again at the next pre-cycle guard — once per window boundary, looking
+      // like a fleet that was working.
+      //
+      // Fed into `planPausedRun` as a verdict rather than checked beside it, so
+      // the one question "does this clear the pause" has one answer for both
+      // limits and the folder read below consults occupancy under the same rule.
+      let installPark: BudgetVerdict | null = null;
+      if (snapshot) {
+        const installVerdict = installWindowVerdictForRun(
+          run.provider,
+          installWindow,
+          snapshot,
+        );
+        if (installVerdict) {
+          installPark = installWindowParkForRun(
+            policy.enforcement,
+            installVerdict,
+            snapshot.session,
+          );
+        }
+      }
+      // The run's own verdict keeps the pause whenever it has one to keep: a run
+      // out of time and out of window ends rather than parks, and that order is
+      // the terminus rule `evaluateBudget` states. Only where its verdict clears
+      // — allowed, or a refusal this run may not be ended on — does the
+      // install's limit get to hold it here.
+      const effective =
+        pauseVerdictClears(verdict) && installPark !== null ? installPark : verdict;
+
       // Only where the verdict clears the pause, for the reason
       // `planPausedRun` gives: occupancy cannot change a refusal that is going
       // to end the run, so asking would be a query per refused run per minute
@@ -12851,10 +12897,10 @@ export async function sweepPaused(): Promise<void> {
       // folder is the collision the folder claim exists to prevent. `running`
       // alone, because a parked run yields its folder and a queued one is not
       // in it.
-      const heldBy = pauseVerdictClears(verdict)
+      const heldBy = pauseVerdictClears(effective)
         ? occupantOf(workDirOf(run), run.id, ["running"])
         : null;
-      const plan = planPausedRun(verdict, heldBy?.id ?? null);
+      const plan = planPausedRun(effective, heldBy?.id ?? null);
 
       switch (plan.action) {
         case "hold": {
@@ -12924,10 +12970,13 @@ export async function sweepPaused(): Promise<void> {
           // window had cleared, under a card saying it waits for the window.
           // Only the hold's reason is replaced, never the verdict's own: that
           // one carries the reading, so matching on it would rewrite the row
-          // and log every 60 seconds.
+          // and log every 60 seconds. A row carrying nothing gets one, which is
+          // the same bound read the other way — once written, the reason is
+          // neither `NULL` nor the hold's, so nothing is rewritten again.
           const reparked = db()
             .prepare(
-              "UPDATE runs SET stop_reason=? WHERE id=? AND status='paused' AND stop_reason IS ?",
+              "UPDATE runs SET stop_reason=? WHERE id=? AND status='paused' " +
+                "AND (stop_reason IS NULL OR stop_reason IS ?)",
             )
             .run(plan.reason, run.id, FOLDER_TAKEN_REASON);
           if (reparked.changes === 1) log(run.id, plan.reason);
@@ -14476,6 +14525,11 @@ export function setRunAside(id: string, aside: boolean): SetAsideOutcome {
  * loop awaits nothing (`createRun`'s no-`await` window): the route fetches the
  * ones `restartClosedGuardWindows` names first. A caller that passes none gets
  * every fraction-guarded run refused, which is the safe way to be wrong.
+ *
+ * The install's ceiling on Claude's windows is asked of every run here too, off
+ * the same `snapshots.claude` and refused by short id the same way — a
+ * press without it answered 200 over a notice of runs each of which would have
+ * been ended at its first pre-cycle guard on `install_session`.
  */
 export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
   reopened: number;
@@ -14483,6 +14537,8 @@ export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
 } {
   const refused: { id: string; reason: string }[] = [];
   let reopened = 0;
+  // Once for the press rather than once per run, as at `reopenFleet`.
+  const windowPolicy = installWindowPolicy();
 
   for (const run of restartClosedRuns()) {
     const stored = parseStoredBudget(run);
@@ -14510,6 +14566,14 @@ export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
       refused.push({ id: run.id, reason: unreadable });
       continue;
     }
+    // Then the install's own ceiling, install-wide and so asked of every run,
+    // with the provider line held inside it: a `local` run picked up beside
+    // Claude ones goes back to work whatever the window says.
+    const overWindow = installWindowReopenRefusal(run.provider, windowPolicy, snapshots.claude);
+    if (overWindow) {
+      refused.push({ id: run.id, reason: overWindow });
+      continue;
+    }
     const outcome = reopenRun(run.id, budget);
     if (outcome.ok) reopened += 1;
     else refused.push({ id: run.id, reason: outcome.reason });
@@ -14523,10 +14587,13 @@ export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
  * `reopenRestartClosed`'s synchronous loop starts, so the route can fetch them
  * and the loop need not await — `fleetGuardWindows`' job for the other bulk
  * door, and for nearly every press it answers nothing, so no transcript scan is
- * paid for.
+ * paid for. Claude's reading is also named whenever the install's ceiling on
+ * Claude's windows is on and something in the list would be judged by it, for
+ * `fleetGuardWindows`' reason.
  */
 export function restartClosedGuardWindows(): GuardWindows[] {
   const needed = new Set<GuardWindows>();
+  const windowLimitOn = !installWindowPolicyIsOff(installWindowPolicy());
   for (const run of restartClosedRuns()) {
     // A blob that does not parse needs no reading: `reopenRestartClosed`
     // refuses that run by name before it would ask for one.
@@ -14534,6 +14601,7 @@ export function restartClosedGuardWindows(): GuardWindows[] {
     if (stored.ok && carriesFractionGuard(stored.budget as Record<string, unknown>)) {
       needed.add(guardWindowsOf(run));
     }
+    if (windowLimitOn && spendsClaudeWindows(run.provider)) needed.add("claude");
   }
   return [...needed];
 }

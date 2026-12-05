@@ -272,3 +272,23 @@
      admitted, queue and cycle as though the limit were not there — this is the
      control, and the case that fails if a door ever asks the limit without
      asking whose windows it measures.
+
+- **The sweeper and the three put-back doors have never met a real reading
+  (added 2026-12-05).** `sweepPaused`, `reopenFleet`, `reopenRestartClosed` and
+  `POST /api/runs/[id]/reopen` all act on the install's ceiling on Claude's
+  windows now, and nothing here has been driven against a machine whose 5-hour
+  window is over an operator's limit: the sweeper's cases and all three route
+  cases hand the door a fabricated snapshot through `__ufSnapshotInflight`,
+  because the figure the limit compares cannot be arranged from transcripts a
+  test owns. What is covered is that a Claude run is held or refused and a
+  `local` one is not, and that the same rows go back to work when the setting is
+  cleared. Not measured: that a real parked run stops flipping between
+  `paused` and `queued` at a window boundary, that a bulk pick-up of stopped
+  Claude runs answers 400 rather than queuing them, and that the sweeper's park
+  leaves the install's sentence on the row rather than the run's own. Settle in
+  one sitting with *Install 5-hour guard* set a few points below the 5-hour
+  percentage `/` shows: park a `live-resume` Claude run on its own 5-hour guard
+  and watch it across the boundary — it must stay `paused` naming the install's
+  limit; then stop several Claude runs, select them on `/runs` and press pick-up,
+  which must answer 400 with each id named and leave them stopped; then clear the
+  setting and press it again, which must take them all.

@@ -4,10 +4,14 @@ import { currentSnapshot, getRun, reopenRun } from "../../../../../lib/orchestra
 import { codexGuardSnapshot } from "../../../../../lib/codexAccount";
 import {
   ENFORCEMENT_MODES,
+  installWindowPolicyIsOff,
+  installWindowReopenRefusal,
   normalizePolicy,
   policyNumberRefusal,
+  spendsClaudeWindows,
   windowGuardRefusal,
 } from "../../../../../lib/budget";
+import { installWindowPolicy } from "../../../../../lib/installBudget";
 import {
   optionalObjectField,
   optionalStringField,
@@ -97,13 +101,39 @@ async function postHandler(req: Request, ctx: Ctx) {
   // pre-cycle guard no longer ends a run over it. Refused before `reopenRun`
   // touches the row, so a run whose guard cannot be read is left exactly as it
   // was rather than flickering queued → stopped.
-  if (policy.maxWeeklyFraction !== null || policy.maxSessionFraction !== null) {
-    // The run's own provider's windows, as the guard will read them.
-    const provider = getRun(id)?.provider ?? null;
+  //
+  // **The install's ceiling on Claude's windows is asked off the same reading,**
+  // which is why the fetch below no longer hangs off this run's own guards alone:
+  // that limit is install-wide and set on its own two settings. `POST /api/runs`
+  // widened its fetch the same way; the dollar limit is *not* asked here either —
+  // `installBudgetRefusal` sits inside `createRun`, which a put-back does not
+  // pass through.
+  //
+  // The provider stays in the condition, and that is not an oversight: the limit
+  // bounds a share of a Claude subscription and a `local` or `codex` run is never
+  // refused by it, so where the budget carries no fraction guard — the case the
+  // third clause exists for — the only reading it could fetch is one nothing
+  // asks for. Where the budget *does* carry one the read is still taken whatever
+  // the provider, because `windowGuardRefusal` has no provider gate and reads a
+  // `local` run's guards against Claude's windows. `fleetGuardWindows` holds the
+  // same line for the bulk door, through `spendsClaudeWindows`.
+  const windowPolicy = installWindowPolicy();
+  const windowQuestion = !installWindowPolicyIsOff(windowPolicy);
+  const provider = getRun(id)?.provider ?? null;
+  if (
+    policy.maxWeeklyFraction !== null ||
+    policy.maxSessionFraction !== null ||
+    (windowQuestion && spendsClaudeWindows(provider))
+  ) {
+    // The run's own provider's windows, as both guards will read them.
     const snapshot =
       provider === "codex" ? await codexGuardSnapshot() : await currentSnapshot();
     const refusal = windowGuardRefusal(policy, snapshot, provider);
     if (refusal) return NextResponse.json({ error: refusal }, { status: 400 });
+    if (windowQuestion) {
+      const overWindow = installWindowReopenRefusal(provider, windowPolicy, snapshot);
+      if (overWindow) return NextResponse.json({ error: overWindow }, { status: 400 });
+    }
   }
 
   const outcome = reopenRun(id, policy, followUp.value ?? "");
