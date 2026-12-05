@@ -990,10 +990,14 @@ describe("the merge worker behind a checkout somebody else holds", () => {
     makeRun("wwwwwwww", "wwwwwwww.txt");
 
     const pressed = land.landRun("vvvvvvvv", "merge", null);
+    // Out here rather than in the `try`, so the `finally` can cancel the batch
+    // this case queued before it failed.
+    let batchId: string | undefined;
     try {
       await holdAt("merge");
       const queued = mergeQueue.enqueue(["wwwwwwww"], { strategy: "merge", autoResolve: false });
       assert.ok(queued.ok, JSON.stringify(queued));
+      batchId = queued.batchId;
       const [waiting] = await settleWaiting(queued.batchId, /^Waiting — /);
       assert.match(waiting.message ?? "", /^Waiting — /, `${waiting.status}: ${waiting.message ?? ""}`);
 
@@ -1010,9 +1014,32 @@ describe("the merge worker behind a checkout somebody else holds", () => {
       assert.equal(row.status, "cancelled", `${row.status}: ${row.message ?? ""}`);
       assert.throws(() => git(repo, "cat-file", "-e", "main:wwwwwwww.txt"));
     } finally {
+      // The cancel first, and before the release: the worker waits the hold out
+      // rather than taking the branch, so a failure anywhere above leaves this
+      // branch `queued` for the next case's rows to queue behind — and `queued`
+      // is the only status `cancelBatch` reaches, which is what the hold being
+      // up is worth. A batch this case already cancelled answers 0 here, which
+      // is the outcome the case wanted anyway.
+      if (batchId !== undefined) mergeQueue.cancelBatch(batchId);
       release("merge");
       await pressed;
       clearHold("merge");
+      // And then the worker out of the way, which the cancel alone does not do:
+      // it is inside `waitForCheckout` on this batch's row, and reads the queue
+      // again only when that wait ends. A case that ends with one still in it
+      // hands the next case a repository whose worker is already claimed, and
+      // `startWorker` skips a claimed repository — so nothing drains the next
+      // case's rows, none of them ever says what it waits on, and it runs out
+      // its own 30 s deadline. One defect then reads as three failures and a
+      // minute and a half.
+      //
+      // This one asserts nothing, unlike the case body's: it runs after a
+      // failure, and an assertion here would report itself in place of the
+      // assertion that broke.
+      for (const deadline = Date.now() + 5_000; mergeQueue.isWorking(); ) {
+        if (Date.now() > deadline) break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
     }
   });
 
