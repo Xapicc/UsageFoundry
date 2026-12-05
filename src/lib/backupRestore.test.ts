@@ -186,13 +186,17 @@ describe("what a backup leaves on disk", () => {
     // there. The rename the hook reads is the last instant the finished
     // snapshot's mode can be read; the case below covers the write itself, which
     // no instant here can see.
-    const source = path.join(root, "ballast.db");
-    ballastDatabase(source);
     const dir = path.join(root, "private");
     fs.mkdirSync(dir, { recursive: true });
     const recorded = path.join(root, "partial-modes.txt");
 
-    const result = await runScript("backup-db.mjs", [dir, "--db", source], {
+    // No ballast: the mode is read at the rename, so how long the write takes is
+    // not what this case depends on. The failure case below still needs one.
+    const result = await runScript("backup-db.mjs", [dir], {
+      // Not optional. SQLite creates a file 0644 less the umask, so under a
+      // stricter inherited one a script that dropped `createPrivate` and narrowed
+      // the mode with a `chmod` after a successful write would read 0600 here as
+      // well as in the failure case, and both cases would pass on it.
       umask: "022",
       partialModes: recorded,
     });
@@ -224,8 +228,13 @@ describe("what a backup leaves on disk", () => {
     // 1024 blocks is 512 KB under `dash` and 1 MB under `bash` — part-way
     // through an 18 MB snapshot under either spelling of a block (see the
     // interrupted-restore case for why both matter).
+    //
+    // The same `umask 022` as the case above, for the same reason: this is the
+    // reading that sees a mode narrowed only after a successful write, and the
+    // umask is what decides the mode SQLite's own `open` gives the partial.
     const backup = await runScript("backup-db.mjs", [dir, "--db", source], {
       fileLimitBlocks: 1024,
+      umask: "022",
       partialModes: recorded,
     });
 
