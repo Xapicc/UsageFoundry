@@ -47,9 +47,9 @@ import { STACKS_BIN_DIR, readReceipts, type StackReceipt } from "./stacks";
  * Routing them through `config.ts` would mean adding both to
  * `BLANK_MEANINGFUL_ENV_VARS` and to README's counted list — three files of
  * churn (`deployment.test.ts:805`, `:816`) for two variables nothing else
- * reads. What matters either way is the direction: `childEnv` deletes every
- * `UF_` key from a child's environment (`orchestrator.ts:5698-5715`), so
- * reading these on the server is legal and reading them in any agent would
+ * reads. What matters either way is the direction: `childEnv`, the one in
+ * `childEnvironment.ts`, deletes every `UF_` key from a child's environment,
+ * so reading these on the server is legal and reading them in any agent would
  * find nothing.
  */
 
@@ -475,8 +475,9 @@ export type InvocationFloors = Map<string, number>;
  * A new key rather than the old `__ufToolInvocations`, whose shape this changed.
  *
  * `??=` only initialises when the key is absent, so a pre-upgrade value at a key
- * whose shape moved survives a dev hot reload and every call on it throws
- * (`orchestrator.ts:10870-10873`). The cost of a new key is one cold rebuild.
+ * whose shape moved survives a dev hot reload and every call on it throws (the
+ * trap the comment on `orchestrator.ts`'s `interrupts` declaration records).
+ * The cost of a new key is one cold rebuild.
  */
 const invocationCache = ((
   globalThis as unknown as {
@@ -574,13 +575,13 @@ export function composeState(readings: ToolReadings): ToolState {
   if (readings.resolvedAt === null) return "broken";
   // Not `failures > 0`, and the difference is the whole usefulness of the
   // word. `tool_error` is written on the tool *result* while the `tool` row is
-  // written when the call is made (`orchestrator.ts:7925`), so a failed call
-  // produces both and failures are a subset of calls — which means any tool
-  // used daily for a month has some. Drawn on the first one, `failing` is a
-  // warn badge on every working tool on the install, `installed` is
-  // unreachable, and the page has taught its reader to ignore it. Measured on
-  // this install the day it shipped: the one declared tool read `failing` on 4
-  // errors in 996 calls.
+  // written when the call is made (both in `streamLine.ts`'s `handleStreamLine`),
+  // so a failed call produces both and failures are a subset of calls — which
+  // means any tool used daily for a month has some. Drawn on the first one,
+  // `failing` is a warn badge on every working tool on the install, `installed`
+  // is unreachable, and the page has taught its reader to ignore it. Measured
+  // on this install the day it shipped: the one declared tool read `failing` on
+  // 4 errors in 996 calls.
   //
   // What `01a-` §8 actually wants caught is the quiet failure — a tool
   // installed perfectly that no cycle can run — and its signature is that
