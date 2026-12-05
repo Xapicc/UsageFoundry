@@ -523,7 +523,7 @@ async function applyMergedTree(
  * carrying the sentence is the reason on both, and a checkout the unwind could
  * not restore gets the warning it needs from the branches below.
  *
- * Exported for its test, `gitFailureLine`'s precedent.
+ * Exported for its test; this file's only caller is `refusedMerge` below.
  */
 export function mergeRefusal(
   branch: string,
