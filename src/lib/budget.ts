@@ -1795,7 +1795,7 @@ export function installWindowDoorRefusal(
 export function installWindowReopenRefusal(
   provider: RunProviderDTO | null,
   policy: InstallWindowPolicy,
-  claude: UsageSnapshot | undefined,
+  claude: Pick<UsageSnapshot, "session" | "weekly"> | undefined,
 ): string | null {
   if (installWindowPolicyIsOff(policy)) return null;
   if (!spendsClaudeWindows(provider)) return null;

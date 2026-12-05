@@ -17,6 +17,7 @@ import {
   installWindowDoorRefusal,
   installWindowParkForRun,
   installWindowPolicyIsOff,
+  installWindowReopenRefusal,
   installWindowResumeAt,
   installWindowVerdictForRun,
   fractionAboveOneRefusal,
@@ -1871,6 +1872,45 @@ describe("installWindowDoorRefusal — what a creation door shows", () => {
     assert.match(refusal, /Settings → Default guard set → Spending limits/);
     assert.match(refusal, /local or Codex run/);
     assert.match(refusal, /this install's 60\.0% limit/);
+  });
+});
+
+describe("installWindowReopenRefusal — what a put-back door owes the limit", () => {
+  const windows = (session: number | null, weekly: number | null) => ({
+    session: window(session, 1_700_000_400_000),
+    weekly: window(weekly),
+  });
+  const on: InstallWindowPolicy = { maxSessionFraction: 0.6, maxWeeklyFraction: null };
+  const off: InstallWindowPolicy = { maxSessionFraction: null, maxWeeklyFraction: null };
+
+  it("refuses a Claude run over the limit and admits a local or Codex one beside it", () => {
+    // The pair the three put-back doors exist to get right: one batch, one
+    // reading, and the answer differs by the row's provider. A door that asked
+    // once for the whole press would leave the local run `stopped`; a door that
+    // read the provider off the batch rather than the row would refuse neither.
+    const reading = windows(0.9, null);
+    const claude = installWindowReopenRefusal("claude", on, reading);
+    assert.match(claude ?? "", /at or past this install's 60\.0% limit/);
+    for (const provider of ["local", "codex"] as const) {
+      assert.equal(installWindowReopenRefusal(provider, on, reading), null, provider);
+    }
+    // A row with no provider recorded is read as Claude, as it is everywhere.
+    assert.notEqual(installWindowReopenRefusal(null, on, reading), null);
+  });
+
+  it("refuses a Claude-ward run it was handed no reading for, and nothing else", () => {
+    // The one branch no route reaches: every one of them fetches what its own
+    // `…GuardWindows` helper named, so this is the answer for a future caller that
+    // hands the door nothing — and the safe way for that to be wrong is a run that
+    // stays stopped rather than one that starts over a limit nobody measured.
+    assert.match(installWindowReopenRefusal("claude", on, undefined) ?? "", /could not be read/);
+    assert.match(installWindowReopenRefusal(null, on, undefined) ?? "", /could not be read/);
+    // A `local` run in a batch that fetched no Claude reading is admitted anyway,
+    // and an install that never turned the limit on asks nothing either way — that
+    // second half is what keeps a stock install paying nothing for the check.
+    assert.equal(installWindowReopenRefusal("local", on, undefined), null);
+    assert.equal(installWindowReopenRefusal("claude", off, undefined), null);
+    assert.equal(installWindowReopenRefusal("claude", on, windows(0.5, null)), null);
   });
 });
 
