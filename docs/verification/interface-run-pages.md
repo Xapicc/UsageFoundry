@@ -225,7 +225,24 @@ panels and the API payloads are in
   made up to reach the boundary, not seen in a real stream; Stop's `DELETE`
   was answered by the fixture, not the server; one engine.
 
+- **The runs list's Review column, 2026-12-05, branch `runs-review-column` on
+  main `a523bcc5`, standalone build, headless Chromium in a throwaway
+  container of the image.** Ten ended runs and their reviews seeded through
+  `migrate()`, the In flight band answered by a fixture, eight widths from 390
+  to 1440px, the ascii skin at 1024 and 1280. `GET /api/runs` carried the
+  outcome for each seeded state and `fixRound: 2` for a run two send-backs
+  deep. No width scrolled sideways and no console error: at 768px the table
+  was 502px in a 504px pane with the column not drawn and its words under the
+  status, and from 1024px the column took 76 to 115px, leaving Run 176px there
+  and 432px at 1280. Caveat: at 768 to 1023px the line under a 79px Status
+  column makes a history row 132 to 152px tall; one engine.
+
 ## Not yet verified by hand
+
+- **The Review column has never drawn `reviewing`.** The review seeded
+  `running` above read `review failed`, because the boot's reconcile fails a
+  review no process holds. Settles it: let a local run end with
+  `localAutoReview` on and open `/runs` while its review runs.
 
 - **A run page's output boundary has never recovered.** The stream's events
   accumulate in `RunDetail` and a reload replays them, so after an event that

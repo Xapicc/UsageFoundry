@@ -83,6 +83,7 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - A rejection is sent back from the review card, at most `localFixRounds` times per branch.
 - A rejection is sent back automatically for the first `localAutoFixRounds` rounds, and the rest wait for a press.
 - The branches page says where each local branch stands, in the gate's own words.
+- The runs list says a local run's fix round and what its latest review came to, and asks git nothing to say it.
 - An approval certifies nothing while changed lines the prompt left out went unread.
 - The reviewer is given the run's last message, as a claim.
 - What this does not stop.

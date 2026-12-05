@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import type {
   BootReconcileDTO,
+  LocalReviewDTO,
+  ReviewOutcomeDTO,
   RunListDTO,
   RunListItemDTO,
 } from "@/lib/apiTypes";
@@ -23,6 +25,7 @@ import {
   runTokenFigures,
   STATUS_LABEL,
   endingLabel,
+  type BadgeTone,
 } from "@/lib/format";
 import { jsonRequest, type JsonResult } from "@/lib/jsonRequest";
 import { startPoll } from "@/lib/poll";
@@ -488,6 +491,35 @@ function Unread() {
 }
 
 /**
+ * A review's outcome as the Review column words it, and as the line under the
+ * status words it where there is no column. The line names the review because
+ * "approved" under "Completed" would read as the run's own ending.
+ *
+ * The words are the branches page's, without its "local ·": this column is
+ * only ever filled for a local run. They are the latest review's word about
+ * the commit it was shown. Whether the branch has moved since is the branches
+ * page's to say, which asks git (`ReviewOutcomeDTO`).
+ */
+const REVIEW_OUTCOME: Record<ReviewOutcomeDTO, { tone: BadgeTone; label: string; line: string }> = {
+  approved: { tone: "ok", label: "approved", line: "review approved" },
+  rejected: { tone: "danger", label: "rejected", line: "review rejected" },
+  escalated: { tone: "warn", label: "escalated", line: "review escalated" },
+  reviewing: { tone: "accent", label: "reviewing", line: "reviewing" },
+  unreviewed: { tone: "warn", label: "not reviewed", line: "not reviewed" },
+  failed: { tone: "warn", label: "review failed", line: "review failed" },
+  "no-verdict": { tone: "warn", label: "no verdict", line: "review gave no verdict" },
+};
+
+/** A local run with a fix round or a review outcome to show; a first attempt still going has neither. */
+function shownReview(run: RunListItemDTO): LocalReviewDTO | null {
+  const review = run.localReview;
+  return review && (review.fixRound > 0 || review.outcome !== null) ? review : null;
+}
+
+const fixRoundLabel = (review: LocalReviewDTO) =>
+  review.fixRound > 0 ? `fix round ${review.fixRound}` : null;
+
+/**
  * Which set of columns a list draws.
  *
  * `active` carries the two facts only a live run has — what it is waiting on,
@@ -507,7 +539,7 @@ function SkeletonRows() {
   return (
     <>
       {["a", "b", "c"].map((key) => (
-        // Seven cells, which is what both shapes have: a placeholder row one
+        // Eight cells, which is what both shapes have: a placeholder row one
         // cell short of its header is a column that jumps sideways when the
         // poll answers, which is the thing this exists to prevent.
         <Tr key={key}>
@@ -521,6 +553,10 @@ function SkeletonRows() {
           <Td aria-hidden="true" className="w-full max-w-0 max-md:max-w-none">
             <SkeletonBar className="w-[58%]" />
             <SkeletonBar className="mt-3 w-[30%]" />
+          </Td>
+          {/* Hidden where the Review column is. */}
+          <Td aria-hidden="true" className="md:max-lg:hidden">
+            <SkeletonBar className="w-16" />
           </Td>
           <Td aria-hidden="true">
             <SkeletonBar className="ml-auto w-9" />
@@ -633,6 +669,15 @@ function RunList({
             <Th scope="col" className={`w-full ${STICKY_HEAD}`}>
               Run
             </Th>
+            {/* From `lg` only, for the reason the Status floor above is: the
+                flat table has about 14px to spare at 768px (468px of columns
+                in a pane of about 482), so any eighth column there is the pane
+                scrolling sideways. Between `md` and `lg` the same words are
+                a line under the status, which wraps and costs no width; below
+                `md` the row is a block and the cell is back. */}
+            <Th scope="col" className={`w-[120px] max-lg:hidden ${STICKY_HEAD}`}>
+              Review
+            </Th>
             <Th scope="col" num className={`w-[88px] ${STICKY_HEAD}`}>
               Cycles
             </Th>
@@ -669,6 +714,8 @@ function RunList({
               const granted = grantedCycles(r);
               // What the token limit counts, as the run's own page shows it.
               const tokens = runTokenFigures(r);
+              const review = shownReview(r);
+              const reviewOutcome = review?.outcome ? REVIEW_OUTCOME[review.outcome] : null;
               return (
                 <Tr
                   key={r.id}
@@ -708,6 +755,12 @@ function RunList({
                     {kind === "history" && (
                       <div className="mt-0.5 text-xs text-ink-muted">
                         {endingLabel(r.ending_code) ?? "ending unknown"}
+                      </div>
+                    )}
+                    {/* The Review column's words, where it is not drawn. */}
+                    {review && (
+                      <div className="mt-0.5 hidden text-xs text-ink-muted md:max-lg:block">
+                        {[fixRoundLabel(review), reviewOutcome?.line].filter(Boolean).join(" · ")}
                       </div>
                     )}
                   </Td>
@@ -759,6 +812,25 @@ function RunList({
                     >
                       {folderLabel(r)}
                     </div>
+                  </Td>
+                  {/* A dash for every run that is not local, and for a local
+                      first attempt that has not ended: neither has been
+                      reviewed and neither is owed one yet. */}
+                  <Td label="Review" className="align-top md:max-lg:hidden">
+                    {review ? (
+                      <div className="flex flex-col items-start gap-1 max-md:items-end">
+                        {reviewOutcome && (
+                          <Badge tone={reviewOutcome.tone}>{reviewOutcome.label}</Badge>
+                        )}
+                        {fixRoundLabel(review) && (
+                          <span className="whitespace-nowrap text-xs text-ink-muted">
+                            {fixRoundLabel(review)}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-ink-muted">—</span>
+                    )}
                   </Td>
                   {/* The head carried a `title` saying "work cycles that
                       finished, against the run's cap", which is banned twice

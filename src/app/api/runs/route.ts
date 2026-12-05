@@ -55,6 +55,7 @@ import {
 } from "../../../lib/budget";
 import { auditMutation, SUBJECT_HEADER } from "../../../lib/requestLog";
 import { currentTaskKnowledge, readTaskLinks } from "../../../lib/tasks";
+import { localReviewsOf } from "../../../lib/certifyingReview";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -134,6 +135,8 @@ export async function GET(req: Request) {
   // The same number for every queued run over the read above, rather than
   // `queuePosition` once per row re-reading the queue a hundred times.
   const positions = queuePositions(live);
+  // One read for the page, for `dependenciesOf`'s reason.
+  const localReviews = localReviewsOf(rows);
   const runs: RunListItemDTO[] = rows.map((r) => {
     const { mountId, mountLabel, relPath } = describeFolder(r.folder);
     // Dropped rather than shipped and ignored. `budget` is the whole normalised
@@ -180,6 +183,7 @@ export async function GET(req: Request) {
       dependsOn: deps.get(r.id) ?? [],
       queuePosition: r.status === "queued" ? (positions.get(r.id) ?? 0) : undefined,
       queueBlocker: r.status === "queued" ? blockers.get(r.id) : undefined,
+      localReview: localReviews.get(r.id) ?? null,
     };
   });
   // Beside the runs rather than on a route of its own: it is the explanation

@@ -20,10 +20,15 @@ import { db } from "./db";
 import { passMemberOf, passNumberOf } from "./passIds";
 import { WORKSPACE_MOUNTS } from "./config";
 import { getSettings } from "./settings";
-import { certificationRefusal, NOT_REQUIRED, type CertificationState } from "./localCertification";
+import {
+  certificationRefusal,
+  NOT_REQUIRED,
+  type CertificationState,
+  type CertifyingReview,
+} from "./localCertification";
 import { localRunsOnBranch } from "./localProvider";
 import { OPERATION_ENDED_BY } from "./landView";
-import { assistRunning, latestAssist } from "./review";
+import { assistRunning, latestAssist, type ReviewRow } from "./review";
 import { parseUnreadPaths } from "./reviewCoverage";
 import { TERMINAL_STATUSES, copyGlobsFor, describeFolder, getRun, isSlotBorrowed, matchesCopyGlobs, ranWorkCycle, refundedCyclesOf, refundedCyclesSql, resolveWorkspaceFolder, runsOnBranch, slotHolder, type RunRow } from "./orchestrator";
 
@@ -847,16 +852,31 @@ export function certificationOf(run: RunRow, tip: string): CertificationState {
     required: true,
     localRuns,
     tip: tip || null,
-    review: review && {
-      id: review.id,
-      status: review.status,
-      verdict: review.verdict,
-      headSha: review.head_sha,
-      model: review.model,
-      checkedBy: review.checked_by === "command" ? "command" : "model",
-      truncated: review.truncated === 1,
-      unread: parseUnreadPaths(review.unread_paths),
-    },
+    review: review && certifyingReviewOf(review),
+  };
+}
+
+/** The columns of a review row the certification decision reads. */
+export type CertifyingReviewRow = Pick<
+  ReviewRow,
+  "id" | "status" | "verdict" | "head_sha" | "model" | "checked_by" | "truncated" | "unread_paths"
+>;
+
+/**
+ * A review row as the decision reads it. The gate and the runs list both come
+ * through here, so a column one of them read differently cannot make the list
+ * name a verdict the gate does not act on.
+ */
+export function certifyingReviewOf(review: CertifyingReviewRow): CertifyingReview {
+  return {
+    id: review.id,
+    status: review.status,
+    verdict: review.verdict,
+    headSha: review.head_sha,
+    model: review.model,
+    checkedBy: review.checked_by === "command" ? "command" : "model",
+    truncated: review.truncated === 1,
+    unread: parseUnreadPaths(review.unread_paths),
   };
 }
 

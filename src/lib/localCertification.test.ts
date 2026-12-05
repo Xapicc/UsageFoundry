@@ -9,9 +9,11 @@ import {
   certificationRefusal,
   checkRejectionText,
   isFrontierReviewModel,
+  listedReviewOutcome,
   NOT_REQUIRED,
   parseCertificationVerdict,
   preReviewCheckLines,
+  reviewOutcome,
   SEND_BACK_ORIGIN,
   sendBackChain,
   sendBackRefusal,
@@ -264,6 +266,53 @@ describe("certificationReading", () => {
         hedged: "no-verdict",
       },
     );
+  });
+
+  // The runs list draws `reviewOutcome`, which asks git nothing. Held to the
+  // reading on every state whose tip is the reviewed one, so the list cannot
+  // say approved of a review the branches page calls rejected.
+  it("is the review's own outcome wherever the tip is the one reviewed", () => {
+    for (const [name, state] of states) {
+      if (!state.required) continue;
+      const reading = certificationReading(state);
+      if (reading === "unknown" || reading === "outdated") continue;
+      assert.equal(reviewOutcome(state.review), reading, name);
+    }
+    assert.equal(reviewOutcome(approved), "approved", "the review's word, whatever the tip is now");
+  });
+});
+
+/**
+ * What the runs list puts in its Review column for a local run. Wrong in one
+ * direction it is a rejection drawn beside a run that is fixing it; in the
+ * other, "not reviewed" on every stopped run of the list, a warning nothing
+ * can clear.
+ */
+describe("listedReviewOutcome", () => {
+  const ended = { terminal: true, status: "completed", onBranch: true, landed: false };
+
+  it("says nothing of a run that is going, even one rejected before it was picked up", () => {
+    const going = { ...ended, terminal: false, status: "running" };
+    assert.equal(listedReviewOutcome(going, { ...approved, verdict: "reject" }), null);
+    assert.equal(listedReviewOutcome(going, null), null);
+  });
+
+  it("gives an ended run's review, however the run ended", () => {
+    assert.equal(listedReviewOutcome(ended, approved), "approved");
+    assert.equal(
+      listedReviewOutcome({ ...ended, status: "stopped" }, { ...approved, verdict: "reject" }),
+      "rejected",
+    );
+  });
+
+  it("calls a run not reviewed only where a review is owed and can still be had", () => {
+    assert.equal(listedReviewOutcome(ended, null), "unreviewed");
+    assert.equal(listedReviewOutcome({ ...ended, status: "needs-review" }, null), "unreviewed");
+    for (const status of ["stopped", "failed", "blocked"]) {
+      assert.equal(listedReviewOutcome({ ...ended, status }, null), null, status);
+    }
+    assert.equal(listedReviewOutcome({ ...ended, onBranch: false }, null), null, "no branch");
+    assert.equal(listedReviewOutcome({ ...ended, landed: true }, null), null, "landed");
   });
 });
 
