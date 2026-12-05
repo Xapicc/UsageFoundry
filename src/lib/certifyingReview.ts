@@ -2,13 +2,17 @@ import { db } from "./db";
 import { repoPathFor, runDiff, type RunDiff } from "./diff";
 import { git } from "./git";
 import { verifyBranchForReview, verifyCommandOf } from "./land";
+import type { LocalReviewDTO } from "./apiTypes";
+import { certifyingReviewOf, type CertifyingReviewRow } from "./landState";
 import {
   autoFixRounds,
   autoSendBackSkip,
   autoReviewSkip,
+  listedReviewOutcome,
   SEND_BACK_ORIGIN,
   sendBackChain,
   sendBackRefusal,
+  type ChainRun,
   type PreReviewCheck,
 } from "./localCertification";
 import { parseRunAgent } from "./agents";
@@ -335,6 +339,90 @@ export async function sendBackOffer(runId: string, reviewId?: string): Promise<S
 function chainRunOf(id: string) {
   const run = getRun(id);
   return run && { origin: run.origin, prompt: run.prompt, continuesRun: run.continues_run };
+}
+
+/**
+ * Each local run's fix round and what its latest review came to, for one page
+ * of the runs list. A run that is not local has no entry.
+ *
+ * Read for the whole page rather than per row, because the list is polled
+ * every four seconds over up to two hundred rows: one query for the reviews,
+ * and one per link of the longest send-back chain that leaves the page, which
+ * the round caps keep to a handful. It asks git nothing, so it cannot say a
+ * branch moved after its review (`ReviewOutcomeDTO`).
+ */
+export function localReviewsOf(rows: readonly RunRow[]): Map<string, LocalReviewDTO> {
+  const out = new Map<string, LocalReviewDTO>();
+  const local = rows.filter((run) => run.provider === "local");
+  if (local.length === 0) return out;
+  const links = chainLinksOf(local);
+  const reviews = latestReviewsOf(local.map((run) => run.id));
+  for (const run of local) {
+    const review = reviews.get(run.id);
+    out.set(run.id, {
+      // The gate's own count, so the round drawn is the one the cap is asked with.
+      fixRound: sendBackChain(run.id, (id) => links.get(id) ?? null).roundsUsed,
+      outcome: listedReviewOutcome(
+        {
+          terminal: TERMINAL_STATUSES.includes(run.status),
+          status: run.status,
+          onBranch: run.repo_root !== null && run.worktree_branch !== null,
+          landed: run.landed_at !== null,
+        },
+        review ? certifyingReviewOf(review) : null,
+      ),
+    });
+  }
+  return out;
+}
+
+/**
+ * Every link `sendBackChain` can reach from these runs, the ones off the page
+ * included. `prompt` is what a send-back briefs from and nothing here reads
+ * it, so it is left empty rather than fetched for every row of a poll.
+ */
+function chainLinksOf(rows: readonly RunRow[]): Map<string, ChainRun> {
+  const links = new Map<string, ChainRun>(
+    rows.map((run) => [run.id, { origin: run.origin, prompt: "", continuesRun: run.continues_run }]),
+  );
+  // A run a link names and the table no longer holds is asked for once.
+  const asked = new Set<string>();
+  for (;;) {
+    const missing = new Set<string>();
+    for (const link of links.values()) {
+      const next = link.origin === SEND_BACK_ORIGIN ? link.continuesRun : null;
+      if (next !== null && !links.has(next) && !asked.has(next)) missing.add(next);
+    }
+    if (missing.size === 0) return links;
+    const ids = [...missing];
+    for (const id of ids) asked.add(id);
+    const found = db()
+      .prepare(
+        `SELECT id, origin, continues_run AS continuesRun FROM runs
+          WHERE id IN (${ids.map(() => "?").join(",")})`,
+      )
+      .all(...ids) as Array<{ id: string; origin: string | null; continuesRun: string | null }>;
+    for (const row of found) {
+      links.set(row.id, { origin: row.origin, prompt: "", continuesRun: row.continuesRun });
+    }
+  }
+}
+
+/** `latestAssist(id, "review")` for many runs at once, without the review's text. */
+function latestReviewsOf(runIds: readonly string[]): Map<string, CertifyingReviewRow> {
+  const rows = db()
+    .prepare(
+      `SELECT run_id AS runId, id, status, verdict, head_sha, model, checked_by, truncated, unread_paths
+         FROM run_reviews
+        WHERE kind = 'review' AND run_id IN (${runIds.map(() => "?").join(",")})
+        ORDER BY created_at DESC`,
+    )
+    .all(...runIds) as Array<CertifyingReviewRow & { runId: string }>;
+  const latest = new Map<string, CertifyingReviewRow>();
+  for (const row of rows) {
+    if (!latest.has(row.runId)) latest.set(row.runId, row);
+  }
+  return latest;
 }
 
 /**

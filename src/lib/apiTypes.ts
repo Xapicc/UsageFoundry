@@ -1559,6 +1559,8 @@ export type RunListItemDTO = Omit<
    * one. The hover `title` on the list is therefore a prefix on a long task.
    */
   prompt: string;
+  /** Null for a run that is not on the local provider. */
+  localReview: LocalReviewDTO | null;
 };
 
 /**
@@ -3650,6 +3652,32 @@ export type CertificationReadingDTO =
   | "failed"
   | "no-verdict"
   | "unknown";
+
+/**
+ * What a run's latest review came to, read off the review alone.
+ *
+ * `CertificationReadingDTO` without the two answers that need the branch's
+ * tip: the runs list is polled every four seconds over up to two hundred rows
+ * and asks git nothing, so it cannot say a branch moved after its review. The
+ * branches page can, and is where "Land would take this" is read.
+ */
+export type ReviewOutcomeDTO = Exclude<CertificationReadingDTO, "outdated" | "unknown">;
+
+/** A local run's place in its branch's reviews, as the runs list draws it. */
+export interface LocalReviewDTO {
+  /**
+   * How many send-backs are behind this run, itself included: 0 for a first
+   * attempt, n for the run answering the branch's nth rejection.
+   * `sendBackChain`'s count, which is the one the round cap is asked with.
+   */
+  fixRound: number;
+  /**
+   * Null while the run is still going, and for an ended run with no review
+   * that has nothing a review would read (no branch of its own, or ended
+   * `failed`, `stopped` or `blocked`, which nothing reviews unasked).
+   */
+  outcome: ReviewOutcomeDTO | null;
+}
 
 /**
  * Whether a branch can be put in the merge queue at all — the one rule the

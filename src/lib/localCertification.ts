@@ -1,4 +1,4 @@
-import type { CertificationReadingDTO } from "./apiTypes";
+import type { CertificationReadingDTO, ReviewOutcomeDTO } from "./apiTypes";
 import { resolvePrice } from "./pricing";
 import { unreadClause } from "./reviewCoverage";
 
@@ -294,11 +294,26 @@ export function autoSendBackSkip(o: {
 export function certificationReading(state: CertificationState): CertificationReadingDTO | null {
   if (!state.required) return null;
   const review = state.review;
+  if (!review || review.status !== "completed") return reviewOutcome(review);
+  if (!state.tip) return "unknown";
+  if (review.headSha !== state.tip) return "outdated";
+  return reviewOutcome(review);
+}
+
+/**
+ * What a review came to, read off the review alone: `certificationReading`
+ * with the two questions about the branch's tip left out.
+ *
+ * For the runs list, which asks git nothing. One function under both readings
+ * rather than a second copy of the order, so the list cannot call a review
+ * approved that the branches page calls rejected. What it cannot say is that
+ * the branch moved since: an `approved` here is the review's word about the
+ * commit it was shown, and only `certificationReading` is held to Land.
+ */
+export function reviewOutcome(review: CertifyingReview | null): ReviewOutcomeDTO {
   if (!review) return "unreviewed";
   if (review.status === "running") return "reviewing";
   if (review.status === "failed") return "failed";
-  if (!state.tip) return "unknown";
-  if (review.headSha !== state.tip) return "outdated";
   if (review.checkedBy === "command") {
     return verdictOf(review.verdict) === "reject" ? "rejected" : "unreviewed";
   }
@@ -446,6 +461,29 @@ export function autoReviewSkip(c: AutoReviewCandidate): string | null {
   if (c.workflowMember) return "its workflow decides what reviews it";
   if (c.landed) return "it has already landed";
   return null;
+}
+
+/**
+ * What the runs list says of an ended local run's review, or null when it has
+ * nothing to say.
+ *
+ * Null while the run is going, whatever an earlier review of it said: a run
+ * picked up after a rejection is being worked on, and "rejected" beside it
+ * would be about a commit it is replacing. An ended run with a review says
+ * that review's outcome. One without says "not reviewed" only where a review
+ * is owed and still possible, which is `autoReviewSkip`'s reading of the run:
+ * ended `completed` or `needs-review`, on a branch of its own, not landed.
+ * Said of a stopped run or one with no branch it would be a warning nobody can
+ * act on, on every row of a list.
+ */
+export function listedReviewOutcome(
+  run: { terminal: boolean; status: string; onBranch: boolean; landed: boolean },
+  review: CertifyingReview | null,
+): ReviewOutcomeDTO | null {
+  if (!run.terminal) return null;
+  if (review) return reviewOutcome(review);
+  const reviewedUnasked = run.status === "completed" || run.status === "needs-review";
+  return reviewedUnasked && run.onBranch && !run.landed ? "unreviewed" : null;
 }
 
 /** `runs.origin` of a run started by Send back. One of `RUN_ORIGINS`. */

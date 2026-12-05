@@ -315,3 +315,50 @@ describe("automatic send-back", () => {
     assert.equal(fixRunOf("auto-3"), undefined);
   });
 });
+
+/**
+ * What `GET /api/runs` reads for its Review column, for a page at a time.
+ *
+ * The decision is `localCertification.test.ts`'; this is the two queries under
+ * it, each wrong without a sign: a round counted only through links that are on
+ * the page reads a third attempt as a first, and "the newest row" read without
+ * its kind is a conflict resolution's null verdict drawn as the review's.
+ */
+describe("the runs list's reading of a page of runs", () => {
+  function insertAssist(id: string, runId: string, kind: string, verdict: string | null, createdAt: number): void {
+    dbMod
+      .db()
+      .prepare(
+        `INSERT INTO run_reviews (id, run_id, kind, created_at, finished_at, status, verdict, head_sha)
+         VALUES (?, ?, ?, ?, ?, 'completed', ?, ?)`,
+      )
+      .run(id, runId, kind, createdAt, createdAt, verdict, mainTip);
+  }
+
+  const pageOf = (...ids: string[]) =>
+    certifying.localReviewsOf(ids.map((id) => orchestrator.getRun(id)!));
+
+  it("counts the rounds behind a run through links off the page, and has no entry for a run that is not local", () => {
+    insertRun("first", "local", { createdAt: 1 });
+    insertRun("fix-1", "local", { origin: "review-fix", continuesRun: "first", createdAt: 2 });
+    insertRun("fix-2", "local", { origin: "review-fix", continuesRun: "fix-1", createdAt: 3 });
+    insertRun("by-claude", "claude", { createdAt: 4 });
+
+    const page = pageOf("fix-2", "by-claude");
+    assert.equal(page.get("fix-2")?.fixRound, 2);
+    assert.equal(page.has("by-claude"), false);
+    assert.equal(pageOf("first").get("first")?.fixRound, 0);
+  });
+
+  it("reads each run's newest review, and never an assist of another kind", () => {
+    insertRun("twice", "local");
+    insertAssist("twice-1", "twice", "review", "approve", 1_000);
+    insertAssist("twice-2", "twice", "review", "reject", 2_000);
+    insertAssist("twice-3", "twice", "resolve", null, 3_000);
+    insertRun("never", "local");
+
+    const page = pageOf("twice", "never");
+    assert.equal(page.get("twice")?.outcome, "rejected");
+    assert.equal(page.get("never")?.outcome, "unreviewed");
+  });
+});
