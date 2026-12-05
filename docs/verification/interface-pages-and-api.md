@@ -2,7 +2,8 @@
 
 [← Verification index](../verification.md)
 
-The runs list, the run inspector and `/runs/live` are in
+The runs list is in [interface-runs-list.md](interface-runs-list.md), and the
+run inspector and `/runs/live` are in
 [interface-run-pages.md](interface-run-pages.md).
 
 What `npm run smoke-pages` has drawn of the dashboard (`/`) is in

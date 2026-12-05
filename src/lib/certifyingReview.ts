@@ -2,7 +2,7 @@ import { db } from "./db";
 import { repoPathFor, runDiff, type RunDiff } from "./diff";
 import { git } from "./git";
 import { verifyBranchForReview, verifyCommandOf } from "./land";
-import type { LocalReviewDTO } from "./apiTypes";
+import type { FixChainDTO, LocalReviewDTO } from "./apiTypes";
 import { certifyingReviewOf, type CertifyingReviewRow } from "./landState";
 import {
   autoFixRounds,
@@ -342,26 +342,22 @@ function chainRunOf(id: string) {
 }
 
 /**
- * Each local run's fix round and what its latest review came to, for one page
- * of the runs list. A run that is not local has no entry.
+ * What each local run's latest review came to, for one page of the runs list.
+ * A run that is not local has no entry.
  *
  * Read for the whole page rather than per row, because the list is polled
- * every four seconds over up to two hundred rows: one query for the reviews,
- * and one per link of the longest send-back chain that leaves the page, which
- * the round caps keep to a handful. It asks git nothing, so it cannot say a
- * branch moved after its review (`ReviewOutcomeDTO`).
+ * every four seconds over up to two hundred rows: one query for the reviews.
+ * It asks git nothing, so it cannot say a branch moved after its review
+ * (`ReviewOutcomeDTO`).
  */
 export function localReviewsOf(rows: readonly RunRow[]): Map<string, LocalReviewDTO> {
   const out = new Map<string, LocalReviewDTO>();
   const local = rows.filter((run) => run.provider === "local");
   if (local.length === 0) return out;
-  const links = chainLinksOf(local);
   const reviews = latestReviewsOf(local.map((run) => run.id));
   for (const run of local) {
     const review = reviews.get(run.id);
     out.set(run.id, {
-      // The gate's own count, so the round drawn is the one the cap is asked with.
-      fixRound: sendBackChain(run.id, (id) => links.get(id) ?? null).roundsUsed,
       outcome: listedReviewOutcome(
         {
           terminal: TERMINAL_STATUSES.includes(run.status),
@@ -371,6 +367,36 @@ export function localReviewsOf(rows: readonly RunRow[]): Map<string, LocalReview
         },
         review ? certifyingReviewOf(review) : null,
       ),
+    });
+  }
+  return out;
+}
+
+/**
+ * Where each run Send back started sits in its chain, for one page of the runs
+ * list, which draws every round under the run the chain began with. A run that
+ * is not a fix round has no entry.
+ *
+ * One query per link of the longest chain that leaves the page, which the
+ * round caps keep to a handful. `round` is the gate's own count, so the round
+ * drawn is the one the cap is asked with. The root is the run the oldest link
+ * reached carries on, even when that run is gone: it is the key the rounds are
+ * grouped by, and a round whose original was deleted still belongs with the
+ * other rounds of it rather than becoming an original of its own.
+ */
+export function fixChainsOf(rows: readonly RunRow[]): Map<string, FixChainDTO> {
+  const out = new Map<string, FixChainDTO>();
+  const fixes = rows.filter((run) => run.origin === SEND_BACK_ORIGIN);
+  if (fixes.length === 0) return out;
+  const links = chainLinksOf(fixes);
+  for (const run of fixes) {
+    const chain = sendBackChain(run.id, (id) => links.get(id) ?? null);
+    if (chain.roundsUsed === 0) continue;
+    const oldest = chain.runIds[chain.runIds.length - 1];
+    const link = links.get(oldest);
+    out.set(run.id, {
+      rootId: link?.origin === SEND_BACK_ORIGIN && link.continuesRun ? link.continuesRun : oldest,
+      round: chain.roundsUsed,
     });
   }
   return out;

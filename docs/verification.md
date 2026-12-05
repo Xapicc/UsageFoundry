@@ -88,4 +88,5 @@ measurement under *Verified* and cut the item down to what is still open.
 | Interface | [interface-dashboard-and-telemetry.md](verification/interface-dashboard-and-telemetry.md) — the dashboard's top row, its waiting line and the live-telemetry card |
 | Interface | [interface-window-meter-band.md](verification/interface-window-meter-band.md) — what a screen reader is told the hatched guard band on a window meter is |
 | Interface | [interface-smoke-pages.md](verification/interface-smoke-pages.md) — what `npm run smoke-pages` has drawn of the dashboard's states |
-| Interface | [interface-run-pages.md](verification/interface-run-pages.md) — the runs list and its Fleet card, the run inspector, granted cycles and `/runs/live` |
+| Interface | [interface-runs-list.md](verification/interface-runs-list.md) — the runs list: its Fleet card, pick-up sheet, narrowing, Review column and fix rounds |
+| Interface | [interface-run-pages.md](verification/interface-run-pages.md) — the run inspector, granted cycles and `/runs/live` |

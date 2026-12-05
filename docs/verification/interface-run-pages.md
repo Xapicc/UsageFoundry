@@ -1,59 +1,18 @@
-# Verification: Interface — the runs list, the run inspector and `/runs/live`
+# Verification: Interface — the run inspector and `/runs/live`
 
 [← Verification index](../verification.md)
 
-The runs list and its Fleet card, the run page (its inspector, its Agent work,
-granted cycles and the reopen form) and `/runs/live`. Every other page, the
-panels and the API payloads are in
+The run page (its inspector, its Agent work, granted cycles and the reopen
+form) and `/runs/live`. The runs list (`/runs`) is in
+[interface-runs-list.md](interface-runs-list.md); every other page, the panels
+and the API payloads are in
 [interface-pages-and-api.md](interface-pages-and-api.md).
 
 ## Verified
 
-- **The Fleet card follows `/api/fleet` without a reload, 2026-10-17**, the
-  standalone bundle built from `ea41bda8`, a throwaway `DATA_DIR`, a
-  `CLAUDE_BIN` that cannot spawn, headless Chromium at 1280. `/runs` on an
-  empty install read "Nothing is in flight." with Stop everything disabled and
-  no badge. A second client then posted `{"action":"pause"}`, and "new work
-  held" appeared 4,015 ms later. A `queued` row inserted into SQLite was in
-  `/api/fleet`'s counts at once (held, so nothing promoted it), and the card read
-  "1 queued." with Stop everything enabled 4,043 ms later, after three
-  `GET /api/fleet`s. A second bundle from the same tree with
-  `FleetControls.tsx` at `773c89a9`, before the poll, failed both waits at
-  12 s: one read at mount, and still "Nothing is in flight." No console error
-  on either. Caveat: the run was inserted, not started, so no run that went
-  `running` through the loop was watched. That a poll answer landing after a
-  press's own is discarded was read from source, not raced.
-
-- **The pick-up sheet pressed in a browser, 2026-10-17**, the bundle above
-  rebuilt at the same commit, with two `stopped` rows (limit 5, `iterations` 1
-  and 2, `spent_usd` 1.00) under the hold. The sheet opened with "More work
-  cycles" at 1. With a spending limit of 0.5 typed, the press was refused
-  whole, and the card read "None of those 2 runs could be picked up.
-  aaaaaaaa: This run has already spent $1.00. … bbbbbbbb: …", naming both runs.
-  Pressed again with the spending field cleared, it read "Picked up 2 runs."
-  Both rows were `queued`, with stored caps of 2 and 3. The one console error was
-  that refused press's 400. `npm run smoke-pages` 100/100 against this bundle.
-  Caveat: neither row had a granted cycle; that arithmetic is
-  `fleet.test.ts`'s.
-
-- **An untouched pick-up sheet keeps each run's spending limit, and its inputs are named, 2026-10-25**,
-  the standalone bundle built from `1fd87a73`, a throwaway `DATA_DIR`, a
-  `CLAUDE_BIN` that cannot spawn, new work held, headless Chromium at 1280, two
-  `stopped` rows (one stored with `maxRunCostUSD` 5, one with none). In the open
-  dialog `getByLabel(/More work cycles/)`, `getByLabel(/Spending limit/)` and
-  `getByLabel(/Remove each run's spending limit/)` each resolved to one control
-  (the first holding `1`, the third `role="switch"` with `aria-checked` false),
-  and a click on the first label focused its input. Pressed with nothing
-  touched, `POST /api/fleet` carried `"budget":{"moreIterations":1}` and the
-  limited row's stored `maxRunCostUSD` was still 5. With 8 typed and the switch
-  turned on, the spending field was disabled, the body carried
-  `"maxRunCostUSD":null` and both rows read `null`. Switched on, then Cancel,
-  then reopened: the switch read off. `npm run smoke-pages` 100/100 against this
-  bundle. Caveat: the typed-number press (a limit of 8 set on every run) was
-  asserted by `fleet.test.ts`, not driven in the browser.
-
-- **A local run's Agent work section is a sentence, 2026-10-17**, the first
-  bundle and install. A `completed` local run, with a `session_id` and
+- **A local run's Agent work section is a sentence, 2026-10-17**, the bundle
+  and install of the Fleet card entry in
+  [interface-runs-list.md](interface-runs-list.md). A `completed` local run, with a `session_id` and
   `spent_tokens` 4321, was inserted into SQLite. `GET
   /api/runs/<id>/agent-cost` answered `{"spend":null,"reason":"A local run's
   turns are written under its own config directory, which this reading does
@@ -181,31 +140,6 @@ panels and the API payloads are in
   submitted, so that typing 2 there buys one cycle is `reopenRun`'s arithmetic
   read from source rather than a pick-up driven in a browser.
 
-- **`/runs` opens narrowed to a finished status from a link, 2026-11-09**,
-  standalone bundle built from the commit "Open /runs and /tasks narrowed from
-  the waiting line's links" (named by subject: the branch's hashes were
-  rewritten after the run) and served by hand (`npm run
-  smoke-pages` on the same bundle: 104 of 104 page loads clean), a throwaway
-  `DATA_DIR` holding nine settled runs (two needs-review, four failed, one
-  stopped, two completed, ages from 1 hour to 30 days) and one paused run,
-  headless Chromium at 1280. `/runs?status=needs-review`: "Finished in the last
-  24 hours" held the one needs-review run of the day, the fold was open on
-  "Needs review" with the one from 30 days back, "In flight" kept its paused run,
-  and "Showing needs-review runs only · Show all" sat under the finished
-  heading. `?status=failed`: the day's two failed runs, the fold open on Failed
-  with the two older. `?status=paused` still narrowed only "In flight", with the
-  fold closed on All. `?status=bogus` and `?status=all` drew "“bogus” is not a
-  status this page narrows to." with no run in "In flight". From `?status=failed`,
-  Show all went to `/runs` and the fold went back to All and closed. The
-  dashboard's strip, clicked from `/`, landed on the first two URLs with the fold
-  open, and its counts (2 and 2) equalled the rows on the page (1 + 1, and 2 in
-  the day band). No console error; at 390 the document's `scrollWidth` equalled
-  its `clientWidth` on three narrowed URLs. Caveat: the fold held at most four
-  rows, so a narrowed fold or day band paged past its first page was not driven,
-  nor was a URL change under a page that is on the day band's second page. The
-  Fleet card's "Pick up N stopped" follows the narrowed day band (2 under
-  `?status=failed`, 3 without) — read as the rule it already had, not decided.
-
 - **A throw while drawing the run page's output leaves Stop working, 2026-12-03**,
   the standalone bundle built from branch `uf/usagefoundry-721638d11c0b-34-*`
   on `4a0707ea` (next 15.5.24, React 19.2.8), headless Chromium 153, a scratch
@@ -225,24 +159,7 @@ panels and the API payloads are in
   made up to reach the boundary, not seen in a real stream; Stop's `DELETE`
   was answered by the fixture, not the server; one engine.
 
-- **The runs list's Review column, 2026-12-05, branch `runs-review-column` on
-  main `a523bcc5`, standalone build, headless Chromium in a throwaway
-  container of the image.** Ten ended runs and their reviews seeded through
-  `migrate()`, the In flight band answered by a fixture, eight widths from 390
-  to 1440px, the ascii skin at 1024 and 1280. `GET /api/runs` carried the
-  outcome for each seeded state and `fixRound: 2` for a run two send-backs
-  deep. No width scrolled sideways and no console error: at 768px the table
-  was 502px in a 504px pane with the column not drawn and its words under the
-  status, and from 1024px the column took 76 to 115px, leaving Run 176px there
-  and 432px at 1280. Caveat: at 768 to 1023px the line under a 79px Status
-  column makes a history row 132 to 152px tall; one engine.
-
 ## Not yet verified by hand
-
-- **The Review column has never drawn `reviewing`.** The review seeded
-  `running` above read `review failed`, because the boot's reconcile fails a
-  review no process holds. Settles it: let a local run end with
-  `localAutoReview` on and open `/runs` while its review runs.
 
 - **A run page's output boundary has never recovered.** The stream's events
   accumulate in `RunDetail` and a reload replays them, so after an event that
@@ -251,17 +168,6 @@ panels and the API payloads are in
   whether any event a real CLI writes can throw there at all. The command that
   settles it: run `describeEvent` and `cycleOutputs` over every `run_events`
   row of a long-lived install's database and count the throws.
-
-- **The Fleet card has not been watched under `docker compose up --build`.**
-  Open: the card's count following a run that a schedule fires or the queue
-  promotes into `running`, on the shipped image. The command that settles it:
-  bring the image up, open `/runs` on an idle install, start a run from a
-  second tab, and watch the card for 10 s without a reload.
-
-- **The runs list and ⌘K search have never been driven in a browser.** Open:
-  paging without repeats, Failed over the whole history, debounced search, the
-  24-hour boundary (one fold request a minute), old runs in ⌘K.
-  `/api/runs?status=nope` should answer `Unknown run status: nope`.
 
 - **The run log's filter has never been rendered, and the settings field
   search only for the one query the model-list rail entry in

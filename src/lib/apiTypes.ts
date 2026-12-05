@@ -1573,6 +1573,8 @@ export type RunListItemDTO = Omit<
   prompt: string;
   /** Null for a run that is not on the local provider. */
   localReview: LocalReviewDTO | null;
+  /** Null for a run Send back did not start. */
+  fixChain: FixChainDTO | null;
 };
 
 /**
@@ -3675,20 +3677,34 @@ export type CertificationReadingDTO =
  */
 export type ReviewOutcomeDTO = Exclude<CertificationReadingDTO, "outdated" | "unknown">;
 
-/** A local run's place in its branch's reviews, as the runs list draws it. */
+/** What a local run's latest review came to, as the runs list draws it. */
 export interface LocalReviewDTO {
-  /**
-   * How many send-backs are behind this run, itself included: 0 for a first
-   * attempt, n for the run answering the branch's nth rejection.
-   * `sendBackChain`'s count, which is the one the round cap is asked with.
-   */
-  fixRound: number;
   /**
    * Null while the run is still going, and for an ended run with no review
    * that has nothing a review would read (no branch of its own, or ended
    * `failed`, `stopped` or `blocked`, which nothing reviews unasked).
    */
   outcome: ReviewOutcomeDTO | null;
+}
+
+/**
+ * A run Send back started, placed in its branch's chain of fix rounds, as the
+ * runs list groups it. Every provider, not only local: a Claude run carrying a
+ * local branch on is sent back on its own provider.
+ */
+export interface FixChainDTO {
+  /**
+   * The run the chain began with, which every round carries on. A list may not
+   * hold it — it can be in another band, on another page, or gone — so this is
+   * what the list groups by and never a row it promises.
+   */
+  rootId: string;
+  /**
+   * How many send-backs are behind this run, itself included: n for the run
+   * answering the branch's nth rejection. `sendBackChain`'s count, which is
+   * the one the round cap is asked with.
+   */
+  round: number;
 }
 
 /**

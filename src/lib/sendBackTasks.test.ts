@@ -336,12 +336,14 @@ describe("automatic send-back", () => {
 });
 
 /**
- * What `GET /api/runs` reads for its Review column, for a page at a time.
+ * What `GET /api/runs` reads to group fix rounds and fill its Review column,
+ * for a page at a time.
  *
  * The decision is `localCertification.test.ts`'; this is the two queries under
- * it, each wrong without a sign: a round counted only through links that are on
- * the page reads a third attempt as a first, and "the newest row" read without
- * its kind is a conflict resolution's null verdict drawn as the review's.
+ * it, each wrong without a sign: a chain walked only through links that are on
+ * the page reads a third attempt as a first and files it under the wrong run,
+ * and "the newest row" read without its kind is a conflict resolution's null
+ * verdict drawn as the review's.
  */
 describe("the runs list's reading of a page of runs", () => {
   function insertAssist(id: string, runId: string, kind: string, verdict: string | null, createdAt: number): void {
@@ -356,17 +358,29 @@ describe("the runs list's reading of a page of runs", () => {
 
   const pageOf = (...ids: string[]) =>
     certifying.localReviewsOf(ids.map((id) => orchestrator.getRun(id)!));
+  const chainsOf = (...ids: string[]) =>
+    certifying.fixChainsOf(ids.map((id) => orchestrator.getRun(id)!));
 
-  it("counts the rounds behind a run through links off the page, and has no entry for a run that is not local", () => {
+  it("places a fix round under the run its chain began with, through links off the page, on any provider", () => {
     insertRun("first", "local", { createdAt: 1 });
     insertRun("fix-1", "local", { origin: "review-fix", continuesRun: "first", createdAt: 2 });
     insertRun("fix-2", "local", { origin: "review-fix", continuesRun: "fix-1", createdAt: 3 });
     insertRun("by-claude", "claude", { createdAt: 4 });
+    insertRun("claude-fix", "claude", { origin: "review-fix", continuesRun: "by-claude", createdAt: 5 });
 
-    const page = pageOf("fix-2", "by-claude");
-    assert.equal(page.get("fix-2")?.fixRound, 2);
-    assert.equal(page.has("by-claude"), false);
-    assert.equal(pageOf("first").get("first")?.fixRound, 0);
+    const page = chainsOf("fix-2", "claude-fix", "first");
+    assert.deepEqual(page.get("fix-2"), { rootId: "first", round: 2 });
+    assert.deepEqual(page.get("claude-fix"), { rootId: "by-claude", round: 1 });
+    assert.equal(page.has("first"), false);
+  });
+
+  it("keeps the original's id for rounds whose original is gone", () => {
+    insertRun("orphan-1", "local", { origin: "review-fix", continuesRun: "deleted", createdAt: 1 });
+    insertRun("orphan-2", "local", { origin: "review-fix", continuesRun: "orphan-1", createdAt: 2 });
+
+    const page = chainsOf("orphan-2", "orphan-1");
+    assert.deepEqual(page.get("orphan-2"), { rootId: "deleted", round: 2 });
+    assert.deepEqual(page.get("orphan-1"), { rootId: "deleted", round: 1 });
   });
 
   it("reads each run's newest review, and never an assist of another kind", () => {

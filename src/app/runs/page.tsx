@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import type {
   BootReconcileDTO,
-  LocalReviewDTO,
+  FixChainDTO,
   ReviewOutcomeDTO,
   RunListDTO,
   RunListItemDTO,
@@ -44,6 +44,7 @@ import {
   type SegmentedOption,
 } from "@/components/ui/SegmentedControl";
 import { TBody, THead, Table, Td, Th, Tr } from "@/components/ui/Table";
+import { groupFixRounds } from "./fixRoundGroups";
 
 /**
  * Runs the orchestrator still owns: they will spend again on their own.
@@ -510,14 +511,56 @@ const REVIEW_OUTCOME: Record<ReviewOutcomeDTO, { tone: BadgeTone; label: string;
   "no-verdict": { tone: "warn", label: "no verdict", line: "review gave no verdict" },
 };
 
-/** A local run with a fix round or a review outcome to show; a first attempt still going has neither. */
-function shownReview(run: RunListItemDTO): LocalReviewDTO | null {
-  const review = run.localReview;
-  return review && (review.fixRound > 0 || review.outcome !== null) ? review : null;
+/**
+ * A fix round drawn under the run it fixes, named by its round and not by its
+ * task. A round's prompt is the original's with the review appended, so its
+ * task line read the same as the row above it, and a branch three rounds in
+ * was four rows of one task.
+ *
+ * The rule down the left is the whole of the nesting, and it sits in this
+ * column only: an inset in Status would wrap its label in the 79px that column
+ * has between `md` and `lg`. The link keeps the task link's 44px target below
+ * the breakpoint, for the reason given there, and `flow-root` is what keeps
+ * the rule to the line: without it the link's negative margin collapses
+ * through this box, which then draws the rule the whole 44px, up beside the
+ * status above it.
+ */
+function NestedRoundTitle({ id, round }: { id: string; round: number }) {
+  return (
+    <div className="ml-1 flow-root border-l-2 border-line-strong pl-3">
+      <Link
+        href={`/runs/${id}`}
+        className="block font-medium text-ink hover:text-accent max-md:-my-3 max-md:py-3"
+      >
+        Fix round {round}
+      </Link>
+    </div>
+  );
 }
 
-const fixRoundLabel = (review: LocalReviewDTO) =>
-  review.fixRound > 0 ? `fix round ${review.fixRound}` : null;
+/**
+ * A fix round whose original is not in the list above it — in another band,
+ * on another page, or gone — and so the way to it. A round in flight is always
+ * one of these: Send back starts it only once the run it carries on has ended.
+ *
+ * The id takes a 44px target the way the task link does, padding handed back
+ * by an equal negative margin: `min-h-11` instead opened a 44px line under
+ * the folder, and `py-3` on this 12px line came to 41px, both measured at
+ * 390px.
+ */
+function FixRoundOf({ chain }: { chain: FixChainDTO }) {
+  return (
+    <div className="mt-0.5 text-xs text-ink-muted">
+      fix round {chain.round} of run{" "}
+      <Link
+        href={`/runs/${chain.rootId}`}
+        className="mono max-md:inline-block max-md:-my-3.5 max-md:py-3.5"
+      >
+        {chain.rootId.slice(0, 8)}
+      </Link>
+    </div>
+  );
+}
 
 /**
  * Which set of columns a list draws.
@@ -709,13 +752,16 @@ function RunList({
           {loading ? (
             <SkeletonRows />
           ) : (
-            runs.map((r) => {
+            // Each fix round under the run it fixes, over this list's rows only:
+            // a band's `total` and its pager count runs, and every run is
+            // still a row of its own.
+            groupFixRounds(runs).map(({ run: r, nested }) => {
               const detail = kind === "active" ? waitingDetail(r, now) : null;
               const granted = grantedCycles(r);
               // What the token limit counts, as the run's own page shows it.
               const tokens = runTokenFigures(r);
-              const review = shownReview(r);
-              const reviewOutcome = review?.outcome ? REVIEW_OUTCOME[review.outcome] : null;
+              const outcome = r.localReview?.outcome;
+              const reviewOutcome = outcome ? REVIEW_OUTCOME[outcome] : null;
               return (
                 <Tr
                   key={r.id}
@@ -758,9 +804,9 @@ function RunList({
                       </div>
                     )}
                     {/* The Review column's words, where it is not drawn. */}
-                    {review && (
+                    {reviewOutcome && (
                       <div className="mt-0.5 hidden text-xs text-ink-muted md:max-lg:block">
-                        {[fixRoundLabel(review), reviewOutcome?.line].filter(Boolean).join(" · ")}
+                        {reviewOutcome.line}
                       </div>
                     )}
                   </Td>
@@ -780,54 +826,53 @@ function RunList({
                       a block of zero width with the task overflowing out of it.
                       The truncation still holds the line to the pane. */}
                   <Td className="w-full max-w-0 align-top max-md:max-w-none">
-                    {/* The task is what tells two runs in the same project
-                        apart, so it leads and the folder hangs under it. Both
-                        truncate; both keep the whole value in `title`. 56ch is
-                        an upper bound on a wide window, never a floor.
+                    {nested && r.fixChain ? (
+                      <NestedRoundTitle id={r.id} round={r.fixChain.round} />
+                    ) : (
+                      <>
+                        {/* The task is what tells two runs in the same project
+                            apart, so it leads and the folder hangs under it. Both
+                            truncate; both keep the whole value in `title`. 56ch is
+                            an upper bound on a wide window, never a floor.
 
-                        Below the breakpoint this line is the only way into the
-                        run — the row stacks and nothing else in it is
-                        clickable — and one line of text is a 20px target. The
-                        padding takes it to 44px and the equal negative margin
-                        hands the space straight back, so the folder still sits
-                        where it did: the hit area grows, the layout does not.
-                        A taller box instead would have opened a gap under
-                        every task in the list. Nothing it now overlaps is
-                        interactive, so the larger target cannot be mis-hit
-                        against anything. */}
-                    <Link
-                      href={`/runs/${r.id}`}
-                      className="block max-w-[56ch] truncate font-medium text-ink hover:text-accent max-md:-my-3 max-md:py-3"
-                      title={r.prompt}
-                    >
-                      {r.prompt}
-                    </Link>
-                    {/* One tone rather than two: the mount used to be drawn
-                        in `ink-faint`, which is 3.4:1 on the card surface in
-                        light mode, and this is a line a person reads rather
-                        than a rule they glance past. */}
-                    <div
-                      className="mono mt-0.5 max-w-[56ch] truncate text-ink-muted"
-                      title={r.work_dir ?? r.folder}
-                    >
-                      {folderLabel(r)}
-                    </div>
+                            Below the breakpoint this line is the only way into the
+                            run — the row stacks and nothing else in it is
+                            clickable — and one line of text is a 20px target. The
+                            padding takes it to 44px and the equal negative margin
+                            hands the space straight back, so the folder still sits
+                            where it did: the hit area grows, the layout does not.
+                            A taller box instead would have opened a gap under
+                            every task in the list. Nothing it now overlaps is
+                            interactive, so the larger target cannot be mis-hit
+                            against anything. */}
+                        <Link
+                          href={`/runs/${r.id}`}
+                          className="block max-w-[56ch] truncate font-medium text-ink hover:text-accent max-md:-my-3 max-md:py-3"
+                          title={r.prompt}
+                        >
+                          {r.prompt}
+                        </Link>
+                        {/* One tone rather than two: the mount used to be drawn
+                            in `ink-faint`, which is 3.4:1 on the card surface in
+                            light mode, and this is a line a person reads rather
+                            than a rule they glance past. */}
+                        <div
+                          className="mono mt-0.5 max-w-[56ch] truncate text-ink-muted"
+                          title={r.work_dir ?? r.folder}
+                        >
+                          {folderLabel(r)}
+                        </div>
+                        {r.fixChain && <FixRoundOf chain={r.fixChain} />}
+                      </>
+                    )}
                   </Td>
                   {/* A dash for every run that is not local, and for a local
-                      first attempt that has not ended: neither has been
-                      reviewed and neither is owed one yet. */}
+                      run that has not ended: neither has been reviewed and
+                      neither is owed one yet. A fix round's number is not
+                      here: the Run column says it, at every width. */}
                   <Td label="Review" className="align-top md:max-lg:hidden">
-                    {review ? (
-                      <div className="flex flex-col items-start gap-1 max-md:items-end">
-                        {reviewOutcome && (
-                          <Badge tone={reviewOutcome.tone}>{reviewOutcome.label}</Badge>
-                        )}
-                        {fixRoundLabel(review) && (
-                          <span className="whitespace-nowrap text-xs text-ink-muted">
-                            {fixRoundLabel(review)}
-                          </span>
-                        )}
-                      </div>
+                    {reviewOutcome ? (
+                      <Badge tone={reviewOutcome.tone}>{reviewOutcome.label}</Badge>
                     ) : (
                       <span className="text-ink-muted">—</span>
                     )}
