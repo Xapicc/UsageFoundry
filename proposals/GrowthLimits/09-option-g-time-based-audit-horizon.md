@@ -109,9 +109,10 @@ a model composed rather than a person.
 Not measured. `DATA_DIR` is unreadable to the agent uid, so the live table could
 not be counted, and `docs/verification/run-lifecycle.md`'s "Not yet verified by
 hand" list already names "the audit trail on a real database" — its *The audit
-trail has not been read off a running install* entry, *The audit trail in a
-browser and in SQLite* at `docs/verification.md:1274` at `ffe6687`, before the
-2026-09-27 split — so it is unmeasured by the project too, and G4 said so.
+trail has not been read off a running install* entry, which at
+`docs/verification.md:1274` at `ffe6687`, before the 2026-09-27 split, was
+titled *The audit trail in a browser and in SQLite* — so it is unmeasured by
+the project too, and G4 said so.
 
 The arithmetic that can be done here rests on one measured figure from a
 neighbouring proposal and one reasoned per-item rate:
