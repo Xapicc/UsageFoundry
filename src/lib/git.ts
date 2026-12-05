@@ -62,7 +62,7 @@ const STORE_CEILINGS = WORKSPACE_MOUNTS.map((m) => path.join(m.path, WORKTREE_ST
 /**
  * Environment for the git this app runs on its own behalf.
  *
- * The exclusion list is `childEnv`'s in `orchestrator.ts`, deliberately the
+ * The exclusion list is `childEnv`'s in `childEnvironment.ts`, deliberately the
  * same one rather than a shorter one: a git child is the *only* child here that
  * executes code written by something other than this app — a hook, a
  * `core.fsmonitor`, a `textconv` — and it does so with no permission mode, no
@@ -1582,7 +1582,7 @@ export async function git(
      * Applied **after** `gitEnv()`'s scrub, and it has to be: the scrub drops
      * the whole `UF_` namespace, which is deliberate and is what withholds
      * `UF_GITHUB_TOKEN` from every git child this app runs — the reasoning is
-     * written out at `githubEnv` in `orchestrator.ts` and rests on git being
+     * written out at `githubEnv` in `childEnvironment.ts` and rests on git being
      * the one child here that executes repository-controlled code. So the
      * credential cannot be *left in*; it has to be handed back by a caller
      * that means to, which makes every credentialed git call greppable.

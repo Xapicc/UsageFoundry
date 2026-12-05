@@ -2881,7 +2881,7 @@ export function chatSettingsArgs(
  *
  * The same four exclusions every other child gets — this app's own `UF_*`
  * configuration, any inherited telemetry routing, `DATA_DIR` (written out
- * in full over `childEnv` in `orchestrator.ts`; this child runs
+ * in full over `childEnv` in `childEnvironment.ts`; this child runs
  * `bypassPermissions` with no allowlist, so of the four it is the one most able
  * to start a second server against the database), and the `NODE_OPTIONS`
  * compose sets to bound *this* process's heap — plus `githubEnv()`, which
