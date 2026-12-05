@@ -295,6 +295,17 @@ test("POST /api/branches/queue refuses a strategy that is not a string", async (
   assert.match(String(reply.error), /"strategy" has to be a string when it is given; got an array/);
 });
 
+// The twin the queue fix left alone: `String(["squash"])` is "squash", so the
+// array passed the two-literal narrowing and picked the git command.
+test("POST /api/runs/[id]/land refuses a strategy that is not a string", async () => {
+  const { POST } = await import("./runs/[id]/land/route");
+  const body = JSON.stringify({ strategy: ["squash"] });
+  const reply = await send(POST, "POST", `/api/runs/${runId}/land`, runId, body);
+
+  assert.equal(reply.status, 400, String(reply.error));
+  assert.match(String(reply.error), /"strategy" has to be a string when it is given; got an array/);
+});
+
 /** A start request every check in `POST /api/runs` passes. */
 const START = {
   mountId: "main",

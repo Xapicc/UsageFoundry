@@ -12,7 +12,7 @@ import {
   resolveConflicts,
   type LandStrategy,
 } from "../../../../../lib/land";
-import { readJsonObject } from "../../../../../lib/http";
+import { optionalStringField, readJsonObject } from "../../../../../lib/http";
 import { latestAssist, reviewPaths } from "../../../../../lib/review";
 import { getRun } from "../../../../../lib/orchestrator";
 import { getSettings } from "../../../../../lib/settings";
@@ -141,8 +141,13 @@ async function postHandler(req: Request, ctx: Ctx) {
   }
 
   // Narrowed against the two literals before it selects a git command, for the
-  // same reason `permissionMode` is narrowed in `POST /api/runs`.
-  const raw = body.strategy === undefined ? getSettings().landStrategy : String(body.strategy);
+  // same reason `permissionMode` is narrowed in `POST /api/runs`. Type-checked
+  // first: `String(…)` read `["squash"]` as "squash".
+  const strategyField = optionalStringField(body, "strategy");
+  if (!strategyField.ok) {
+    return NextResponse.json({ error: strategyField.error }, { status: 400 });
+  }
+  const raw = strategyField.value ?? getSettings().landStrategy;
   if (raw !== "merge" && raw !== "squash") {
     return NextResponse.json({ error: `Unknown strategy: ${raw}` }, { status: 400 });
   }
