@@ -4,10 +4,13 @@ import { currentSnapshot, getRun, reopenRun } from "../../../../../lib/orchestra
 import { codexGuardSnapshot } from "../../../../../lib/codexAccount";
 import {
   ENFORCEMENT_MODES,
+  installWindowPolicyIsOff,
+  installWindowReopenRefusal,
   normalizePolicy,
   policyNumberRefusal,
   windowGuardRefusal,
 } from "../../../../../lib/budget";
+import { installWindowPolicy } from "../../../../../lib/installBudget";
 import {
   optionalObjectField,
   optionalStringField,
@@ -97,13 +100,31 @@ async function postHandler(req: Request, ctx: Ctx) {
   // pre-cycle guard no longer ends a run over it. Refused before `reopenRun`
   // touches the row, so a run whose guard cannot be read is left exactly as it
   // was rather than flickering queued → stopped.
-  if (policy.maxWeeklyFraction !== null || policy.maxSessionFraction !== null) {
+  //
+  // **The install's ceiling on Claude's windows is asked off the same reading,**
+  // which is why the fetch below is not conditioned on this run's own guards:
+  // that limit is install-wide and set on its own two settings. `POST /api/runs`
+  // widened its fetch the same way; a `local` or `codex` run is never refused by
+  // it, so this one is still judged on the provider `installWindowReopenRefusal`
+  // holds, and the dollar limit is *not* asked here either — `installBudgetRefusal`
+  // sits inside `createRun`, which a put-back does not pass through.
+  const windowPolicy = installWindowPolicy();
+  const windowQuestion = !installWindowPolicyIsOff(windowPolicy);
+  if (
+    policy.maxWeeklyFraction !== null ||
+    policy.maxSessionFraction !== null ||
+    windowQuestion
+  ) {
     // The run's own provider's windows, as the guard will read them.
     const provider = getRun(id)?.provider ?? null;
     const snapshot =
       provider === "codex" ? await codexGuardSnapshot() : await currentSnapshot();
     const refusal = windowGuardRefusal(policy, snapshot, provider);
     if (refusal) return NextResponse.json({ error: refusal }, { status: 400 });
+    if (windowQuestion) {
+      const overWindow = installWindowReopenRefusal(provider, windowPolicy, snapshot);
+      if (overWindow) return NextResponse.json({ error: overWindow }, { status: 400 });
+    }
   }
 
   const outcome = reopenRun(id, policy, followUp.value ?? "");

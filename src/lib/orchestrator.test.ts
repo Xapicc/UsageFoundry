@@ -10437,6 +10437,12 @@ describe("the install's window ceiling on the parked-run sweeper", () => {
    * Sweep once with the window over a limit, nothing able to start, and answer
    * what the row became.
    *
+   * The snapshot is handed in rather than read inside, because this fixture has
+   * no transcripts and the window a transcript-less install is given is built
+   * around the moment it is built: two reads a few milliseconds apart disagree
+   * about when it ends, which is a difference the `resume_at` assertion below
+   * would read as a bug.
+   *
    * The cap and the occupant are the device the "applying the sweeper's
    * decision" cases use: a resumed run stays `queued` where it can be read, and
    * the `promoteQueued` at the end of the tick spawns nothing. The folder is per
@@ -10446,8 +10452,8 @@ describe("the install's window ceiling on the parked-run sweeper", () => {
     limit: number | null,
     provider: string,
     name: string,
+    snapshot: import("./windows").UsageSnapshot,
   ): Promise<ReturnType<typeof getRun>> {
-    const snapshot = await overLimit();
     saveSettings({ maxConcurrentRuns: 1, installSessionFractionLimit: limit });
     db()
       .prepare(
@@ -10479,7 +10485,7 @@ describe("the install's window ceiling on the parked-run sweeper", () => {
 
   it("keeps a run parked on the install's 5-hour limit instead of handing it back", async () => {
     const snapshot = await overLimit();
-    const row = await sweepWith(0.5, "claude", "parked-on-install-limit");
+    const row = await sweepWith(0.5, "claude", "parked-on-install-limit", snapshot);
 
     assert.equal(
       row?.status,
@@ -10504,7 +10510,7 @@ describe("the install's window ceiling on the parked-run sweeper", () => {
     // The control, and the fixture's proof: with the limit off this exact row is
     // resumed, so the case above is about the limit and not about a sweeper that
     // parks everything.
-    const row = await sweepWith(null, "claude", "resumed-with-limit-off");
+    const row = await sweepWith(null, "claude", "resumed-with-limit-off", await overLimit());
     assert.equal(row?.status, "queued");
   });
 
@@ -10512,7 +10518,7 @@ describe("the install's window ceiling on the parked-run sweeper", () => {
     // A local run spends no part of a Claude subscription, so the sweeper must
     // not hold it on a limit over a window it is not in — the same provider gate
     // `installWindowVerdictForRun` holds, asked here by a third caller.
-    const row = await sweepWith(0.5, "local", "local-under-install-limit");
+    const row = await sweepWith(0.5, "local", "local-under-install-limit", await overLimit());
     assert.equal(row?.status, "queued");
   });
 });

@@ -58,13 +58,14 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - The verdict is pure and the reading is not.
 - There is no reading of this limit in `installBudget.ts`, and that is the shape rather than an omission: every door fetches the reading and asks `installWindowDoorRefusal`.
 - It takes the per-run fraction guards' treatment in both directions, and an unreadable window is held behind the one that was read.
+- A run parked on the 5-hour limit waits for it, and the sweeper asks what the loop asks: `sweepPaused` reads the limit beside `evaluateBudget` and feeds `installWindowParkForRun`'s verdict into the same question `planPausedRun` asks, so a `live-resume` run no longer flips to `queued` and parks again at its next pre-cycle guard.
 - A value above 100% is refused where there is somebody to tell, and the normalizer stays lenient.
 - The run loop asks it, and asks it by provider.
 - Each enforcement mode does what the per-run guard does.
 - A run ended on either says which limit it was.
 - Four doors ask it, and each asks for Claude: the run form, the chat's approval click and `startWorkflow` per block — each off a reading it fetched before its `await`-free call, and each asking by the provider of the thing it creates, **except that an orchestrator block is judged as Claude whatever its provider says** because its deciding turn is a Claude child — and the assists through `windowRefusal`, which asks unconditionally, answers `null` to a window it cannot read and keeps the 100% floor for whichever window the operator set no limit for. `createRun` cannot ask, and a refusal at the click leaves every card `pending`.
 - A review block is not asked at the press, and this limit makes that gap much likelier: `plansARun` plans `review` blocks for nothing, so `startReview` refuses it later and `driveReviewItem` sets it `set-aside`, uncertified.
-- And the ways a run gets made that deliberately do not ask: the later creators of workflow members, the three put-back doors, the dreaming pass, a chat turn's mid-flight re-check, and a graph's `review` block at its press, each bounded one step later.
+- And the ways a run gets made that deliberately do not ask: the later creators of workflow members, the dreaming pass, a chat turn's mid-flight re-check, and a graph's `review` block at its press, each bounded one step later. The three put-back doors are no longer among them for this limit — they ask it per run through `installWindowReopenRefusal`, off the reading the route already fetched — but they still ask neither dollar limit, which is a separate question.
 - The two Settings fields sit beside the install's dollar limit, in `GuardsSection`'s *Spending limits* group, and every refusal sentence names that path.
 
 ## [The doors that ask `windowGuardRefusal`, and the ones that do not](budgets-and-guards/window-guard-doors.md)

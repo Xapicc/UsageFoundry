@@ -1723,9 +1723,22 @@ export function installWindowVerdictForRun(
   policy: InstallWindowPolicy,
   snapshot: Pick<UsageSnapshot, "session" | "weekly">,
 ): BudgetVerdict | null {
-  if (provider !== null && provider !== "claude") return null;
+  if (!spendsClaudeWindows(provider)) return null;
   if (installWindowPolicyIsOff(policy)) return null;
   return evaluateInstallWindowGuard(policy, snapshot.session, snapshot.weekly);
+}
+
+/**
+ * Whose windows this limit measures, named.
+ *
+ * The provider line above, lifted out because the callers that decide **which
+ * reading to fetch** have to hold the same one: a batch of `local` and `codex`
+ * runs needs no Claude transcript scan, and a door that fetched one only for
+ * `provider === "claude"` would leave a row with no provider recorded — read as
+ * Claude everywhere else — being passed for want of a reading nobody asked for.
+ */
+export function spendsClaudeWindows(provider: RunProviderDTO | null): boolean {
+  return provider === null || provider === "claude";
 }
 
 /**
@@ -1757,6 +1770,40 @@ export function installWindowDoorRefusal(
 ): string | null {
   const verdict = installWindowVerdictForRun(provider, policy, reading);
   return verdict === null || verdict.allowed ? null : verdict.reason;
+}
+
+/**
+ * What a door that puts a stopped run back owes this limit: the refusal for that
+ * run, or `null` when the limit has nothing to say about it.
+ *
+ * The three put-back doors — `reopenFleet`, `reopenRestartClosed` and
+ * `POST /api/runs/[id]/reopen` — all fetch their readings *before* a synchronous
+ * loop and hand them in, so this takes the Claude reading rather than scanning
+ * for one. `installWindowDoorRefusal` holds the provider line, which is what
+ * keeps a `local` or a `codex` run in the same batch admitted: this limit bounds
+ * a share of a Claude subscription and those two spend none of it.
+ *
+ * A Claude-ward run with no reading in hand is **refused**, which is
+ * `fractionGuardRefusal`'s posture one line below it at the same doors and
+ * `installWindowDoorRefusal`'s own at a creation door: a limit nobody can
+ * measure is not one that passed. Every route reaches that branch only by not
+ * fetching what its own `…GuardWindows` helper named, so it is a future caller's
+ * mistake rather than an operator's — and the safe way for that to be wrong is a
+ * run that stays stopped. Not asked at all when the limit is off, so an install
+ * that never turned it on pays nothing for the check.
+ */
+export function installWindowReopenRefusal(
+  provider: RunProviderDTO | null,
+  policy: InstallWindowPolicy,
+  claude: UsageSnapshot | undefined,
+): string | null {
+  if (installWindowPolicyIsOff(policy)) return null;
+  if (!spendsClaudeWindows(provider)) return null;
+  if (!claude) {
+    return "This install stops Claude at a share of its windows, but that window " +
+      "could not be read just now, so this run was not judged against it. Try again.";
+  }
+  return installWindowDoorRefusal(provider, policy, claude);
 }
 
 /**

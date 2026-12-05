@@ -31,7 +31,7 @@ let root: string;
 let press: () => Promise<{ status: number; body: Record<string, unknown> }>;
 let newRestartClosedRun: (
   budget?: Record<string, unknown>,
-  provider?: "claude" | "codex",
+  provider?: "claude" | "codex" | "local",
 ) => string;
 let statusOf: (runId: string) => string;
 let restartClosed: (runId: string) => number;
@@ -225,5 +225,97 @@ describe("POST /api/runs/restarted — a stored budget that does not parse", () 
     assert.equal(statusOf(damaged), "stopped", reason);
     assert.equal(restartClosed(damaged), 1, `${reason}: it left the notice's count`);
     assert.notEqual(statusOf(plain), "stopped", reason);
+  });
+});
+
+/**
+ * The install's ceiling on Claude's windows, at the restart notice's press.
+ *
+ * Fabricated reading through the seam `currentSnapshot` shares with the run
+ * loop, because the state worth testing cannot be arranged from transcripts a
+ * test owns and this fixture's home is empty.
+ *
+ * The mixed batch is the case that matters: a `local` run spends no part of a
+ * Claude subscription, so a door that asked once for the whole press rather than
+ * per run would leave it `restart_closed` and counted on the notice, and nothing
+ * would say why.
+ */
+describe("POST /api/runs/restarted — the install's ceiling on Claude's windows", () => {
+  const LIMIT = 0.6;
+  const shared = globalThis as unknown as {
+    __ufSnapshotInflight?: Promise<import("../../../../lib/windows").UsageSnapshot> | null;
+  };
+  let over: import("../../../../lib/windows").UsageSnapshot;
+
+  before(async () => {
+    const { currentSnapshot } = await import("../../../../lib/orchestrator");
+    const base = await currentSnapshot();
+    over = {
+      ...base,
+      // `fraction` as well as `guardFraction`: a window with no `fraction` is a
+      // window with no reading, which is *no ceiling* and not an over-limit one.
+      session: { ...base.session, fraction: 0.9, guardFraction: 0.9 },
+    };
+  });
+
+  afterEach(() => {
+    shared.__ufSnapshotInflight = null;
+  });
+
+  /** One press over the limit, with the reading the route will be handed. */
+  async function pressOverLimit() {
+    const { saveSettings } = await import("../../../../lib/settings");
+    saveSettings({ installSessionFractionLimit: LIMIT });
+    shared.__ufSnapshotInflight = Promise.resolve(over);
+    try {
+      return await press();
+    } finally {
+      shared.__ufSnapshotInflight = null;
+      saveSettings({ installSessionFractionLimit: null });
+    }
+  }
+
+  it("refuses the Claude runs and picks up the local one beside them", async () => {
+    const claude = newRestartClosedRun();
+    const local = newRestartClosedRun(undefined, "local");
+    const answer = await pressOverLimit();
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+
+    assert.equal(answer.status, 200, reason);
+    const outcome = answer.body as unknown as Pressed;
+    assert.equal(outcome.reopened, 1, reason);
+    assert.deepEqual(outcome.refused.map((r) => r.id), [claude], reason);
+    assert.match(
+      outcome.refused[0].reason,
+      /at or past this install's 60\.0% limit/,
+      `${reason}: the sentence has to name the limit that refused it`,
+    );
+    assert.equal(statusOf(claude), "stopped", reason);
+    assert.equal(restartClosed(claude), 1, `${reason}: it left the notice's count`);
+    assert.notEqual(
+      statusOf(local),
+      "stopped",
+      `${reason}: the local run was refused by a limit over a window it is not in`,
+    );
+  });
+
+  it("picks the same pair up when the limit is off", async () => {
+    // The control, and the proof the reading above is what refused the first
+    // rather than a fixture that will not reopen anything.
+    const claude = newRestartClosedRun();
+    const local = newRestartClosedRun(undefined, "local");
+    const { saveSettings } = await import("../../../../lib/settings");
+    saveSettings({ installSessionFractionLimit: null });
+    shared.__ufSnapshotInflight = Promise.resolve(over);
+    try {
+      const answer = await press();
+      const outcome = answer.body as unknown as Pressed;
+      assert.equal(outcome.reopened, 2, JSON.stringify(answer.body));
+      assert.deepEqual(outcome.refused, []);
+      assert.notEqual(statusOf(claude), "stopped");
+      assert.notEqual(statusOf(local), "stopped");
+    } finally {
+      shared.__ufSnapshotInflight = null;
+    }
   });
 });

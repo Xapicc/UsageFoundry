@@ -75,10 +75,13 @@ import {
   guardEnding,
   guardWindowsOf,
   installWindowParkForRun,
+  installWindowPolicyIsOff,
+  installWindowReopenRefusal,
   installWindowResumeAt,
   installWindowVerdictForRun,
   normalizePolicy,
   planReadingAgeMs,
+  spendsClaudeWindows,
   tighterHeadroom,
 } from "./budget";
 import {
@@ -14416,6 +14419,11 @@ export function setRunAside(id: string, aside: boolean): SetAsideOutcome {
  * loop awaits nothing (`createRun`'s no-`await` window): the route fetches the
  * ones `restartClosedGuardWindows` names first. A caller that passes none gets
  * every fraction-guarded run refused, which is the safe way to be wrong.
+ *
+ * The install's ceiling on Claude's windows is asked of every run here too, off
+ * the same `snapshots.claude` and refused by short id the same way — a
+ * press without it answered 200 over a notice of runs each of which would have
+ * been ended at its first pre-cycle guard on `install_session`.
  */
 export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
   reopened: number;
@@ -14423,6 +14431,8 @@ export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
 } {
   const refused: { id: string; reason: string }[] = [];
   let reopened = 0;
+  // Once for the press rather than once per run, as at `reopenFleet`.
+  const windowPolicy = installWindowPolicy();
 
   for (const run of restartClosedRuns()) {
     const stored = parseStoredBudget(run);
@@ -14450,6 +14460,14 @@ export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
       refused.push({ id: run.id, reason: unreadable });
       continue;
     }
+    // Then the install's own ceiling, install-wide and so asked of every run,
+    // with the provider line held inside it: a `local` run picked up beside
+    // Claude ones goes back to work whatever the window says.
+    const overWindow = installWindowReopenRefusal(run.provider, windowPolicy, snapshots.claude);
+    if (overWindow) {
+      refused.push({ id: run.id, reason: overWindow });
+      continue;
+    }
     const outcome = reopenRun(run.id, budget);
     if (outcome.ok) reopened += 1;
     else refused.push({ id: run.id, reason: outcome.reason });
@@ -14463,10 +14481,13 @@ export function reopenRestartClosed(snapshots: GuardSnapshots = {}): {
  * `reopenRestartClosed`'s synchronous loop starts, so the route can fetch them
  * and the loop need not await — `fleetGuardWindows`' job for the other bulk
  * door, and for nearly every press it answers nothing, so no transcript scan is
- * paid for.
+ * paid for. Claude's reading is also named whenever the install's ceiling on
+ * Claude's windows is on and something in the list would be judged by it, for
+ * `fleetGuardWindows`' reason.
  */
 export function restartClosedGuardWindows(): GuardWindows[] {
   const needed = new Set<GuardWindows>();
+  const windowLimitOn = !installWindowPolicyIsOff(installWindowPolicy());
   for (const run of restartClosedRuns()) {
     // A blob that does not parse needs no reading: `reopenRestartClosed`
     // refuses that run by name before it would ask for one.
@@ -14474,6 +14495,7 @@ export function restartClosedGuardWindows(): GuardWindows[] {
     if (stored.ok && carriesFractionGuard(stored.budget as Record<string, unknown>)) {
       needed.add(guardWindowsOf(run));
     }
+    if (windowLimitOn && spendsClaudeWindows(run.provider)) needed.add("claude");
   }
   return [...needed];
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, afterEach, before, describe, it } from "node:test";
 
 /**
  * A mistyped limit on `POST /api/fleet` `reopen` is refused, and "off" stays off.
@@ -27,6 +27,14 @@ import { after, before, describe, it } from "node:test";
  * unread — measured 2026-11-08 through a stubbed CLI: 200, one spawn,
  * `enforceable: false`. The page's sheet sends neither fraction, so the stored
  * blob is the way in, and it is the case worth pinning.
+ *
+ * And the last one is the install's ceiling on Claude's windows, asked beside
+ * it: that limit is install-wide and set on its own two settings, so no budget on
+ * the wire and nothing in a stored blob announces it, which is why `reopenFleet`
+ * could pick up a fleet of stopped Claude runs over the limit, answer 200, and
+ * leave each of them to be ended at its first pre-cycle guard — the limit holding
+ * and the operator getting N stopped runs and a torn-down checkout instead of one
+ * refusal at the button.
  */
 
 const STORED = { maxIterations: 1, maxRunCostUSD: 5 };
@@ -35,7 +43,7 @@ let root: string;
 let pickUp: (body: Record<string, unknown>) => Promise<{ status: number; body: Record<string, unknown> }>;
 let newStoppedRun: (
   budget?: Record<string, unknown>,
-  provider?: "claude" | "codex",
+  provider?: "claude" | "codex" | "local",
 ) => string;
 let statusOf: (runId: string) => string;
 let storedBudget: (runId: string) => Record<string, unknown>;
@@ -281,6 +289,111 @@ describe("POST /api/fleet reopen — a fraction guard with nothing to read", () 
       assert.equal(statusOf(runId), "stopped", reason);
     } finally {
       saveSettings({ weeklyCostLimit: null });
+    }
+  });
+});
+
+/**
+ * The install's ceiling on Claude's windows, at a bulk pick-up.
+ *
+ * The reading is fabricated through the seam `currentSnapshot` already shares
+ * with the run loop, because the state worth testing — Claude's 5-hour window
+ * over a limit the operator typed — cannot be arranged from transcripts a test
+ * owns, and the real one here has no reading at all.
+ *
+ * The pair that matters is the mixed batch: a `local` run spends no part of a
+ * Claude subscription, so a door that asked the limit once for the whole press
+ * rather than per run would stop it too, and a door that read the provider off
+ * the batch rather than the row would stop nothing. Both are silent — the press
+ * answers 200 either way.
+ */
+describe("POST /api/fleet reopen — the install's ceiling on Claude's windows", () => {
+  const LIMIT = 0.6;
+  const shared = globalThis as unknown as {
+    __ufSnapshotInflight?: Promise<import("../../../lib/windows").UsageSnapshot> | null;
+  };
+  const { saveSettings } = require("../../../lib/settings") as typeof import("../../../lib/settings");
+  let over: import("../../../lib/windows").UsageSnapshot;
+
+  before(async () => {
+    const { currentSnapshot } = await import("../../../lib/orchestrator");
+    const base = await currentSnapshot();
+    over = {
+      ...base,
+      // `fraction` as well as `guardFraction`: a window with no `fraction` is a
+      // window with no reading, which is `readWindowGuard`'s *no ceiling* and
+      // not an over-limit window.
+      session: { ...base.session, fraction: 0.9, guardFraction: 0.9 },
+    };
+  });
+
+  afterEach(() => {
+    shared.__ufSnapshotInflight = null;
+    saveSettings({ installSessionFractionLimit: null, installWeeklyFractionLimit: null });
+  });
+
+  /** One press over the limit, with the reading the route will be handed. */
+  async function press(runIds: string[]) {
+    return pickUp({ action: "reopen", runIds, budget: { moreIterations: 2 } });
+  }
+
+  async function pickUpOverLimit(runIds: string[]) {
+    shared.__ufSnapshotInflight = Promise.resolve(over);
+    saveSettings({ installSessionFractionLimit: LIMIT });
+    try {
+      return await press(runIds);
+    } finally {
+      shared.__ufSnapshotInflight = null;
+    }
+  }
+
+  type Report = { reopened: string[]; refused: Array<{ id: string; reason: string }> };
+
+  it("refuses the Claude runs and picks up the local one beside them", async () => {
+    const claude = newStoppedRun();
+    const local = newStoppedRun(undefined, "local");
+    const answer = await pickUpOverLimit([claude, local]);
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+
+    assert.equal(answer.status, 200, reason);
+    const report = answer.body.report as Report;
+    assert.deepEqual(report.reopened, [local], reason);
+    assert.deepEqual(report.refused.map((r) => r.id), [claude], reason);
+    assert.match(
+      report.refused[0].reason,
+      /at or past this install's 60\.0% limit/,
+      `${reason}: the sentence has to name the limit that refused it`,
+    );
+    assert.equal(statusOf(claude), "stopped", reason);
+    assert.notEqual(statusOf(local), "stopped", `${reason}: the local run was refused by a limit over a window it is not in`);
+  });
+
+  it("answers 400 when every run in the batch is refused by it", async () => {
+    // A 200 with nothing started is indistinguishable from a pick-up that
+    // worked, and the page clears its selection on `res.ok`.
+    const first = newStoppedRun();
+    const second = newStoppedRun();
+    const answer = await pickUpOverLimit([first, second]);
+    const reason = `answered ${answer.status} ${JSON.stringify(answer.body)}`;
+
+    assert.equal(answer.status, 400, reason);
+    assert.match(String(answer.body.error), /None of those 2 runs could be picked up/, reason);
+    assert.equal(statusOf(first), "stopped", reason);
+    assert.equal(statusOf(second), "stopped", reason);
+  });
+
+  it("picks the same runs up when the limit is off", async () => {
+    // The control, and the proof that the reading above is what refused them
+    // rather than a fixture that will not reopen anything.
+    const claude = newStoppedRun();
+    const local = newStoppedRun(undefined, "local");
+    shared.__ufSnapshotInflight = Promise.resolve(over);
+    try {
+      const answer = await press([claude, local]);
+      assert.equal(answer.status, 200, JSON.stringify(answer.body));
+      assert.deepEqual((answer.body.report as Report).reopened, [claude, local]);
+    } finally {
+      shared.__ufSnapshotInflight = null;
     }
   });
 });
