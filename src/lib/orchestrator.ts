@@ -7326,6 +7326,33 @@ function reportUnreadLine(runId: string, line: string, err: unknown): void {
 }
 
 /**
+ * Say, on the run's log, that a chunk of a cycle's stderr could not be logged.
+ *
+ * "Logged" rather than "written to the log" because the throw may come from
+ * after the row: `emit` inserts and then calls every subscriber synchronously,
+ * and a subscriber that throws leaves the row there. The chunk is in
+ * `stderrTail` whatever happens here, so what is lost is the line and not the
+ * tail the refusal branches read. Never silent, since a refusal the CLI writes
+ * only to stderr is otherwise unavailable to the branch that decides whether the
+ * run failed. If the log itself is what threw, the server's own output gets the
+ * sentence instead, the same fallback `reportUnreadLine` uses.
+ */
+function reportUnloggedStderr(runId: string, text: string, err: unknown): void {
+  const message =
+    "A chunk of this work cycle's stderr could not be logged " +
+    `(${err instanceof Error ? err.message : String(err)}); the rest of the ` +
+    "cycle's output was still read, and the chunk is kept in the run's stderr tail.";
+  try {
+    log(runId, message, { unloggedStderr: text.slice(0, 2_000) });
+  } catch (logErr) {
+    console.error(
+      `[run ${runId}] ${message} Writing that to the run's log failed too: ` +
+        `${logErr instanceof Error ? logErr.message : String(logErr)}`,
+    );
+  }
+}
+
+/**
  * Every directory this argv grants the child beyond its working one.
  *
  * Read off the argv rather than passed in, so that a flag added to
@@ -7846,11 +7873,19 @@ export function runIteration(
       lastOutputAt = Date.now();
       const text = chunk.trim();
       if (!text) return;
-      log(runId, text, { stream: "stderr" });
-      // Keep the tail as well as logging it: a refusal the CLI writes only to
-      // stderr is otherwise unavailable to the branch that decides whether the
-      // run failed or the window is simply full.
+      // The tail first, then the log. A refusal the CLI writes only to stderr is
+      // otherwise unavailable to the branch that decides whether the run failed
+      // or the window is simply full, and `log` calls `emit`, which writes a row
+      // and then calls every subscriber synchronously — a SQLite error or a
+      // throwing subscriber throws out of here. Kept before that call so the
+      // throw takes the log line and nothing else, the containment `readLine`
+      // gives the lines of a chunk above.
       result.stderrTail = `${result.stderrTail}${text}\n`.slice(-STDERR_TAIL_LIMIT);
+      try {
+        log(runId, text, { stream: "stderr" });
+      } catch (err) {
+        reportUnloggedStderr(runId, text, err);
+      }
     });
 
     child.on("error", (err) => {
