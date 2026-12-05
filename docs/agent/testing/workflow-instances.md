@@ -1,6 +1,6 @@
 # Workflow instances, blocks and schedules
 
-[← testing index](../testing.md)
+[← testing index](../testing-workflows-and-loops.md)
 
 Read before adding or editing tests of `workflows.ts`' instances and blocks (halt, boot reconcile, `instanceStatus`). The tests of `schedules.ts`' `putSchedule`, `/api/workflows/[id]` and the name `duplicateWorkflow` picks are in [workflow-schedules-and-routes.md](workflow-schedules-and-routes.md). The `canvasGraph.ts` section cases and the `format.ts` pass and schedule-drawing cases are in [workflow-canvas-and-formatting.md](workflow-canvas-and-formatting.md).
 

@@ -1,6 +1,6 @@
 # Workflow schedules, Duplicate and the workflow routes
 
-[← testing index](../testing.md)
+[← testing index](../testing-workflows-and-loops.md)
 
 Read before adding or editing tests of `schedules.ts`' `putSchedule` and `tickSchedules`, the name `duplicateWorkflow` picks, the `/api/workflows/[id]`, `/api/workflows/[id]/run` and `/api/workflows/[id]/schedule` routes, and the inputs a press of Run fills in (`chooseValues`, `withVariables` and their siblings in `workflowGraph.ts`). Split out of [Workflow instances, blocks and schedules](workflow-instances.md), which holds the instance, halt and boot-reconcile tests these sit beside.
 

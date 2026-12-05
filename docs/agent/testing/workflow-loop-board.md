@@ -1,6 +1,6 @@
 # A loop's board condition
 
-[← testing index](../testing.md)
+[← testing index](../testing-workflows-and-loops.md)
 
 Read before adding or editing tests of a loop's board condition: `loopBoardCount` and `countBoardCondition` in `workflows.ts`, `planLoopPass`'s board cases, and `normalizeBoardCondition`'s refusals and `folderRefusal`'s loop branch in `workflowGraph.ts`. The rest of a loop's tests are [workflow-loops.md](workflow-loops.md).
 

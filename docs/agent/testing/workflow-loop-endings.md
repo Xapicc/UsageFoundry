@@ -1,6 +1,6 @@
 # How a loop is picked up, fails and ends
 
-[← testing index](../testing.md)
+[← testing index](../testing-workflows-and-loops.md)
 
 Read before adding or editing tests of how a loop is picked up again, fails or ends: `planInstanceStep`'s and `planLoopPass`'s left-behind cases, `advanceLoop`'s reads of an unsettled pass, `resumeLoop`, `pickUpsOf`, `tailLeftDirt` and the cases for a loop that settles inside its own release, all in `loopSection.test.ts` and `workflows.test.ts`. The rest of a loop's tests are [workflow-loops.md](workflow-loops.md), and a loop's board condition is [workflow-loop-board.md](workflow-loop-board.md).
 
