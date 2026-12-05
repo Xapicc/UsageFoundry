@@ -747,6 +747,71 @@ function consumeLines(
 export const TRANSCRIPT_READ_CHUNK_BYTES = 4 * 1024 * 1024;
 
 /**
+ * Hand a file's bytes to `visit` in newline-delimited pieces, never asking one
+ * read for more than `TRANSCRIPT_READ_CHUNK_BYTES`.
+ *
+ * The bounded read, shared by `readAppended` over a file's unread remainder and
+ * `readCompactions` over a whole one. What it replaced — the remainder decoded
+ * into one string — threw past V8's string limit (~512 MiB), on every scan for a
+ * `readAppended` file and on every work cycle for a `readCompactions` one, and
+ * below that the buffer, the string and the split lines coexisted at two to
+ * three times the file.
+ *
+ * Only bytes up to a newline are ever decoded, and a newline byte never occurs
+ * inside a UTF-8 sequence, so a character split across two reads is whole by the
+ * time it is decoded. Decoding each read on its own, which `codexRollout.ts`
+ * does, would turn that character into U+FFFD.
+ *
+ * `bytesConsumed` is the file offset just past the batch's last newline, so the
+ * offset a reader commits can never run ahead of or behind the records the
+ * batch holds — `readAppended` commits inside `visit`, per batch, so a read that
+ * throws part way leaves it where the records it did parse put it. The bytes
+ * after a file's final newline, a line still being written, are never handed over.
+ *
+ * Read failures propagate to the caller, which is the reader that decides what a
+ * file it cannot read means.
+ */
+async function visitWholeLines(
+  file: string,
+  /** Where to start, which is 0 for a reader with no offset of its own. */
+  start: number,
+  size: number,
+  visit: (text: string, bytesConsumed: number) => void,
+): Promise<void> {
+  const handle = await fs.open(file, "r");
+  try {
+    let position = start;
+    let pending: Buffer[] = [];
+    while (position < size) {
+      const length = Math.min(TRANSCRIPT_READ_CHUNK_BYTES, size - position);
+      const chunk = Buffer.allocUnsafe(length);
+      const { bytesRead } = await handle.read(chunk, 0, length, position);
+      // Shorter than the stat said: truncated under the read. The caller's size
+      // is still the stat's, so a reader that re-stats next pass sees the file
+      // shrink and starts over from byte 0.
+      if (bytesRead === 0) break;
+      const read = chunk.subarray(0, bytesRead);
+      const readAt = position;
+      position += bytesRead;
+
+      // The final newline marks the last complete record. Anything after it is
+      // a partially written line; while this pass is still reading, carry it
+      // into the next read.
+      const lastNewline = read.lastIndexOf(0x0a);
+      if (lastNewline === -1) {
+        pending.push(read);
+        continue;
+      }
+      pending.push(read.subarray(0, lastNewline));
+      visit(Buffer.concat(pending).toString("utf8"), readAt + lastNewline + 1);
+      pending = [read.subarray(lastNewline + 1)];
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
  * Parse only the bytes appended since the last scan of this file.
  *
  * Never call this directly — go through `refreshFile`, which serialises
@@ -781,53 +846,13 @@ async function readAppended(file: string): Promise<FileCacheEntry> {
   }
 
   const cwdRef = { value: base.cwd };
-  const handle = await fs.open(file, "r");
-  try {
-    // Bounded reads rather than one buffer for the whole unread remainder. That
-    // buffer was decoded into one string, and past V8's string limit (~512 MiB)
-    // the decode threw on every scan, so one large session was missing from
-    // every window for as long as it stayed on disk; below it, the buffer, the
-    // string and the split lines coexisted at two to three times the file.
-    //
-    // Only bytes up to a newline are ever decoded, and a newline byte never
-    // occurs inside a UTF-8 sequence, so a character split across two reads is
-    // whole by the time it is decoded. Decoding each read on its own, which
-    // `codexRollout.ts` does, would turn that character into U+FFFD.
-    let position = start;
-    let pending: Buffer[] = [];
-    while (position < stat.size) {
-      const length = Math.min(TRANSCRIPT_READ_CHUNK_BYTES, stat.size - position);
-      const chunk = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(chunk, 0, length, position);
-      // Shorter than the stat said: truncated under the read. The size recorded
-      // below is still the stat's, so the next pass sees it shrink and starts
-      // over from byte 0.
-      if (bytesRead === 0) break;
-      const read = chunk.subarray(0, bytesRead);
-      const readAt = position;
-      position += bytesRead;
-
-      // The final newline marks the last complete record. Anything after it is
-      // a partially written line; leave it unconsumed so the next pass re-reads
-      // it — and while this pass is still reading, carry it into the next read.
-      const lastNewline = read.lastIndexOf(0x0a);
-      if (lastNewline === -1) {
-        pending.push(read);
-        continue;
-      }
-      pending.push(read.subarray(0, lastNewline));
-      consumeLines(base, cwdRef, Buffer.concat(pending).toString("utf8"));
-      pending = [read.subarray(lastNewline + 1)];
-
-      // Committed per read, with the records just consumed, so the offset
-      // never runs ahead of or behind what the entry holds even if a later read
-      // throws.
-      commitCwd(base, cwdRef);
-      base.offset = readAt + lastNewline + 1;
-    }
-  } finally {
-    await handle.close();
-  }
+  await visitWholeLines(file, start, stat.size, (text, bytesConsumed) => {
+    consumeLines(base, cwdRef, text);
+    // Committed with the records just consumed, so the offset never runs ahead
+    // of or behind what the entry holds even if a later read throws.
+    commitCwd(base, cwdRef);
+    base.offset = bytesConsumed;
+  });
 
   base.size = stat.size;
   cache.set(file, base);
@@ -1453,11 +1478,15 @@ export function parseCompactionBoundary(line: string): CompactionBoundary | null
  * carrying their original timestamps, so the id alone would re-report every
  * boundary of every earlier cycle at the end of each new one.
  *
- * The transcript is read whole rather than from a cached offset. The offset
- * cache is `scanUsage`'s and holds only assistant entries, and a second offset
- * over the same file would be a second thing to keep honest across truncation
- * and rotation for a read that happens once per work cycle, beside a full
- * `currentSnapshot()` scan of every transcript on the machine.
+ * The transcript is read from byte 0 rather than from a cached offset. The
+ * offset cache is `scanUsage`'s and holds only assistant entries, and a second
+ * offset over the same file would be a second thing to keep honest across
+ * truncation and rotation for a read that happens once per work cycle, beside a
+ * full `currentSnapshot()` scan of every transcript on the machine. The bytes
+ * themselves go through the same bounded reader, at `TRANSCRIPT_READ_CHUNK_BYTES`
+ * a read: a whole-session file is not bounded in size by anything here, and the
+ * one-buffer read threw past V8's string limit rather than answer with a
+ * short history.
  */
 export async function readCompactions(
   sessionId: string | null,
@@ -1476,14 +1505,16 @@ export async function readCompactions(
     // thrown — here the caller has one run's log to say so on, and a reader
     // that silently answered "no compactions" would be indistinguishable from a
     // conversation that was never compacted.
-    const text = await fs.readFile(file, "utf8");
-    for (const line of text.split("\n")) {
-      const boundary = parseCompactionBoundary(line);
-      if (!boundary) continue;
-      if (boundary.sessionId !== sessionId) continue;
-      if (boundary.ts < window.from || boundary.ts > window.to) continue;
-      found.push(boundary);
-    }
+    const { size } = await fs.stat(file);
+    await visitWholeLines(file, 0, size, (text) => {
+      for (const line of text.split("\n")) {
+        const boundary = parseCompactionBoundary(line);
+        if (!boundary) continue;
+        if (boundary.sessionId !== sessionId) continue;
+        if (boundary.ts < window.from || boundary.ts > window.to) continue;
+        found.push(boundary);
+      }
+    });
   }
 
   found.sort((a, b) => a.ts - b.ts);

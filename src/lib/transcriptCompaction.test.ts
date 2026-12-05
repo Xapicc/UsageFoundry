@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
@@ -26,6 +27,9 @@ import { after, describe, it } from "node:test";
  * a reader bounded by session id alone re-reports every earlier compaction at
  * the end of every later cycle — eleven cycles, one real compaction, and a run
  * log claiming eleven.
+ *
+ * The third is the size of the read, pinned at the end of the file on
+ * `transcriptChunkedRead.test.ts`'s grounds and with its device.
  */
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-compaction-")));
@@ -38,10 +42,38 @@ process.env.CLAUDE_CONFIG_DIR = path.join(tmp, "claude");
 
 // `require`, not `import`: imports hoist above the environment above, and
 // `config.ts` fixes PROJECTS_DIR at load.
-const { parseCompactionBoundary, readCompactions } =
+const { parseCompactionBoundary, readCompactions, TRANSCRIPT_READ_CHUNK_BYTES } =
   require("./transcripts") as typeof import("./transcripts");
 
-after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+/**
+ * The longest read any handle was asked for, and the real `open` behind it.
+ *
+ * Replaced module-wide rather than sampled: this is the device
+ * `transcriptChunkedRead.test.ts` uses, and `fs.promises` here is the very
+ * object `transcripts.ts` holds.
+ */
+let largestRead = 0;
+const realOpen = fsPromises.open;
+(fsPromises as unknown as { open: unknown }).open = async (...args: unknown[]) => {
+  const handle = await (
+    realOpen as unknown as (...a: unknown[]) => Promise<
+      Awaited<ReturnType<typeof realOpen>>
+    >
+  )(...args);
+  return {
+    read: (...a: unknown[]) => {
+      const length = a[2];
+      if (typeof length === "number" && length > largestRead) largestRead = length;
+      return (handle.read as unknown as (...x: unknown[]) => unknown)(...a);
+    },
+    close: () => handle.close(),
+  };
+};
+
+after(() => {
+  (fsPromises as unknown as { open: unknown }).open = realOpen;
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
 
 /**
  * One of the 21 records this install has written, copied verbatim from
@@ -206,6 +238,102 @@ describe("readCompactions", () => {
         Date.parse("2026-08-22T01:00:00.000Z"),
         Date.parse("2026-08-22T02:00:00.000Z"),
         Date.parse("2026-08-22T03:00:00.000Z"),
+      ],
+    );
+  });
+
+  /**
+   * The bounded read, on `transcriptChunkedRead.test.ts`'s grounds and with its
+   * device. This reader took a session's whole transcript in through one
+   * `fs.readFile` and one string, once per work cycle: past V8's ~512 MiB string
+   * limit that threw rather than answer, and below it the buffer, the string and
+   * the split lines coexisted at two to three times the file. A fixture that size
+   * is not for this suite, so the cause is what is pinned — no read asks for more
+   * than one chunk — against a file of more than three of them.
+   *
+   * The fixture also lays a real boundary record across the first chunk
+   * boundary, which is the silent way to get a bounded read wrong: a record split
+   * across two reads is dropped, and the run log then says a session that was
+   * compacted was not.
+   */
+  const BIG_SESSION = "sess-big";
+  const CHUNK = TRANSCRIPT_READ_CHUNK_BYTES;
+  /** A filler line's own frame, newline included, before any padding. */
+  const MIN_FILLER_BYTES = 512;
+
+  let bigWritten = 0;
+
+  function fillerLine(padChars: number): string {
+    return `${JSON.stringify({
+      type: "user",
+      uuid: `big-${bigWritten++}`,
+      timestamp: "2026-08-22T01:30:00.000Z",
+      sessionId: BIG_SESSION,
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "t", content: "x".repeat(padChars) }],
+      },
+    })}\n`;
+  }
+
+  /** A filler line whose bytes, the newline included, are exactly `bytes`. */
+  function fillerOfLength(bytes: number): string {
+    const probe = fillerLine(0);
+    bigWritten--;
+    const pad = bytes - Buffer.byteLength(probe);
+    assert.ok(pad >= 0, `a filler line's own frame is already ${Buffer.byteLength(probe)} bytes`);
+    return fillerLine(pad);
+  }
+
+  /** More than three chunks of filler with two boundaries, one cut in half. */
+  function writeBigTranscript(): number {
+    // Where the first read ends: 40 bytes into the first boundary record.
+    const cutAt = CHUNK - 40;
+    const parts: Buffer[] = [];
+    let size = 0;
+    const push = (line: string) => {
+      const bytes = Buffer.from(line, "utf8");
+      parts.push(bytes);
+      size += bytes.length;
+    };
+    const typical = 2_000;
+    // Stopped a whole line plus a frame early, so the line that ends at `cutAt`
+    // is never shorter than a frame can be.
+    while (size + typical + MIN_FILLER_BYTES <= cutAt) push(fillerOfLength(typical));
+    push(fillerOfLength(cutAt - size));
+    assert.equal(size, cutAt, "the filler did not stop where the layout said");
+
+    push(`${at("2026-08-22T01:00:00.000Z", BIG_SESSION)}\n`);
+    while (size < 3 * CHUNK) push(fillerOfLength(typical));
+    push(`${at("2026-08-22T02:00:00.000Z", BIG_SESSION)}\n`);
+    push(fillerOfLength(typical));
+
+    fs.writeFileSync(
+      path.join(projects, "-workspace-thing", `${BIG_SESSION}.jsonl`),
+      Buffer.concat(parts),
+    );
+    return size;
+  }
+
+  it("reads a session file far larger than one chunk in bounded pieces", async () => {
+    const size = writeBigTranscript();
+    largestRead = 0;
+
+    const found = await readCompactions(BIG_SESSION, { from: 0, to: Date.now() });
+
+    assert.ok(size > 3 * CHUNK, "the fixture no longer spans three reads");
+    assert.ok(largestRead > 0, "the reads were not observed");
+    assert.ok(
+      largestRead <= CHUNK,
+      `one read asked for ${largestRead} bytes of a ${size}-byte file — the buffer ` +
+        "is still sized to the file rather than bounded",
+    );
+    // Both boundaries, including the one the first read cut in half.
+    assert.deepEqual(
+      found.map((f) => f.ts),
+      [
+        Date.parse("2026-08-22T01:00:00.000Z"),
+        Date.parse("2026-08-22T02:00:00.000Z"),
       ],
     );
   });
