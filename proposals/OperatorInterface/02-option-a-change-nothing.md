@@ -9,9 +9,9 @@ day, and there is no report of a legibility problem anywhere in the repository:
 `docs/verification/interface-narrow-viewports.md` records what has been measured
 and its "Not yet verified by hand" section carries narrow-viewport entries, iOS
 zoom and a `--keyboard-inset` return (`docs/verification.md` at `b1acfec93`,
-before the 2026-09-27 split), not a word about text being hard to read. The strongest evidence in any
-interface argument is a reader who could not do something, and this survey has
-none.
+before the 2026-09-27 split), not a word about text being hard to read. The
+strongest evidence in any interface argument is a reader who could not do
+something, and this survey has none.
 
 **The measurement is not a measurement of harm.** `00-problem.md`'s numbers are
 arithmetic on declared hex values, and `01-constraints.md`'s C8 records what the

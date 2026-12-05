@@ -30,8 +30,9 @@ every persistence claim below was reasoned rather than observed.
 
 > **All six shipped on 2026-09-12** — the probe and phases 1 to 5 — against a
 > real install with Docker. Each phase carries a note saying what it deviated
-> from and why; `docs/verification/security-and-sandboxing-stacks.md` carries
-> what was measured and what was not (`docs/verification.md` at `fd07353`,
+> from and why; `docs/verification/container-and-environment-stacks.md` and
+> `docs/verification/security-and-sandboxing-stacks.md` carry what was measured
+> and what was not (`docs/verification.md` at `fc1c0a8c7`, the last of the six,
 > before the 2026-09-27 split), and the one thing still owed is
 > `07-option-make-it-runnable.md` §10: a real work cycle invoking a stack's tool.
 > Read the notes before the text under them, which is the plan rather than the

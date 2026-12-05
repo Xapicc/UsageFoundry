@@ -59,9 +59,12 @@ things the conventions never had an opinion about.
 > reads its own parameters and ships `total`/`offset`/`limit`; the 24-hour bucket
 > boundary is a third clock shared by both sides), `docs/agent/testing.md` (what
 > the three pure functions' tests earned), `docs/runs.md` (the operator's half)
-> and `docs/verification/interface-run-pages.md` (the SQLite figures, and the
-> six things only a browser can confirm; `docs/verification.md` at `a34e56b`,
-> before the 2026-09-27 split).
+> and `docs/verification/interface-pages-and-api.md` (the SQLite figures, in
+> *Paged `/api/runs` query checked in SQLite, not a browser*) with
+> `docs/verification/interface-run-pages.md` (the six things only a browser can
+> confirm, in *The runs list and ⌘K search have never been driven in a browser*;
+> the two were one entry at `docs/verification.md:1215` at `a34e56b`, before the
+> 2026-09-27 split).
 >
 > **What is still true of this row.** The four-second poll
 > (`src/app/runs/page.tsx:642`) still asks `/api/runs` with no parameters
@@ -162,7 +165,8 @@ limit is discovered at the moment it starts mattering.
 > **Where the reasoning now lives:** `docs/agent/conventions.md` (quick open's
 > typed text is a third read, not a filter over the first; and it reads the list
 > DTOs through an unchecked `jsonRequest` cast), `docs/runs.md` and
-> `docs/verification/interface-pages-and-api.md` (`docs/verification.md` at
+> `docs/verification/interface-pages-and-api.md`'s entry *The four frontend
+> reachability fixes have never been rendered* (`docs/verification.md` at
 > `a34e56b`, before the 2026-09-27 split).
 
 `src/components/shell/QuickOpen.tsx:82-83`:
@@ -462,7 +466,8 @@ scope here is broader than any one issue.
 >
 > **Where the reasoning now lives:** `docs/agent/conventions.md` (the corpus is
 > the rendered page; the prompt is gated on `dirty`), `docs/install.md` (the
-> operator's half) and `docs/verification/interface-pages-and-api.md`
+> operator's half) and `docs/verification/interface-pages-and-api.md`'s entry
+> *The four frontend reachability fixes have never been rendered*
 > (`docs/verification.md` at `a34e56b`, before the 2026-09-27 split).
 
 `src/app/settings/page.tsx` is 3,502 lines and declares nine `SECTIONS` at

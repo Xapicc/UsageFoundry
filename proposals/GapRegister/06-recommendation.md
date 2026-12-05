@@ -169,10 +169,13 @@ buys, not to pick the most fashionable one.
 the invariants that have none; add jsdom plus `@testing-library` for interaction
 without a browser; Playwright in CI, which means starting the container that
 `README.md:967-980` says CI *"never starts"* (`:983` at `66fdbab`); visual
-diffing; or a written manual checklist in `docs/verification.md`, which is the
-cheapest and is what the unverified narrow-viewport entries at `:1033+` are
-already asking for — four of them when this was written, **ten** at `66fdbab`, on
-a list that is now 91 entries long (`:1865`).
+diffing; or a written manual checklist — now *The four-item release pass is
+written down and nothing has performed it* in
+`docs/verification/interface-narrow-viewports.md` — which is the cheapest and is
+what the unverified narrow-viewport entries at `:1033+` are already asking for —
+four of them when this was written, **ten** at `66fdbab`, on a list that is now
+91 entries long (`:1865`; both are lines of `docs/verification.md`, before the
+2026-09-27 split).
 
 **One narrowing, added after the fact.**
 [`proposals/OperatorInterface/`](../OperatorInterface/README.md) took the

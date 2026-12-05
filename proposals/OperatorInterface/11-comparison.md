@@ -59,8 +59,9 @@ is not the same as good evidence for a change.**
 are all within nine points of D, and none of them does anything. C's content is
 `B1` and nothing else; I is `docs/verification/interface-narrow-viewports.md`'s
 open item and belongs to it (`docs/verification.md` at `b1acfec93`, before the
-2026-09-27 split); A is the null. A weighted table rewards not breaking things, and on criteria 2, 3,
-5, 6 and 7 the null option scores a perfect 5 by construction. **Read column 1
+2026-09-27 split); A is the null. A weighted table rewards not breaking things,
+and on criteria 2, 3, 5, 6 and 7 the null option scores a perfect 5 by
+construction. **Read column 1
 first.** The honest ranking of "options that change the app" is B, then G1, then
 E, then F, then H.
 
