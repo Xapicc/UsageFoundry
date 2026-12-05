@@ -164,6 +164,7 @@ Each paragraph now lives in the topic file its heading links to: find the rule b
 
 - A queue tells a branch's problem apart from the checkout's. (was line 40)
 - A checkout something else holds is waited for, and never recorded against the row.
+- A Cancel that reaches a row the worker has taken is recorded on the row, and honoured at the one point that would undo it.
 - Auto-resolution is authorised per batch and recorded per row. (was line 42)
 - The worker answers the row it took, including when this app is the thing that broke. (was line 44)
 - `git()` never rejects, and that is a contract rather than an observation. (was line 46)
