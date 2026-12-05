@@ -1,4 +1,4 @@
-# Verification: Container and environment — the image, network, volumes, backup and health
+# Verification: Container and environment — the image, network, volumes and health
 
 [← Verification index](../verification.md)
 
