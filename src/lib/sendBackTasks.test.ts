@@ -311,6 +311,12 @@ describe("automatic send-back", () => {
     const review = rejectedBranch("auto-3");
     dbMod.db().prepare("UPDATE run_reviews SET verdict = 'approve' WHERE id = ?").run(review);
     certifying.autoSendBack("auto-3", review);
+    // Nothing is waited *for* here: the skip for a review that did not reject is
+    // `quiet` and has no await before its return, so `autoSendBack` has already
+    // decided by the time it gives the caller back, and the correct path writes
+    // nothing at all. The window is for the wrong one — a skip that did not fire
+    // awaits `sendBack`, and the fix run's row lands some ticks after that — so
+    // the absence can only be waited out, not awaited.
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(fixRunOf("auto-3"), undefined);
   });
