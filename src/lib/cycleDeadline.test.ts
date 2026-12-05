@@ -719,7 +719,7 @@ describe("a work cycle whose stderr cannot be written to the run's log", () => {
         .map((e) => String(e.payload.message ?? ""));
       assert.ok(
         said.some((m) =>
-          /could not be written to the run's log \(the log write failed\)/.test(m),
+          /could not be logged \(the log write failed\)/.test(m),
         ),
         "an unlogged chunk must be on the run's log, not swallowed",
       );
