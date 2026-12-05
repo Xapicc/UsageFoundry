@@ -77,6 +77,7 @@ measurement under *Verified* and cut the item down to what is still open.
 | Container and environment | [container-and-environment-resources.md](verification/container-and-environment-resources.md) — memory, CPU, cgroup limits, OOM and the (removed) filter launcher |
 | Container and environment | [container-and-environment-stacks.md](verification/container-and-environment-stacks.md) — the stacks carrier, its installs, receipts and invocation counts |
 | Container and environment | [container-and-environment-deployment.md](verification/container-and-environment-deployment.md) — the image, network, volumes, backup and health |
+| Container and environment | [container-backup-restore-and-data-volume.md](verification/container-backup-restore-and-data-volume.md) — backup, restore, snapshots and the data volume |
 | Build and release | [build-and-release.md](verification/build-and-release.md) |
 | Interface | [interface-ascii-skin.md](verification/interface-ascii-skin.md) — the ascii skin |
 | Interface | [interface-styles.md](verification/interface-styles.md) — buttons, contrast, colour and legacy CSS |
