@@ -981,8 +981,10 @@ function shortest(candidates: readonly string[]): string {
  *
  * Ties inside a step go to the shortest path, which is Obsidian's own rule.
  *
- * A target with a non-note extension is tried as an attachment first, and a
- * miss there falls through to the notes with the whole key as the name.
+ * A target with a non-note extension is tried as an attachment first, by its
+ * path when it has a folder and then by basename — the notes' own order, for
+ * the same reason — and a miss there falls through to the notes with the whole
+ * key as the name.
  * `path.extname` cannot tell `diagram.png` from `Node.js HTTP Server
  * Documentation`, whose "extension" is `.js http server documentation`, and
  * stopping at the attachment miss is what made 705 of the 706 broken links on
@@ -997,10 +999,16 @@ function resolveTarget(
 
   const ext = path.extname(key);
   if (ext && !NOTE_EXTENSIONS.has(ext)) {
+    // The same order the notes get below: the folder is the part that tells two
+    // same-named attachments apart, so asked by basename first
+    // `![[diagrams/state.png]]` reached a root `state.png`. Without a folder the
+    // two maps answer the same way, so only a folder is worth asking twice for.
+    if (key.includes("/")) {
+      const byPath = r.attachmentByPath.get(key);
+      if (byPath?.length) return { kind: "attachment", rel: shortest(byPath) };
+    }
     const byName = r.attachmentByName.get(path.basename(key));
     if (byName?.length) return { kind: "attachment", rel: shortest(byName) };
-    const byPath = r.attachmentByPath.get(key);
-    if (byPath?.length) return { kind: "attachment", rel: shortest(byPath) };
   }
 
   const bare = NOTE_EXTENSIONS.has(ext) ? key.slice(0, -ext.length) : key;
