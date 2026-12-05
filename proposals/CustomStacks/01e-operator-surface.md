@@ -72,9 +72,12 @@ same line).
 nine digits and the list is eleven rows — so the last **two** rows have no digit
 at all"*, and names them API account and Settings; the audit at `:159` still
 describes *"`panes.ts` is ten rows against ⌘1–⌘9"*. `grep -c "href:" src/components/shell/panes.ts`
-returns **11** at `68a8aa7`. So the audit undercounts by one, the price it warns
-about has already been paid twice rather than once, and a twelfth row would be
-the third. Either count forbids a pane.
+returns **14** at `68a8aa7` - eleven `PANES` rows (lines 46–81) plus three
+non-row matches, the `Pane` interface's `href: string;` (line 32), `ToolbarAction`'s
+(line 145) and the `toolbarAction` return (line 150) - so the row count the
+argument rests on is the eleven `panes.ts` already names. Either count forbids a
+pane, and the audit's ten is still one short: the price it warns about has
+already been paid twice rather than once, and a twelfth row would be the third.
 
 **Settings rather than Agents, and Agents is refused by name.** A toolchain looks
 like it belongs beside the things that decide what an agent can do, and that is
