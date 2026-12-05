@@ -7,6 +7,8 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { after, describe, it } from "node:test";
 
+import { seedScene } from "./deliverSceneTemplate";
+
 /**
  * A link planted at a run's slot between the run loop's containment check and
  * its spawn is followed by neither TokenEconomizer's seed nor the cycle.
@@ -147,11 +149,10 @@ function sh(cwd: string, ...args: string[]): string {
 }
 
 function makeRepo(at: string): string {
-  fs.mkdirSync(at, { recursive: true });
-  sh(at, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(at, "seed.txt"), "seed\n");
-  sh(at, "add", "-A");
-  sh(at, "commit", "-q", "-m", "seed");
+  // Copied from one template built for this file rather than initialised eight
+  // times over: the seed commit is the same every time, and the init, add,
+  // commit it stood for were most of the git children a scene spent.
+  seedScene(tmp, sh, at, null, { "seed.txt": "seed\n" });
   return at;
 }
 
