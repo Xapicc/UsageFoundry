@@ -35,6 +35,13 @@ const MARKER_ENV = "UF_PARTIAL_MODE_MARKER";
 // Required, not imported: `--require` loads this into the child before its
 // `import fs from "node:fs"` resolves, and the object `require` returns is the
 // one that default import hands back, which is what makes the patch reach it.
+//
+// It only reaches the script while that script looks `renameSync`/`rmSync` up on
+// the object at call time. A named import (`import { renameSync } from
+// "node:fs"`) binds the function when the module is instantiated, ahead of this
+// file, and the hook would stop firing — loudly, since a case fails on a hook
+// that recorded nothing rather than passing on nothing, but nothing else in the
+// script's favour would say so.
 const fs = require("node:fs") as typeof import("node:fs");
 
 /** The snapshot's temporary name and the `-journal` SQLite writes beside it. */
