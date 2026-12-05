@@ -110,10 +110,13 @@ async function postHandler(req: Request, ctx: Ctx) {
   // pass through.
   //
   // The provider stays in the condition, and that is not an oversight: the limit
-  // bounds a share of a Claude subscription, so a `local` or `codex` run is never
-  // refused by it and a reading fetched for one is a transcript scan (or a Codex
-  // usage call) whose answer is never read. `fleetGuardWindows` holds the same
-  // line for the bulk door, through `spendsClaudeWindows`.
+  // bounds a share of a Claude subscription and a `local` or `codex` run is never
+  // refused by it, so where the budget carries no fraction guard — the case the
+  // third clause exists for — the only reading it could fetch is one nothing
+  // asks for. Where the budget *does* carry one the read is still taken whatever
+  // the provider, because `windowGuardRefusal` has no provider gate and reads a
+  // `local` run's guards against Claude's windows. `fleetGuardWindows` holds the
+  // same line for the bulk door, through `spendsClaudeWindows`.
   const windowPolicy = installWindowPolicy();
   const windowQuestion = !installWindowPolicyIsOff(windowPolicy);
   const provider = getRun(id)?.provider ?? null;

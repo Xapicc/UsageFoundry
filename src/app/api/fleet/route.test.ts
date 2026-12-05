@@ -312,10 +312,12 @@ describe("POST /api/fleet reopen — the install's ceiling on Claude's windows",
   const shared = globalThis as unknown as {
     __ufSnapshotInflight?: Promise<import("../../../lib/windows").UsageSnapshot> | null;
   };
-  // Imported inside the hook, as every other case here does: a `require` in a
-  // `describe` body runs while the file is still being collected, and
-  // `lib/settings` reaches `config.ts`, which reads `DATA_DIR` at module load —
-  // ahead of the `before` above that names this file's temporary one.
+  // Imported inside the hook, as every other case here does. A `require` in a
+  // `describe` body runs while the file is being collected — measured here, in
+  // the gap between this file's root `before` assigning `DATA_DIR` and that hook
+  // finishing its first `await` — and `lib/settings` reaches `config.ts`, which
+  // reads `DATA_DIR` at module load. No case in this file should depend on where
+  // that gap falls.
   let saveSettings: typeof import("../../../lib/settings").saveSettings;
   let over: import("../../../lib/windows").UsageSnapshot;
 
