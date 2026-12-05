@@ -211,6 +211,9 @@ describe("a continuation onto a slot git no longer registers", () => {
     assert.ok(!/already exists/.test(reason), `git's own sentence reached the operator: ${reason}`);
     // It says how much stands there rather than guessing what it is.
     assert.ok(reason.includes(`${held} entries`), `the reason should count what stands there, got: ${reason}`);
+    // The sentence is built from clauses, and a doubled full stop is what that
+    // costs when one of them carries its own.
+    assert.ok(!reason.includes(".."), `the reason has a doubled full stop: ${reason}`);
 
     // The refusal is the whole of what happened: the tree is exactly as it was
     // found, the branch is untouched, and git's record was not rewritten to
@@ -222,6 +225,37 @@ describe("a continuation onto a slot git no longer registers", () => {
     // git cannot resolve a HEAD there, and that is the state under test.
     assert.equal(fixtureGit(repo, ["rev-parse", `refs/heads/${branch}`]), tip, "the branch moved");
     assert.equal(fs.existsSync(admin), false, "the refusal re-registered the slot");
+  });
+
+  it("says what to do when git still holds a registration it cannot read", async () => {
+    // The other way the state arrives, and the one where moving the directory
+    // aside is not the whole of the fix: the entry stands, but its `gitdir`
+    // line carries the `gitdir: ` prefix rather than a bare path, so git reads
+    // it as pointing at a path named `gitdir: …`, marks it prunable, and
+    // considers the branch checked out there (measured, git 2.39.5). After the
+    // move the next `worktree add` refuses with "'<branch>' is already checked
+    // out at '<the path git read>'", which names nothing the operator can act
+    // on — so the refusal has to point at the registration as well.
+    const { id, slot, admin } = await finished("unreadable-registration");
+    fs.writeFileSync(path.join(admin, "gitdir"), `gitdir: ${admin}\n`);
+    assert.equal(fs.existsSync(slot), true, "the fixture should leave the checkout whole");
+
+    const next = continueOn("unreadable-registration", id);
+    const row = await settled(next);
+
+    assert.equal(row.status, "failed");
+    const reason = row.stop_reason ?? "";
+    assert.ok(reason.includes(slot), `the reason should name the slot, got: ${reason}`);
+    assert.match(reason, /move .*aside/i, `the reason should say to move it aside, got: ${reason}`);
+    // The half that only this state needs, naming the repository to run it in.
+    assert.match(
+      reason,
+      /git worktree list.*prunable.*git worktree prune/s,
+      `the reason should send the operator to the registration, got: ${reason}`,
+    );
+    assert.deepEqual(spawned, [], "an agent was spawned in the unregistered checkout");
+    assert.notEqual(listing(slot), "", "the refusal changed what stands in the slot");
+    assert.ok(!reason.includes(".."), `the reason has a doubled full stop: ${reason}`);
   });
 
   it("hands the same checkout over while the registration stands", async () => {

@@ -3569,7 +3569,7 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
     // same call the operator is being asked to make.
     const standing = unregisteredSlotContents(slotPath);
     if (standing !== null) {
-      throw new Error(unregisteredCheckoutRefusal(slotPath, branch, standing));
+      throw new Error(unregisteredCheckoutRefusal(slotPath, branch, standing, repoRoot));
     }
     await requireBranch(repoRoot, run, branch);
     const add = await addWorktree(repoRoot, slotPath, branch, { timeoutMs: CHECKOUT_GIT_TIMEOUT_MS, movedRefusal });
@@ -3880,7 +3880,8 @@ function unregisteredSlotContents(slotPath: string): string | null {
     // was removed with its registration — and reads as nothing standing there.
     // Anything else is a directory this cannot look into, which counts as one.
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    return `It could not be listed (${err instanceof Error ? err.message : String(err)})`;
+    // No full stop: the refusal puts one after whatever this returns.
+    return `The directory could not be listed (${err instanceof Error ? err.message : String(err)})`;
   }
   if (names.length === 0) return null;
   return `It still holds ${names.length} ${names.length === 1 ? "entry" : "entries"}`;
@@ -3891,20 +3892,32 @@ function unregisteredSlotContents(slotPath: string): string | null {
  * and git no longer registers it.
  *
  * Not `reusedCheckoutRefusal`'s or `unfinishedCheckoutRefusal`'s: git has no
- * record of this directory at all, so there is no lock to describe and nothing
+ * usable record of this directory, so there is no lock to describe and nothing
  * to promise about what the next start does with it — with the directory gone
- * the next start checks the branch out afresh. What the operator needs is the
- * directory, the fact that nothing here read or wrote it, and the one move that
- * unblocks the run.
+ * the next start checks the branch out afresh.
+ *
+ * The last sentence is conditional and earns its place. Moving the directory
+ * aside is enough when the registration is gone, which is how board task
+ * `b31a568b` found it; it is **not** enough when the entry stands but its
+ * `gitdir` line is unreadable, because the branch is then still checked out as
+ * far as git is concerned and the next `worktree add` refuses with "'<branch>'
+ * is already checked out at '<the path git read>'" — a path that is not there,
+ * and which names nothing the operator can act on (measured, git 2.39.5).
+ * Whether `prune` clears such an entry is not measured, since this app refuses
+ * that command to every cycle, so the sentence points at `git worktree list`,
+ * which printed the `prunable` line in that same measurement, rather than
+ * promising an outcome nothing here has seen.
  */
-function unregisteredCheckoutRefusal(slotPath: string, branch: string, holding: string): string {
+function unregisteredCheckoutRefusal(slotPath: string, branch: string, holding: string, repoRoot: string): string {
   return (
     `Refusing to check out ${branch} at ${slotPath}: that directory is there and git no longer holds it as a ` +
-    `checkout, so this run is neither handed the predecessor's tree nor given a fresh one. ${holding}, and ` +
-    "`git worktree add` will not write a checkout into a directory that is not empty. Nothing here adopted or " +
-    "deleted what stands there, and whether it is still worth keeping is the operator's call — this app cannot " +
-    `say why git stopped registering it. ${branch} itself is untouched. Move ${slotPath} aside, then reopen ` +
-    "the run."
+    `checkout, so this run is neither handed the predecessor's tree nor given a fresh one. ${holding}. ` +
+    "`git worktree add` writes a checkout into an empty directory and refuses one that is not, and nothing " +
+    "here adopted or deleted what stands in it — whether it is still worth keeping is the operator's call, " +
+    `and this app cannot say why git stopped registering it. ${branch} itself is untouched. Move ` +
+    `${slotPath} aside, then reopen the run. If the start after that still refuses ${branch} as checked out ` +
+    `somewhere, git keeps a registration for it: \`git worktree list\` in ${repoRoot} names any it can read no ` +
+    `more as prunable, and \`git worktree prune\` in ${repoRoot} drops those.`
   );
 }
 
