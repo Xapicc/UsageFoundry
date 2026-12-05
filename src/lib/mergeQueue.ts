@@ -624,6 +624,17 @@ export function enqueue(
  * directory a person works in and a resolution is a child process holding a
  * checkout; interrupting either part-way is worse than the second or two it
  * takes to finish, and both already clean up after themselves.
+ *
+ * **A Cancel pressed while the worker was deciding about a row is not left to
+ * that row's next turn**, and it is the only window where nothing has been
+ * started: between the drain marking the row `landing` and the answer that
+ * follows it. This call cannot take it — `status='queued'` alone, above — so the
+ * row has to notice for itself, which is what `requeue`'s `AND status='landing'`
+ * is: a branch that was waiting on a checkout somebody else holds stays
+ * `cancelled` when the hold clears rather than going back in line and merging.
+ * A row already merging or mid-resolution is still finished rather than
+ * interrupted, and one that was deciding is still answered with whatever it
+ * found.
  */
 export function cancelBatch(batchId: string): number {
   const res = db()
@@ -854,12 +865,27 @@ function setStatus(
  * inside its grace, and `nextQueuedIn` hands it out first again, since its
  * `created_at` and `position` are unchanged. `started_at` is cleared because
  * nothing was started.
+ *
+ * **Only while the row is still the one this drain took** — `AND
+ * status='landing'` — so a row somebody cancelled in between stays cancelled.
+ * Every one of the above doors reaches a `queued` row and none reaches a row
+ * mid-decision, so the Cancel pressed while `drainRepo` was deciding about this
+ * one — `landState`, `planItem` and the call into `landRun` are all awaits, so
+ * the window is not one tick wide — took nothing, and an unconditional write
+ * here would then have handed it straight back at the head of the line: the hold
+ * would clear and the branch the operator had just cancelled would merge anyway,
+ * with nothing on the row to say the Cancel had been ignored. Leaving it
+ * `landing` is not the alternative, because nothing but this loop moves a row
+ * off `landing` and it would then hang; and it is not a way to make Cancel reach
+ * a row mid-land either, since every other `landing` row is one merging or
+ * resolving, which this file's rule says is worse than the second it takes to
+ * finish. This row is the one place where nothing has been started.
  */
 function requeue(id: string, waitingOn: string, resolveCost: number): void {
   db()
     .prepare(
       "UPDATE merge_queue SET status='queued', message=?, started_at=NULL," +
-        " resolve_cost=resolve_cost + ? WHERE id=?",
+        " resolve_cost=resolve_cost + ? WHERE id=? AND status='landing'",
     )
     .run(`Waiting — ${waitingOn}`, resolveCost, id);
 }
