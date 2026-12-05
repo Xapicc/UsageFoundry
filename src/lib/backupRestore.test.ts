@@ -140,10 +140,11 @@ describe("a backup taken while the database is being written", () => {
 });
 
 /**
- * A database big enough that the backup's `.partial` exists for tens of
- * milliseconds rather than one: measured 2026-12-03 at about 50 ms for this
- * 18 MB file, against a directory poll that comes round every few
- * microseconds.
+ * A database big enough that a 512 KB `ulimit -f` lands part-way through a
+ * snapshot of it, which is what the failure case below needs. It used to be the
+ * reason the mode case could poll for the `.partial` — 18 MB writes in about
+ * 50 ms, measured 2026-12-03, against a directory listing that comes round every
+ * few microseconds — and that case reads the mode inside the child instead.
  */
 function ballastDatabase(file: string): void {
   const db = new Database(file);
@@ -156,41 +157,54 @@ function ballastDatabase(file: string): void {
   db.close();
 }
 
+/**
+ * The modes `backupPartialModeHook.ts` recorded for one instant, in the order it
+ * read them. Empty when the hook recorded nothing at all, which is a failure of
+ * the case rather than a mode nobody saw.
+ */
+function recordedModes(marker: string, instant: string): string[] {
+  if (!fs.existsSync(marker)) return [];
+  return fs
+    .readFileSync(marker, "utf8")
+    .split("\n")
+    .filter((line) => line.startsWith(`${instant} `))
+    .map((line) => line.split(" ")[1]);
+}
+
 describe("what a backup leaves on disk", () => {
   it("makes the snapshot 0600 from the first byte of its .partial on", async () => {
     // A snapshot is the whole database — the local provider's plaintext token
     // with it — written outside the 0700 `/data`. SQLite creating it gave it
     // 0644 under the usual umask, and a chmod once it was done would leave the
-    // `.partial` that wide for the whole write, so the partial is watched
-    // while it exists rather than inferred from the file left at the end.
-    const source = path.join(root, "ballast.db");
-    ballastDatabase(source);
+    // `.partial` that wide for the whole write.
+    //
+    // So the mode is read from inside the child rather than by listing the
+    // directory from here while the child writes. The listing was a race: the
+    // `.partial` lives only as long as the write takes, and a test process that
+    // gets no time on the CPU between the write and the rename sees no
+    // `.partial` at all and fails on an assertion about a file that was always
+    // there. The rename the hook reads is the last instant the finished
+    // snapshot's mode can be read; the case below covers the write itself, which
+    // no instant here can see.
     const dir = path.join(root, "private");
     fs.mkdirSync(dir, { recursive: true });
+    const recorded = path.join(root, "partial-modes.txt");
 
-    let finished = false;
-    const run = runScript("backup-db.mjs", [dir, "--db", source], { umask: "022" }).then((r) => {
-      finished = true;
-      return r;
+    // No ballast: the mode is read at the rename, so how long the write takes is
+    // not what this case depends on. The failure case below still needs one.
+    const result = await runScript("backup-db.mjs", [dir], {
+      // Not optional. SQLite creates a file 0644 less the umask, so under a
+      // stricter inherited one a script that dropped `createPrivate` and narrowed
+      // the mode with a `chmod` after a successful write would read 0600 here as
+      // well as in the failure case, and both cases would pass on it.
+      umask: "022",
+      partialModes: recorded,
     });
-    const partialModes = new Set<string>();
-    while (!finished) {
-      for (const name of fs.readdirSync(dir)) {
-        // `.partial-journal` too: SQLite writes one beside the partial.
-        if (!name.includes(".partial")) continue;
-        try {
-          partialModes.add((fs.statSync(path.join(dir, name)).mode & 0o777).toString(8));
-        } catch {
-          // Renamed between the listing and the stat.
-        }
-      }
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-    const result = await run;
     assert.equal(result.code, 0, result.stderr);
 
-    assert.ok(partialModes.size > 0, "the .partial was never seen, so its mode was never checked");
-    assert.deepEqual([...partialModes], ["600"], "the .partial existed with a wider mode");
+    const modes = recordedModes(recorded, "renamed");
+    assert.ok(modes.length > 0, `the hook read no mode for the snapshot it renamed: ${result.stdout}`);
+    assert.deepEqual(modes, ["600"], "the .partial existed with a wider mode");
     assert.equal((fs.statSync(newestBackup(dir)).mode & 0o777).toString(8), "600");
   });
 
@@ -198,20 +212,44 @@ describe("what a backup leaves on disk", () => {
     // A full disk is the usual night this happens on, and the leftover's name
     // is not one `--keep` matches, so nothing ever removed it: each failure
     // added another copy of the whole database to the directory.
+    //
+    // The modes it records on the way out are the case above's other half: the
+    // partial here still holds every byte SQLite wrote before the failure, so
+    // what the hook reads at the discard is the mode the write itself ran under.
+    // A script that let SQLite create the file and narrowed it only after a
+    // successful write — the fix this pair exists to refuse — reads 0600 at the
+    // rename and never reaches its chmod on this path.
     const source = path.join(root, "ballast-for-failure.db");
     ballastDatabase(source);
     const dir = path.join(root, "failed");
     fs.mkdirSync(dir, { recursive: true });
+    const recorded = path.join(root, "discarded-modes.txt");
 
     // 1024 blocks is 512 KB under `dash` and 1 MB under `bash` — part-way
     // through an 18 MB snapshot under either spelling of a block (see the
     // interrupted-restore case for why both matter).
-    const backup = await runScript("backup-db.mjs", [dir, "--db", source], { fileLimitBlocks: 1024 });
+    //
+    // The same `umask 022` as the case above, for the same reason: this is the
+    // reading that sees a mode narrowed only after a successful write, and the
+    // umask is what decides the mode SQLite's own `open` gives the partial.
+    const backup = await runScript("backup-db.mjs", [dir, "--db", source], {
+      fileLimitBlocks: 1024,
+      umask: "022",
+      partialModes: recorded,
+    });
 
     assert.equal(backup.code, 1);
     assert.match(backup.stderr, /could not be written/);
     assert.match(backup.stderr, /has been deleted/);
     assert.deepEqual(fs.readdirSync(dir), [], "the failed backup left a file behind");
+
+    const modes = recordedModes(recorded, "discarded");
+    assert.ok(modes.length > 0, `the hook read no mode for the files the failed write left: ${backup.stderr}`);
+    assert.deepEqual(
+      [...new Set(modes)],
+      ["600"],
+      "the part-written snapshot, and the journal beside it, were readable by others",
+    );
   });
 });
 
