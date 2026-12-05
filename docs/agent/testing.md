@@ -369,6 +369,14 @@ The git this app runs and the filter probe in front of it, landing, delivery and
 | `reviewCoverage.test.ts` |  |
 | `reviewPrompt.test.ts` |  |
 
+## [A review that dies saying why on stderr](testing/review-stderr-tail.md)
+
+| Test file | Also in |
+|---|---|
+| `reviewStderrTail.test.ts` |  |
+
+Its one case drives `startAssist` against a stand-in child, because which end of a chunk the stderr buffer keeps cannot be asked of the pure parser beside it.
+
 ## [The MCP servers a judge never starts](testing/assist-mcp-args.md)
 
 | Test file | Also in |
