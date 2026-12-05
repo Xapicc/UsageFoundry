@@ -2,7 +2,9 @@
 
 [← Verification index](../verification.md)
 
-Split off [container-backup-restore-and-data-volume.md](container-backup-restore-and-data-volume.md), which holds the backup, restore, snapshot and `/data` entries; every entry there is one of this file's, copied.
+The backup, restore, snapshot and `/data` entries were split into
+[container-backup-restore-and-data-volume.md](container-backup-restore-and-data-volume.md);
+every entry there is one of this file's, copied.
 
 ## Verified
 
@@ -256,11 +258,13 @@ Split off [container-backup-restore-and-data-volume.md](container-backup-restore
   - a background task's start: [run-lifecycle-background-work.md](run-lifecycle-background-work.md);
   - endings: [run-lifecycle-hooks-and-endings.md](run-lifecycle-hooks-and-endings.md);
   - `credential_expires_at`: [security-and-sandboxing-sign-in-and-bearer.md](security-and-sandboxing-sign-in-and-bearer.md).
+
   Still open:
   - those shapes from the real API through a live run in the container;
   - a background task that runs or is stopped;
   - the full-disk exit on `stream-json`;
   - TokenEconomizer past the 2.1.300 to 2.1.310 its README tests.
+
   Settle the first with board task `d3c81e18` (operator-only): a multi-cycle
   run with live telemetry on, then its run page and its telemetry card.
 
