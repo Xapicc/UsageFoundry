@@ -7546,6 +7546,9 @@ async function settleReviewByCommand(
     // not a verdict on the branch. It ends within `VERIFY_TIMEOUT_MS`, and a
     // halt or a shutdown ends this wait at the same check as every other.
     while (outcome.busy) {
+      // Defence in depth rather than pinned: this one is for a halt that landed
+      // in the `verifyOne` above. Skip it and the one after `pause()` still ends
+      // the wait before the next command runs, so no case can separate them.
       if (!reviewStillOpen(instanceId, blockId)) return;
       await pause();
       if (!reviewStillOpen(instanceId, blockId)) return;
@@ -7739,6 +7742,9 @@ async function driveReviewItem(
   for (;;) {
     const current = item();
     if (!current || current.status === "approved" || current.status === "set-aside") return;
+    // Defence in depth, and the reason no case pins it: every `continue` below
+    // meets a question of its own before it writes — this loop's own, before a
+    // review is asked, and `settleFixRun`'s wait, before a fix run is waited for.
     if (!open()) return;
 
     // A fix run still in flight when the block was driven again: its row says
@@ -7760,6 +7766,8 @@ async function driveReviewItem(
     // a not-run is evidence the reviewer is told.
     if (prepared?.runId !== current.run_id) {
       prepared = await prepareReviewBranch(instanceId, blockId, originRunId, current, open);
+      // The `!open()` is defence in depth: `prepareReviewBranch` asks the same
+      // question after its last await, and that is what answers `!prepared`.
       if (!prepared || !open()) return;
     }
     const evidence = prepared;
@@ -7821,7 +7829,10 @@ async function driveReviewItem(
     // One branch of this instance at a time, from the queue check to the row
     // `startAssist` writes, which is what fills the slot: `atReviewDoor` says why.
     const started = await atReviewDoor(instanceId, async () => {
-      // The wait for the door is an await, and a halt can land in it.
+      // The wait for the door is an await, and a halt can land in it. Defence in
+      // depth rather than pinned: skipping it costs a `startReview`, which asks
+      // `stillWanted` after its last await and refuses, and the question after
+      // that refusal is what ends the branch.
       if (!open()) return "stop" as const;
       // Waited for rather than refused: a full assist queue is a shortage that
       // clears in minutes, and a branch set aside over it would be judged by the
@@ -7836,6 +7847,10 @@ async function driveReviewItem(
       // limit was crossed. Skipped with no limit, which needs no snapshot read.
       if (!instanceBudgetIsOff(instance.instanceBudget)) {
         const guard = enforceInstanceBudgetForBlock(instanceId, await currentSnapshot());
+        // The `!open()` is defence in depth: a halt landing in the read above
+        // leaves the guard `null` — it re-reads the instance and `stopping` is no
+        // verdict — but `startReview` refuses on `stillWanted` after its last
+        // await, and the question after that refusal ends the branch.
         if (guard?.kind === "halted" || !open()) return "stop" as const;
       }
       return startReview(current.run_id, {
@@ -7884,7 +7899,10 @@ async function driveReviewItem(
     }
     updateReviewItem(instanceId, blockId, originRunId, { review_id: started.id });
     // A halt in the turn between the gate and the line above found no
-    // `review_id` to signal, so it is signalled here instead.
+    // `review_id` to signal, so it is signalled here instead. The only question
+    // that can reach this state: `stopInstance`'s sweep of `runningReviewsOf`
+    // joins on the item's `review_id`, so it cannot find a reviewer written
+    // before that column is.
     if (!open()) {
       const child = assistChild(started.id);
       if (child) signalLadder(child);

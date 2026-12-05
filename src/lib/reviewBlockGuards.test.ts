@@ -1,13 +1,21 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import {
   dbMod,
+  git,
+  landGate,
+  MOUNT_DIR,
   orch,
+  repoRoot,
   retuneReviewPoll,
+  reviewMod,
   reviewPoll,
   reviewRunning,
   reviewScene,
   reviewsOf,
+  root,
   settledWithin,
   SLOW_REVIEW_MS,
   snapshotHooks,
@@ -27,6 +35,32 @@ function storedInstance(instanceId: string): { status: string; stoppedAt: number
     .prepare("SELECT status, stopped_at AS stoppedAt FROM workflow_instances WHERE id=?")
     .get(instanceId) as { status: string; stoppedAt: number | null };
 }
+
+/* ------------------------------------------------------------------ */
+/* Helpers for the cases that stop a block under a verify command       */
+/* ------------------------------------------------------------------ */
+
+/** A branch carrying `check.js`, left on `main` with no checkout of its own. */
+function branchWithCheck(branch: string, body: string): void {
+  git(repoRoot(), "switch", "-q", "-c", branch);
+  fs.writeFileSync(path.join(repoRoot(), "check.js"), body);
+  git(repoRoot(), "add", "check.js");
+  git(repoRoot(), "commit", "-q", "-m", `check for ${branch}`);
+  git(repoRoot(), "switch", "-q", "main");
+}
+
+/** A checkout under the mount, standing on `branch`. */
+function slotOn(name: string, branch: string): string {
+  const slot = path.join(root, MOUNT_DIR, ".uf-worktrees", name);
+  git(repoRoot(), "worktree", "add", "-q", slot, branch);
+  return slot;
+}
+
+const itemOf = (instanceId: string, originRunId: string) =>
+  workflows.reviewItemsOf(instanceId, "r").find((i) => i.origin_run_id === originRunId)!;
+
+const fixesOf = (runId: string) =>
+  dbMod.db().prepare("SELECT id FROM runs WHERE continues_run = ?").all(runId) as Array<{ id: string }>;
 
 describe("a review block whose workflow is halted", () => {
   it("starts no fix run for a rejection that lands just after the halt", async () => {
@@ -79,6 +113,254 @@ describe("a review block whose workflow is halted", () => {
     assert.ok(pressed, "the halt landed inside the review's preparation");
     assert.deepEqual(reviewsOf("gap-origin"), [], "a reviewer was spawned into a stopped workflow");
     assert.equal(workflows.getInstance("inst-gap")!.status, "stopped");
+  });
+
+  it("sets the branch nowhere over a refusal that was the halt", async () => {
+    // The press above, read off the branch's row: `startReview` refuses with
+    // "no longer wanted by the time it could start", which is not busy, not
+    // held and not a review already running — so without the question after the
+    // refusal the branch is set aside with that sentence as the reason a model
+    // could not review it, and no model was asked. Its own scene rather than one
+    // more assertion on `inst-gap`'s, so that the check this pins has a case
+    // named for it: `inst-gap` asks whether a reviewer was spawned, this asks
+    // what the branch was left holding.
+    reviewScene("inst-gap-wording", {
+      runs: [{ id: "gap-wording-origin", prompt: "Do it. APPROVE-ME", branch: "uf/repo-good" }],
+    });
+    let pressed = false;
+    snapshotHooks.during = () => {
+      if (workflows.reviewItemsOf("inst-gap-wording", "r").length === 0) return false;
+      pressed = workflows.stopInstance("inst-gap-wording", { kind: "operator" }).ok;
+      return true;
+    };
+    try {
+      await settledWithin(
+        workflows.startReviewBlock("inst-gap-wording", "r", ["gap-wording-origin"]),
+        30_000,
+        "startReviewBlock",
+      );
+    } finally {
+      snapshotHooks.during = null;
+    }
+    assert.ok(pressed, "the halt landed inside the review's preparation");
+    assert.deepEqual(reviewsOf("gap-wording-origin"), [], "a reviewer was spawned into a stopped workflow");
+    assert.deepEqual(
+      workflows.reviewItemsOf("inst-gap-wording", "r").map((i) => [i.status, i.note]),
+      [["reviewing", null]],
+      "the branch was set aside over a refusal that was the halt, not a verdict on the work",
+    );
+  });
+
+  it("reads no verdict on the branch when the halt lands under its verify command", async () => {
+    // A command-verdict block, stopped while the command is running in the
+    // branch's checkout: what it prints when it finishes is no answer on a
+    // workflow that reads stopped, and the card would otherwise show the branch
+    // approved by a command nobody was waiting for.
+    branchWithCheck("uf/halt-cmd", "console.log('all green');\n");
+    const slot = slotOn("halt-cmd", "uf/halt-cmd");
+    reviewScene("inst-halt-cmd", {
+      verdictSource: { kind: "command", command: `${process.execPath} check.js` },
+      runs: [{ id: "halt-cmd", prompt: "Do it.", branch: "uf/halt-cmd", slot }],
+    });
+    // Counted as well as pressed for, so the case says whether a command ran at
+    // all rather than passing on a block that never got as far as one.
+    const realRunVerify = landGate.runVerify;
+    let calls = 0;
+    let halted = false;
+    (landGate as { runVerify: typeof realRunVerify }).runVerify = (cwd, raw, deps = {}) => {
+      calls += 1;
+      halted = workflows.stopInstance("inst-halt-cmd", { kind: "operator" }).ok;
+      return realRunVerify(cwd, raw, deps);
+    };
+    try {
+      await settledWithin(
+        workflows.startReviewBlock("inst-halt-cmd", "r", ["halt-cmd"]),
+        30_000,
+        "startReviewBlock",
+      );
+    } finally {
+      (landGate as { runVerify: typeof realRunVerify }).runVerify = realRunVerify;
+    }
+    assert.ok(halted, "the halt did not land under the command");
+    assert.equal(calls, 1, "the command was not run at all, so this proves nothing");
+    assert.deepEqual(
+      workflows.reviewItemsOf("inst-halt-cmd", "r").map((i) => [i.status, i.note]),
+      [["reviewing", null]],
+      "the branch was judged by a command that ended after the halt",
+    );
+  });
+
+  it("runs no further verify command after a halt that lands in the wait for a busy slot", async () => {
+    // The same wait `reviewBlockRun.test.ts` covers for a check that ends:
+    // another command holds the checkout, so the block polls. A halt pressed in
+    // that poll must end it — the next ask would switch this run's checkout and
+    // run its suite under a workflow that already reads stopped.
+    branchWithCheck("uf/halt-wait-early", "console.log('all green');\n");
+    branchWithCheck("uf/halt-wait-late", "console.log('all green');\n");
+    // The slot stands on a branch the run is not on, as a reused checkout does.
+    const late = slotOn("halt-wait-shared", "uf/halt-wait-late");
+    reviewScene("inst-halt-wait", {
+      verdictSource: { kind: "command", command: `${process.execPath} check.js` },
+      runs: [{ id: "halt-wait", prompt: "Do it.", branch: "uf/halt-wait-early", slot: late }],
+    });
+
+    // A land's or a delivery's check, holding the slot as `verifyInSlot` does.
+    const release = orch.holdSlot(late);
+    assert.ok(release, "the slot was free to hold");
+    // The run's checkout stands on another branch, so the command would go through
+    // `verifyOnSwitchedSlot`, which cannot borrow a slot a check already holds:
+    // it answers `busy` there, before `runVerify` is reached. A call counted below
+    // is therefore a command that really ran in a checkout.
+    const realRunVerify = landGate.runVerify;
+    let calls = 0;
+    (landGate as { runVerify: typeof realRunVerify }).runVerify = (cwd, raw, deps = {}) => {
+      calls += 1;
+      return realRunVerify(cwd, raw, deps);
+    };
+    // The busy wait's poll is the block's only one, so its counter is the clock
+    // the halt is pressed against.
+    const roundsAtWait = reviewPoll.entered;
+    const driving = workflows.startReviewBlock("inst-halt-wait", "r", ["halt-wait"]);
+    let halted = false;
+    try {
+      await until("the block to be waiting on the busy slot", () => reviewPoll.entered > roundsAtWait);
+      halted = workflows.stopInstance("inst-halt-wait", { kind: "operator" }).ok;
+      // Free by the next ask, which is the one below is about: it runs the
+      // command rather than finding the slot busy again.
+      release();
+      await settledWithin(driving, 30_000, "startReviewBlock");
+    } finally {
+      (landGate as { runVerify: typeof realRunVerify }).runVerify = realRunVerify;
+      release();
+    }
+    assert.ok(halted, "the halt did not land in the wait");
+    assert.equal(
+      calls,
+      0,
+      "the block's verify command ran in the branch's checkout after the halt",
+    );
+    assert.deepEqual(
+      workflows.reviewItemsOf("inst-halt-wait", "r").map((i) => [i.status, i.note]),
+      [["reviewing", null]],
+      "the branch was judged by a command that ran after the halt",
+    );
+  });
+
+  it("signals the reviewer a halt lands between the door and the review_id write", async () => {
+    // The gap the halt's own sweep cannot cover. `stopInstance` signals a
+    // running reviewer through `runningReviewsOf`, which joins on the item's
+    // `review_id`, so a reviewer whose id is not on the item yet is invisible to
+    // it — and the question after that write is the only thing that signals it.
+    // Left alone the reviewer runs on to its answer under a workflow already
+    // reading stopped: it billed money and reported a verdict to a block that
+    // had been closed.
+    reviewScene("inst-signal", {
+      runs: [{ id: "signal-origin", prompt: "Do it. SLOW-ONE", branch: "uf/repo-bad" }],
+    });
+    // The one place a case can put a halt in that turn: after `startAssist` has
+    // written the reviewer's row and spawned its child, and before the caller
+    // writes `review_id`. Pressed on the module object, `orch.currentSnapshot`'s
+    // and `landGate.runVerify`'s way, because under the test build's CommonJS
+    // emit `workflows.ts` calls `startReview` through it.
+    const realStartReview = reviewMod.startReview;
+    let halted = false;
+    (reviewMod as { startReview: typeof realStartReview }).startReview = async (runId, opts) => {
+      const started = await realStartReview(runId, opts);
+      const outcome = workflows.stopInstance("inst-signal", { kind: "operator" });
+      halted = outcome.ok && outcome.report.acted;
+      return started;
+    };
+    try {
+      await settledWithin(
+        workflows.startReviewBlock("inst-signal", "r", ["signal-origin"]),
+        30_000,
+        "startReviewBlock",
+      );
+    } finally {
+      (reviewMod as { startReview: typeof realStartReview }).startReview = realStartReview;
+    }
+    assert.ok(halted, "the halt did not land in the turn after the review started");
+    const stoppedAt = storedInstance("inst-signal").stoppedAt!;
+    // The one assertion here that tells "with the check" from "without it": the
+    // stub answers by itself after `SLOW_REVIEW_MS`, so a reviewer left to run on
+    // finishes close to that and this fails on the arithmetic.
+    const [review] = reviewsOf("signal-origin");
+    assert.ok(
+      review.finished_at! - stoppedAt < SLOW_REVIEW_MS - 500,
+      `the reviewer ran on to its own answer ${review.finished_at! - stoppedAt} ms after the halt`,
+    );
+    // The two below hold either way and say only that the case reached the
+    // moment: the block cannot settle before its reviewer ends, and what keeps the
+    // reviewer's exit off the item is the `!open()` after it has settled, the one
+    // immediately before `createRun`.
+    assert.equal(reviewRunning("signal-origin"), false, "the reviewer was still running when the block settled");
+    assert.deepEqual(
+      workflows.reviewItemsOf("inst-signal", "r").map((i) => [i.status, i.note]),
+      [["reviewing", null]],
+      "the reviewer's own answer was written onto the item",
+    );
+  });
+
+  it("stops waiting for its fix run the moment the block is closed under it", async () => {
+    // A fix run this case never ends, and the block's row closed the way a halt
+    // closes one. Nothing stops that run here — no walk, no signal — so the wait
+    // has no other way out, and a block left polling one holds the review block
+    // open against a workflow that reads stopped.
+    //
+    // The halt is written rather than pressed, and that is the judgement call:
+    // a real `stopInstance` walks the instance's runs and ends a `queued` fix
+    // run, so it cannot leave the state this question exists for. What it writes
+    // is written here instead — `haltBlocks`' own row for a review block that was
+    // `thinking`, down to the sentence `haltCause` composes — and because
+    // `reviewStillOpen` reads only the block's row and the shutdown flag, that
+    // row is the whole of what the question asks.
+    //
+    // The fix run is left `queued` and never ended. Nothing promotes it only
+    // because the harness sets `maxConcurrentRuns: 0`, so a case that raises that
+    // would be spawning a real run from a closed block.
+    branchWithCheck("uf/halt-fix", "console.error('FAIL a.test.ts');\nprocess.exitCode = 1;\n");
+    const slot = slotOn("halt-fix", "uf/halt-fix");
+    reviewScene("inst-halt-fix", {
+      fixRounds: 1,
+      runs: [{ provider: "local", id: "halt-fix", prompt: "Do it.", branch: "uf/halt-fix", slot }],
+    });
+    const driving = workflows.startReviewBlock("inst-halt-fix", "r", ["halt-fix"]);
+    await until("the check fix run", () => fixesOf("halt-fix").length === 1);
+    const [fix] = fixesOf("halt-fix");
+    assert.equal(
+      (dbMod.db().prepare("SELECT status FROM runs WHERE id=?").get(fix.id) as { status: string }).status,
+      "queued",
+      "the fix run had already ended, so nothing was left to wait for",
+    );
+    // The same statement `haltBlocks` runs for a block whose kind is `review` and
+    // whose status is `thinking`, guarded on that status so the write below is
+    // known to have closed one rather than nothing. The workflow's name is read
+    // off the instance rather than spelled out, because the sentence is only the
+    // halt's if it is.
+    const closed = dbMod
+      .db()
+      .prepare(
+        "UPDATE workflow_instance_blocks SET status='failed', finished_at=?, error=?" +
+          " WHERE instance_id='inst-halt-fix' AND node_id='r' AND status='thinking'",
+      )
+      .run(
+        Date.now(),
+        `${workflows.haltCause(
+          { kind: "operator" },
+          workflows.getInstance("inst-halt-fix")!.workflowName,
+        )} while it was reviewing branches.`,
+      );
+    assert.equal(closed.changes, 1, "the block was not `thinking`, so nothing below was closed as a halt would");
+
+    // A deadline of the case's own rather than the harness's 30 s: the fix run is
+    // never ended, so on a block that kept waiting this is the only thing that
+    // ends the case, and it rejects rather than only holding on.
+    await settledWithin(driving, 3_000, "the closed block's wait for its fix run");
+    assert.equal(
+      itemOf("inst-halt-fix", "halt-fix").status,
+      "fixing",
+      "the fix run's end was read as a verdict on a closed block",
+    );
   });
 
   it("stops the reviews still running, and reads stopping until they end", async () => {

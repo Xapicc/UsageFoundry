@@ -23,6 +23,7 @@ export let dbMod: typeof import("./db");
 export let installBudget: typeof import("./installBudget");
 export let orch: typeof import("./orchestrator");
 export let landGate: typeof import("./landGate");
+export let reviewMod: typeof import("./review");
 export let root: string;
 export let base: string;
 
@@ -231,6 +232,7 @@ before(async () => {
   installBudget = await import("./installBudget");
   orch = await import("./orchestrator");
   landGate = await import("./landGate");
+  reviewMod = await import("./review");
   const settings = await import("./settings");
   // No network here, and a fix run is held in the queue rather than spawned:
   // what the cases below ask is whether one is *created*. A concurrency cap of
