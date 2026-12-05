@@ -807,8 +807,7 @@ export const TRANSCRIPT_READ_CHUNK_BYTES = 4 * 1024 * 1024;
  * `bytesConsumed` is the file offset just past the batch's last newline, so the
  * offset a reader commits can never run ahead of or behind the records the
  * batch holds — `readAppended` commits inside `visit`, per batch, so a read that
- * throws part way leaves it where the records it did parse put it. The bytes
- * after a file's final newline, a line still being written, are never handed over.
+ * throws part way leaves it where the records it did parse put it.
  *
  * Read failures propagate to the caller, which is the reader that decides what a
  * file it cannot read means.
@@ -819,6 +818,18 @@ async function visitWholeLines(
   start: number,
   size: number,
   visit: (text: string, bytesConsumed: number) => void,
+  /**
+   * What the bytes after the file's final newline are, which is the one thing
+   * the two readers disagree on and the reason this takes an argument rather
+   * than always doing one or the other.
+   *
+   * `"being-written"` — `readAppended`'s file is live, so that tail is a line
+   * the CLI is still writing and must stay unconsumed until the next pass finds
+   * it finished. `"finished"` — `readCompactions`' file is a completed
+   * transcript whose last line has no newline after it, and stopping at the last
+   * newline would drop a compaction that happened, silently, off a run log.
+   */
+  tail: "being-written" | "finished",
 ): Promise<void> {
   const handle = await fs.open(file, "r");
   try {
@@ -847,6 +858,11 @@ async function visitWholeLines(
       pending.push(read.subarray(0, lastNewline));
       visit(Buffer.concat(pending).toString("utf8"), readAt + lastNewline + 1);
       pending = [read.subarray(lastNewline + 1)];
+    }
+
+    if (tail === "finished" && pending.length > 0) {
+      const rest = Buffer.concat(pending);
+      if (rest.length > 0) visit(rest.toString("utf8"), size);
     }
   } finally {
     await handle.close();
@@ -888,13 +904,20 @@ async function readAppended(file: string): Promise<FileCacheEntry> {
   }
 
   const cwdRef = { value: base.cwd };
-  await visitWholeLines(file, start, stat.size, (text, bytesConsumed) => {
-    consumeLines(base, cwdRef, text);
-    // Committed with the records just consumed, so the offset never runs ahead
-    // of or behind what the entry holds even if a later read throws.
-    commitCwd(base, cwdRef);
-    base.offset = bytesConsumed;
-  });
+  await visitWholeLines(
+    file,
+    start,
+    stat.size,
+    (text, bytesConsumed) => {
+      consumeLines(base, cwdRef, text);
+      // Committed with the records just consumed, so the offset never runs ahead
+      // of or behind what the entry holds even if a later read throws.
+      commitCwd(base, cwdRef);
+      base.offset = bytesConsumed;
+    },
+    // A live file: the tail is a line still being written, left for the next pass.
+    "being-written",
+  );
 
   base.size = stat.size;
   cache.set(file, base);
@@ -1529,7 +1552,8 @@ export function parseCompactionBoundary(line: string): CompactionBoundary | null
  * themselves go through the same bounded reader, at `TRANSCRIPT_READ_CHUNK_BYTES`
  * a read: a whole-session file is not bounded in size by anything here, and the
  * one-buffer read threw past V8's string limit rather than answer with a
- * short history.
+ * short history. Its last line is read whether or not a newline follows it, which
+ * the whole-file read did and a reader that stops at the last newline would not.
  */
 export async function readCompactions(
   sessionId: string | null,
@@ -1549,15 +1573,22 @@ export async function readCompactions(
     // that silently answered "no compactions" would be indistinguishable from a
     // conversation that was never compacted.
     const { size } = await fs.stat(file);
-    await visitWholeLines(file, 0, size, (text) => {
-      for (const line of text.split("\n")) {
-        const boundary = parseCompactionBoundary(line);
-        if (!boundary) continue;
-        if (boundary.sessionId !== sessionId) continue;
-        if (boundary.ts < window.from || boundary.ts > window.to) continue;
-        found.push(boundary);
-      }
-    });
+    await visitWholeLines(
+      file,
+      0,
+      size,
+      (text) => {
+        for (const line of text.split("\n")) {
+          const boundary = parseCompactionBoundary(line);
+          if (!boundary) continue;
+          if (boundary.sessionId !== sessionId) continue;
+          if (boundary.ts < window.from || boundary.ts > window.to) continue;
+          found.push(boundary);
+        }
+      },
+      // A completed transcript: its last line has no newline to stop at.
+      "finished",
+    );
   }
 
   found.sort((a, b) => a.ts - b.ts);

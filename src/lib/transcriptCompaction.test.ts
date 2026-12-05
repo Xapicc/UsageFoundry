@@ -243,6 +243,30 @@ describe("readCompactions", () => {
   });
 
   /**
+   * A finished transcript's last line has no newline after it, and a reader that
+   * stops at the last newline drops it: the compaction happened, and the run log
+   * says it did not. The whole-file read this replaced did report it, so the
+   * bounded one has to as well — `readAppended` wants the other behaviour, since
+   * its file is live and its tail is a line still being written.
+   */
+  it("reads a boundary on the file's last line, which has no trailing newline", async () => {
+    const session = "sess-no-trailing-newline";
+    fs.writeFileSync(
+      path.join(projects, "-workspace-thing", `${session}.jsonl`),
+      `${at("2026-08-22T03:00:00.000Z", session)}\n${at("2026-08-22T04:00:00.000Z", session)}`,
+    );
+
+    const found = await readCompactions(session, { from: 0, to: Date.now() });
+    assert.deepEqual(
+      found.map((f) => f.ts),
+      [
+        Date.parse("2026-08-22T03:00:00.000Z"),
+        Date.parse("2026-08-22T04:00:00.000Z"),
+      ],
+    );
+  });
+
+  /**
    * The bounded read, on `transcriptChunkedRead.test.ts`'s grounds and with its
    * device. This reader took a session's whole transcript in through one
    * `fs.readFile` and one string, once per work cycle: past V8's ~512 MiB string
