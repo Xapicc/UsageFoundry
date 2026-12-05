@@ -61,27 +61,6 @@ const itemOf = (instanceId: string, originRunId: string) =>
 const fixesOf = (runId: string) =>
   dbMod.db().prepare("SELECT id FROM runs WHERE continues_run = ?").all(runId) as Array<{ id: string }>;
 
-/**
- * Count and time every verify command a block runs, for the cases that ask
- * whether one ran at all after the halt.
- *
- * `verifyRunBranch` answers `busy` before it reaches here — a borrowed slot is
- * refused ahead of any child — so a call is a command that really ran in a
- * checkout.
- */
-function countVerify(): { calls: () => number; restore: () => void } {
-  const real = landGate.runVerify;
-  let calls = 0;
-  (landGate as { runVerify: typeof real }).runVerify = (cwd, raw, deps = {}) => {
-    calls += 1;
-    return real(cwd, raw, deps);
-  };
-  return {
-    calls: () => calls,
-    restore: () => (landGate as { runVerify: typeof real }).runVerify = real,
-  };
-}
-
 describe("a review block whose workflow is halted", () => {
   it("starts no fix run for a rejection that lands just after the halt", async () => {
     // The reviewer answers at once, so the review is over while the block's
@@ -179,12 +158,15 @@ describe("a review block whose workflow is halted", () => {
       verdictSource: { kind: "command", command: `${process.execPath} check.js` },
       runs: [{ id: "halt-cmd", prompt: "Do it.", branch: "uf/halt-cmd", slot }],
     });
-    const verify = countVerify();
+    // Counted as well as pressed for, so the case says whether a command ran at
+    // all rather than passing on a block that never got as far as one.
+    const realRunVerify = landGate.runVerify;
+    let calls = 0;
     let halted = false;
-    const real = landGate.runVerify;
-    (landGate as { runVerify: typeof real }).runVerify = (cwd, raw, deps = {}) => {
+    (landGate as { runVerify: typeof realRunVerify }).runVerify = (cwd, raw, deps = {}) => {
+      calls += 1;
       halted = workflows.stopInstance("inst-halt-cmd", { kind: "operator" }).ok;
-      return real(cwd, raw, deps);
+      return realRunVerify(cwd, raw, deps);
     };
     try {
       await settledWithin(
@@ -193,10 +175,10 @@ describe("a review block whose workflow is halted", () => {
         "startReviewBlock",
       );
     } finally {
-      (landGate as { runVerify: typeof real }).runVerify = real;
+      (landGate as { runVerify: typeof realRunVerify }).runVerify = realRunVerify;
     }
     assert.ok(halted, "the halt did not land under the command");
-    assert.equal(verify.calls(), 1, "the command was not run at all, so this proves nothing");
+    assert.equal(calls, 1, "the command was not run at all, so this proves nothing");
     assert.deepEqual(
       workflows.reviewItemsOf("inst-halt-cmd", "r").map((i) => [i.status, i.note]),
       [["reviewing", null]],
@@ -221,7 +203,14 @@ describe("a review block whose workflow is halted", () => {
     // A land's or a delivery's check, holding the slot as `verifyInSlot` does.
     const release = orch.holdSlot(late);
     assert.ok(release, "the slot was free to hold");
-    const verify = countVerify();
+    // `verifyRunBranch` refuses a borrowed slot before it reaches `runVerify`, so
+    // a call counted here is a command that really ran in a checkout.
+    const realRunVerify = landGate.runVerify;
+    let calls = 0;
+    (landGate as { runVerify: typeof realRunVerify }).runVerify = (cwd, raw, deps = {}) => {
+      calls += 1;
+      return realRunVerify(cwd, raw, deps);
+    };
     // The busy wait's poll is the block's only one, so its counter is the clock
     // the halt is pressed against.
     const roundsAtWait = reviewPoll.entered;
@@ -235,12 +224,12 @@ describe("a review block whose workflow is halted", () => {
       release();
       await settledWithin(driving, 30_000, "startReviewBlock");
     } finally {
-      verify.restore();
+      (landGate as { runVerify: typeof realRunVerify }).runVerify = realRunVerify;
       release();
     }
     assert.ok(halted, "the halt did not land in the wait");
     assert.equal(
-      verify.calls(),
+      calls,
       0,
       "the block's verify command ran in the branch's checkout after the halt",
     );
@@ -277,12 +266,10 @@ describe("a review block whose workflow is halted", () => {
       )
       .run();
 
-    let settled = false;
-    void driving.then(
-      () => (settled = true),
-      () => (settled = true),
-    );
-    await until("the closed block to stop waiting for its fix run", () => settled, 3_000);
+    // A deadline of the case's own rather than the harness's 30 s: the fix run is
+    // never ended, so on a block that kept waiting this is the only thing that
+    // ends the case, and it rejects rather than only holding on.
+    await settledWithin(driving, 3_000, "the closed block's wait for its fix run");
     assert.equal(
       itemOf("inst-halt-fix", "halt-fix").status,
       "fixing",
