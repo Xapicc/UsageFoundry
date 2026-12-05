@@ -386,3 +386,126 @@ describe("what a fix round's review is shown", () => {
     assert.match(logged().at(-1) ?? "", /a merge since/);
   });
 });
+
+describe("what a post-resolution review is shown", () => {
+  const repo4 = path.join(root, "workspace", "repo4");
+  const BRANCH4 = "uf/repo4-1";
+  const git4 = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repo4, encoding: "utf8" }).trim();
+  let base4: string;
+  let approved: string;
+  let resolution: string;
+  const prior = (sql: string, ...args: string[]) =>
+    dbMod.db().prepare(`UPDATE run_reviews SET ${sql} WHERE id = 'prior4'`).run(...args);
+  const logged = () =>
+    (dbMod.db().prepare("SELECT payload FROM run_events WHERE run_id = 'r4' AND kind = 'log'").all() as Array<{ payload: string }>)
+      .map((e) => (JSON.parse(e.payload) as { message: string }).message);
+
+  before(() => {
+    fs.mkdirSync(repo4, { recursive: true });
+    git4("init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(repo4, "README"), "base\n");
+    fs.writeFileSync(path.join(repo4, "shared.md"), "base\n");
+    git4("add", "-A");
+    git4("commit", "-q", "-m", "base");
+    base4 = git4("rev-parse", "HEAD");
+    git4("switch", "-q", "-c", BRANCH4);
+    fs.writeFileSync(path.join(repo4, "shared.md"), "branch MARK-WORK\n");
+    fs.writeFileSync(path.join(repo4, "work.ts"), "export const work = 'MARK-WORK-FILE';\n");
+    git4("add", "-A");
+    git4("commit", "-q", "-m", "work");
+    approved = git4("rev-parse", "HEAD");
+    git4("switch", "-q", "main");
+    fs.writeFileSync(path.join(repo4, "shared.md"), "main MARK-MAIN\n");
+    git4("add", "-A");
+    git4("commit", "-q", "-m", "main a");
+    git4("switch", "-q", BRANCH4);
+    try {
+      git4("merge", "main");
+    } catch {
+      // The conflict is the point.
+    }
+    fs.writeFileSync(path.join(repo4, "shared.md"), "merged MARK-RESOLVED\n");
+    git4("add", "-A");
+    git4("commit", "-q", "--no-edit");
+    resolution = git4("rev-parse", "HEAD");
+
+    const run = dbMod.db().prepare(
+      `INSERT INTO runs (id, folder, prompt, status, budget, max_iterations, iterations, created_at, isolation,
+         worktree_branch, worktree_base, worktree_base_branch, repo_root, provider, stop_reason)
+       VALUES ('r4', ?, 'Split it.', 'completed', '{}', 1, 1, 1, 'worktree', ?, ?, 'main', ?, 'local', 'Agent reported the task complete.')`,
+    );
+    run.run(repo4, BRANCH4, base4, repo4);
+    dbMod.db()
+      .prepare(
+        `INSERT INTO run_reviews (id, run_id, kind, created_at, finished_at, status, model, text, verdict, base_sha, head_sha, truncated, unread_paths)
+         VALUES ('prior4', 'r4', 'review', 1, 2, 'completed', 'claude-opus-4-5', ?, 'approve', ?, ?, 0, '[]')`,
+      )
+      .run("## Risks\nnothing much. MARK-PRIOR4\n\n## Verdict\nAPPROVE\n", base4, approved);
+  });
+
+  // The reviews this describe starts are the assertions; the row the next case
+  // reads must be the seeded approval again, not the last stub's.
+  beforeEach(() => {
+    dbMod.db().prepare("DELETE FROM run_reviews WHERE run_id = 'r4' AND id != 'prior4'").run();
+    prior("model = 'claude-opus-4-5', head_sha = ?", approved);
+  });
+
+  it("is only the resolution's own delta, with the approval beside it, and its approval certifies the tip", async () => {
+    const { row, sent } = await reviewed([], "r4");
+    assert.match(sent.prompt, /MARK-RESOLVED/);
+    // The parent columns of the resolution's own hunk name the two sides, which
+    // is the point of the combined format; what must not reappear is the work
+    // the approval already read — a file of it the resolution did not touch.
+    assert.doesNotMatch(sent.prompt, /MARK-WORK-FILE/, "the commits the approval read are not shown again");
+    const block = /<(review-[0-9a-f]{8})>\n([\s\S]*?)\n<\/\1>/.exec(sent.prompt);
+    assert.ok(block, "no fenced earlier review in the prompt");
+    assert.match(block[2], /MARK-PRIOR4/);
+    assert.match(sent.prompt, /changed by the resolution\./);
+    assert.match(sent.prompt, /Branch: uf\/repo4-1/);
+    assert.equal(row.base_sha, approved);
+    assert.equal(row.head_sha, resolution);
+    assert.equal(row.diff_files, 1);
+    assert.match(logged().at(-1) ?? "", new RegExp(`only the conflict resolution merged in at ${resolution.slice(0, 8)}`));
+    const { certificationRefusal } = await import("./localCertification");
+    assert.equal(certificationRefusal(landState.certificationOf(orch.getRun("r4")!, resolution), "land"), null);
+  });
+
+  it("is the whole branch when the approval was a non-frontier model's, and says why", async () => {
+    prior("model = 'claude-haiku-4-5'");
+    try {
+      const { row, sent } = await reviewed([], "r4");
+      assert.match(sent.prompt, /MARK-WORK/);
+      assert.doesNotMatch(sent.prompt, /<review-[0-9a-f]{8}>/);
+      assert.notEqual(row.base_sha, approved, "the whole diff measures from the target merge, not the approval");
+      assert.match(logged().at(-1) ?? "", /not a frontier model/);
+    } finally {
+      prior("model = 'claude-opus-4-5'");
+    }
+  });
+
+  it("is the whole branch when the approval was of a different commit than the resolution sits on", async () => {
+    prior("head_sha = ?", base4);
+    try {
+      const { row, sent } = await reviewed([], "r4");
+      assert.match(sent.prompt, /MARK-WORK/);
+      assert.notEqual(row.base_sha, approved);
+      assert.match(logged().at(-1) ?? "", /different commit than the resolution sits on/);
+    } finally {
+      prior("head_sha = ?", approved);
+    }
+  });
+
+  // Last, because it moves the branch: a commit after the resolution is work
+  // no review has read, so only the whole branch covers the tip.
+  it("is the whole branch when commits followed the resolution", async () => {
+    git4("switch", "-q", BRANCH4);
+    fs.writeFileSync(path.join(repo4, "after.ts"), "export const after = 1;\n");
+    git4("add", "-A");
+    git4("commit", "-q", "-m", "after");
+    const { row, sent } = await reviewed([], "r4");
+    assert.match(sent.prompt, /MARK-WORK/);
+    assert.notEqual(row.base_sha, approved);
+    assert.match(logged().at(-1) ?? "", /commits after the resolution/);
+  });
+});

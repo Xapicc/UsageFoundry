@@ -353,6 +353,42 @@ export function diffRange(
   return { from, range: `${from}...${head}` };
 }
 
+/** One file of a merge commit's combined diff: its path and the section git printed for it, verbatim. */
+export interface CombinedDiffFile {
+  path: string;
+  patch: string;
+}
+
+/**
+ * Split `git show --cc`'s output into per-file sections, or null when a path
+ * was printed quoted.
+ *
+ * The combined diff shows only the files whose result differs from **every**
+ * parent — the files a conflict resolution changed itself — and keeps each
+ * section verbatim, `@@@` hunk headers and all: the reviewer reads the columns,
+ * and a line count computed from them would be about the merge's arithmetic
+ * rather than the resolution, which is why nothing here parses inside a
+ * section. A quoted path (`"…"`, git's default for anything outside ASCII;
+ * the `-z` form that would not quote it carries no patch) is the caller's
+ * signal to fall back, because pairing it positionally with the name list
+ * would pair it with the wrong file.
+ */
+export function parseCombinedDiff(stdout: string): CombinedDiffFile[] | null {
+  const files: CombinedDiffFile[] = [];
+  let current: CombinedDiffFile | null = null;
+  for (const line of stdout.split("\n")) {
+    if (line.startsWith("diff --cc ")) {
+      const path = line.slice("diff --cc ".length);
+      if (path.startsWith("\"")) return null;
+      current = { path, patch: line };
+      files.push(current);
+    } else if (current) {
+      current.patch += `\n${line}`;
+    }
+  }
+  return files;
+}
+
 /** Keep the head of a patch, and say when the tail was dropped. */
 export function truncatePatch(
   patch: string,
@@ -633,6 +669,76 @@ export async function commitsSinceDiff(
     limits,
     () => uncommittedIn(run),
   );
+}
+
+/**
+ * A resolution merge's own delta as a `RunDiff`, or null when git could not
+ * give one or the two reads disagree about which files it touched.
+ *
+ * What the reviewer sees instead of the branch: the combined diff of the merge
+ * commit, which holds only the files the resolution changed and only the hunks
+ * whose result differs from both parents. `at.base` is the commit the branch's
+ * last review was shown — the merge's first parent, proved by the caller — so
+ * the row records what the reviewer was shown against, and `at.head` the merge
+ * itself. `uncommitted` is carried over from the whole diff: the checkout's
+ * leftovers are the run's, whatever the diff is measured over.
+ *
+ * The per-file `added`/`deleted` are null and the aggregate zero, which is the
+ * honest answer rather than a rounded one: the combined diff has no line counts
+ * git stands behind, and a number computed from its columns would be about the
+ * merge's arithmetic. The reviewer's brief says files, not +/−, for this reason.
+ */
+export async function resolutionMergeDiff(
+  repoRoot: string,
+  merge: string,
+  at: { base: string; head: string; branch: string | null; uncommitted: readonly string[] },
+): Promise<RunDiff | null> {
+  const out = await git(repoRoot, ["show", "--cc", "--format=", merge], {
+    maxBytes: MAX_DIFF_BYTES,
+    timeoutMs: 60_000,
+  });
+  if (!out.ok || out.overflowed) return null;
+  const names = await git(repoRoot, ["diff-tree", "-z", "--cc", "--name-only", merge], {
+    maxBytes: MAX_DIFF_BYTES,
+    timeoutMs: 60_000,
+  });
+  if (!names.ok || names.overflowed) return null;
+  const files = parseCombinedDiff(out.stdout);
+  if (!files) return null;
+  // `-z` separates the commit itself from the names, so the first field is it.
+  const listed = names.stdout.split("\0").filter((s) => s !== "" && s !== merge);
+  if (files.length !== listed.length) return null;
+  return {
+    kind: "range",
+    reason: null,
+    base: at.base,
+    branch: at.branch,
+    head: at.head,
+    // Null on purpose: the merge this diff is the resolution *of* is not a
+    // second merge to measure from, and a reader that recomputed a range from
+    // it would double-count the merge.
+    measuredFrom: null,
+    files: files.map((f) => ({
+      path: f.path,
+      oldPath: null,
+      // Not read here; the combined diff's files are the resolution's own, and
+      // a mode-only or delete-side resolution still reads as "changed" to a
+      // reviewer holding the section verbatim.
+      status: "changed" as const,
+      added: null,
+      deleted: null,
+      binary: false,
+      patch: f.patch,
+      patchTruncated: false,
+    })),
+    filesChanged: files.length,
+    added: 0,
+    deleted: 0,
+    omittedPatches: 0,
+    patchFailure: null,
+    uncommitted: [...at.uncommitted],
+    caveat: null,
+  };
 }
 
 /**

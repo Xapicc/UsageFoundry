@@ -12,6 +12,7 @@ import {
   listedReviewOutcome,
   NOT_REQUIRED,
   parseCertificationVerdict,
+  resolveReviewScope,
   preReviewCheckLines,
   reviewOutcome,
   SEND_BACK_ORIGIN,
@@ -542,6 +543,53 @@ describe("fixRoundScope", () => {
       const got = scope(answered);
       assert.equal(got.kind, "whole");
       assert.match(got.kind === "whole" ? got.reason ?? "" : "", /^Reviewing the whole branch: /);
+    });
+  }
+});
+
+describe("resolveReviewScope", () => {
+  const APPROVED = "a".repeat(40);
+  const approval: AnsweredReview = {
+    kind: "review",
+    runId: "run-1",
+    status: "completed",
+    verdict: "approve",
+    model: "claude-opus-4-5",
+    checkedBy: null,
+    headSha: APPROVED,
+    truncated: false,
+    unread: null,
+  };
+  const scope = (answered: Partial<AnsweredReview> | null) =>
+    resolveReviewScope(answered && { ...approval, ...answered });
+
+  it("reads only the resolution after a frontier model's whole reading approved the branch", () => {
+    assert.deepEqual(scope({}), { kind: "since", from: APPROVED });
+    assert.deepEqual(scope({ model: null }), { kind: "since", from: APPROVED }, "the CLI's own default counts as frontier");
+    assert.deepEqual(scope({ truncated: true, unread: [] }), { kind: "since", from: APPROVED }, "cut, but every left-out line was read");
+  });
+
+  // Each of these is a resolution whose earlier tip no frontier model read
+  // whole and approved, so scoping to the resolution would land lines no model
+  // read — or, for a rejection, hide its findings from the next reviewer.
+  const wholeBranch: Array<[string, Partial<AnsweredReview> | null]> = [
+    ["the approval is gone", null],
+    ["the row before it is a resolution", { kind: "resolve" }],
+    ["its review was still running", { status: "running" }],
+    ["its review failed", { status: "failed", verdict: null }],
+    ["its review rejected", { verdict: "reject" }],
+    ["its review escalated", { verdict: "escalate" }],
+    ["the verify command wrote it", { checkedBy: "command", model: null }],
+    ["a Haiku wrote it", { model: "claude-haiku-4-5" }],
+    ["it recorded no commit", { headSha: null }],
+    ["it was cut and its reads were not recorded", { truncated: true, unread: null }],
+    ["it was cut and left a file unread", { truncated: true, unread: ["a.ts"] }],
+  ];
+  for (const [why, answered] of wholeBranch) {
+    it(`reads the whole branch when ${why}`, () => {
+      const got = scope(answered);
+      assert.equal(got.kind, "whole");
+      assert.match(got.kind === "whole" ? got.reason ?? "" : "", /the review before the resolution|the approval|the row before|the verify command/);
     });
   }
 });

@@ -1,6 +1,6 @@
 # The local provider
 
-> **Read before editing `localProvider.ts`, `piCycle.ts`, `piTask.ts`, `piMgvault.ts`, `piExtensions.ts` and `/api/pi-extensions`, `buildPiArgs` and `PI_TOOLS` in `cycleInvocation.ts`, `PI_ADAPTER` and `handlePiStreamLine` in `orchestrator.ts`, `localCertification.ts`, `certifyingReview.ts`, `reviewCoverage.ts`, `fixRoundDiff` in `review.ts`, `commitsSinceDiff` in `diff.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
+> **Read before editing `localProvider.ts`, `piCycle.ts`, `piTask.ts`, `piMgvault.ts`, `piExtensions.ts` and `/api/pi-extensions`, `buildPiArgs` and `PI_TOOLS` in `cycleInvocation.ts`, `PI_ADAPTER` and `handlePiStreamLine` in `orchestrator.ts`, `localCertification.ts`, `certifyingReview.ts`, `reviewCoverage.ts`, `fixRoundDiff` and `resolveScopeDiff` in `review.ts`, `commitsSinceDiff`, `parseCombinedDiff` and `resolutionMergeDiff` in `diff.ts`, `/api/runs/[id]/review` and its `send-back`, `/api/local-provider`, the `local` branch of the cycle loop in `orchestrator.ts`, `certificationOf` in `land.ts`, or the verdict a review of a local branch is asked for in `review.ts`.**
 
 A third value of `runs.provider`: a model behind an OpenAI-compatible API on a machine the operator runs, signed into from Settings > Local model, whose work cycles run in Pi inside a bubblewrap this app builds. Every rule below fails silently — nothing throws, and a local run that broke one looks like a local run that worked.
 
@@ -95,4 +95,11 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 
 - A Send back fix run's review is shown only what was committed since the rejection it answers, and its approval still certifies the tip.
 - The fix alone is shown only where the rejection was a frontier model's reading of every changed line, and the git between holds no surprise; everything else reads the whole branch as before.
+- What this does not cover.
+
+## [A post-resolution review reads the resolution](local-provider/resolve-reviews.md)
+
+- A review pressed after a conflict resolution moved a local branch's tip is shown the resolution's own delta, and its approval still certifies the tip.
+- The combined diff is the resolution's own work and nothing else, which is why it is the whole of what the reviewer sees.
+- The delta is shown only where the approval it sits on was a frontier model's whole reading of exactly the commit the resolution stands on; everything else reads the whole branch as before.
 - What this does not cover.

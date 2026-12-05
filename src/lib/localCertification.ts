@@ -545,6 +545,51 @@ export function fixRoundScope(
   return { kind: "since", from: answered.headSha };
 }
 
+/**
+ * Whether a review pressed after a conflict resolution may read only the
+ * resolution's own delta (`since`), or has to read the whole branch.
+ *
+ * The same trade as `fixRoundScope`, and on the same ground: an approval
+ * certifies the commit the reviewer was shown and nothing after it
+ * (`certificationRefusal`), so a resolution moving the tip is re-reviewed —
+ * but only the resolution is new. Everything before the merge was read whole
+ * by this review if it was a frontier model's reading of every changed line,
+ * and what the merge brought in from the target was read when the target
+ * landed. A review scoped against anything less lands lines no model read, so
+ * every guard here falls toward the whole branch, which is the old cost.
+ *
+ * The approval, and only an approval: a rejection's findings belong in front
+ * of the next reviewer, and scoping a review pressed on a rejected branch to
+ * the resolution would hide them. The git half — the merge is the branch's
+ * last word, and its first parent is the commit this review was shown — is
+ * `resolveScopeDiff` in `review.ts`, since it needs the repository.
+ */
+export function resolveReviewScope(
+  answered: AnsweredReview | null,
+): { kind: "since"; from: string } | { kind: "whole"; reason: string | null } {
+  if (!answered) return { kind: "whole", reason: "the approval the resolution sits on is gone" };
+  if (answered.kind !== "review")
+    return { kind: "whole", reason: "the row before the resolution is not a review" };
+  if (answered.status !== "completed")
+    return { kind: "whole", reason: "the review before the resolution did not finish" };
+  if (verdictOf(answered.verdict) !== "approve")
+    return { kind: "whole", reason: "the review before the resolution did not approve the branch" };
+  if (answered.checkedBy === "command")
+    return { kind: "whole", reason: "the verify command wrote it, so no model read the branch" };
+  if (!isFrontierReviewModel(answered.model))
+    return {
+      kind: "whole",
+      reason: `the review before the resolution ran on ${answered.model}, which is not a frontier model`,
+    };
+  if (!answered.headSha) return { kind: "whole", reason: "the review before the resolution recorded no commit" };
+  if (answered.truncated && (answered.unread === null || answered.unread.length > 0))
+    return {
+      kind: "whole",
+      reason: "the review before the resolution was cut and did not read all of what it was not shown",
+    };
+  return { kind: "since", from: answered.headSha };
+}
+
 /** One run in a send-back chain, reduced to what `sendBackChain` reads. */
 export interface ChainRun {
   origin: string | null;

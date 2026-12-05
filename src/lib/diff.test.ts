@@ -9,10 +9,12 @@ import {
   diffAsText,
   newSideRanges,
   diffRange,
+  parseCombinedDiff,
   parseLsTreeSizes,
   parseMerges,
   parseNameStatus,
   parseNumstat,
+  resolutionMergeDiff,
   selectForPatch,
   splitPatches,
   targetMergeOn,
@@ -312,6 +314,143 @@ describe("targetMergeOn", () => {
       "shared",
       "side.txt",
     ]);
+  });
+});
+
+describe("parseCombinedDiff", () => {
+  // Real `git show --cc` output: one file whose resolution differs from both
+  // parents, verbatim down to the `@@@` header's per-parent columns.
+  const OUT = [
+    "diff --cc shared.md",
+    "index 1111,2222..3333",
+    "--- a/shared.md",
+    "+++ b/shared.md",
+    "@@@ -1,2 -1,2 +1,1 @@@",
+    "-branch line",
+    " -main line",
+    "++merged line",
+    "",
+    "diff --cc other.md",
+    "index 4444,5555..6666",
+    "--- a/other.md",
+    "+++ b/other.md",
+    "@@@ -3,1 -3,1 +3,1 @@@",
+    "++third line",
+    "",
+  ].join("\n");
+
+  it("splits on the section header and keeps each section verbatim", () => {
+    const files = parseCombinedDiff(OUT);
+    assert.ok(files);
+    assert.deepEqual(
+      files.map((f) => f.path),
+      ["shared.md", "other.md"],
+    );
+    assert.equal(files[0]!.patch.split("\n")[0], "diff --cc shared.md");
+    assert.match(files[0]!.patch, /@@@ -1,2 -1,2 \+1,1 @@@/);
+    assert.match(files[0]!.patch, /\+\+merged line/);
+  });
+
+  it("reads an empty merge as no files, not as a failure", () => {
+    assert.deepEqual(parseCombinedDiff(""), []);
+  });
+
+  it("falls back on a path git printed quoted, rather than pair it with the wrong file", () => {
+    assert.equal(parseCombinedDiff('diff --cc "docs/\\303\\251.md"\nindex 1,2..3\n'), null);
+  });
+
+  it("keeps a section git printed with nothing in it, rather than drop it silently", () => {
+    const files = parseCombinedDiff("diff --cc a.md\nindex 1,2..3\n--- a/a.md\n+++ b/a.md\n");
+    assert.deepEqual(
+      files?.map((f) => f.path),
+      ["a.md"],
+    );
+  });
+});
+
+describe("resolutionMergeDiff", () => {
+  let root: string;
+  let repo: string;
+  let gitx: (...args: string[]) => string;
+  let workTip: string;
+  let mergeSha: string;
+
+  const commit = (message: string, files: Record<string, string>) => {
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+      fs.writeFileSync(path.join(repo, name), text);
+    }
+    gitx("add", "-A");
+    gitx("commit", "-q", "-m", message);
+  };
+
+  before(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "uf-resolution-diff-")));
+    repo = path.join(root, "repo");
+    fs.mkdirSync(repo);
+    gitx = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+        cwd: repo,
+        encoding: "utf8",
+      }).trim();
+
+    gitx("init", "-q", "-b", "main");
+    commit("base", { "shared.md": "base\n", untouched: "same on both\n" });
+    gitx("switch", "-q", "-c", "uf/repo-1");
+    commit("work", { "shared.md": "branch MARK-WORK\n" });
+    workTip = gitx("rev-parse", "HEAD");
+    gitx("switch", "-q", "main");
+    commit("main a", { "main-only.md": "MARK-MAIN\n", "shared.md": "main MARK-MAIN\n" });
+    gitx("switch", "-q", "uf/repo-1");
+    try {
+      gitx("merge", "main");
+    } catch {
+      // The conflict is the point.
+    }
+    fs.writeFileSync(path.join(repo, "shared.md"), "merged MARK-RESOLVED\n");
+    gitx("add", "-A");
+    gitx("commit", "-q", "--no-edit");
+    mergeSha = gitx("rev-parse", "HEAD");
+  });
+
+  after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("is the resolution's own files and hunks, measured from the commit the approval was shown", async () => {
+    const diff = await resolutionMergeDiff(repo, mergeSha, {
+      base: workTip,
+      head: mergeSha,
+      branch: "uf/repo-1",
+      uncommitted: ["scratch.txt"],
+    });
+
+    assert.ok(diff, "git gave no combined diff");
+    // Only the file the resolution changed: `untouched` matches both parents
+    // and `main-only.md` came from one, so neither is the resolution's work.
+    assert.deepEqual(
+      diff.files.map((f) => f.path),
+      ["shared.md"],
+    );
+    assert.match(diff.files[0]!.patch ?? "", /MARK-RESOLVED/);
+    assert.equal(diff.base, workTip);
+    assert.equal(diff.head, mergeSha);
+    assert.equal(diff.branch, "uf/repo-1");
+    assert.equal(diff.filesChanged, 1);
+    assert.deepEqual(diff.uncommitted, ["scratch.txt"], "the checkout's leftovers carry over");
+  });
+
+  it("reads a merge that resolved nothing as no files", async () => {
+    gitx("switch", "-q", "-c", "uf/repo-2", "main");
+    commit("branch side", { "branch-side.md": "branch\n" });
+    gitx("switch", "-q", "main");
+    commit("main side", { "main-side.md": "main\n" });
+    gitx("switch", "-q", "uf/repo-2");
+    gitx("merge", "-q", "--no-edit", "main");
+    const clean = gitx("rev-parse", "HEAD");
+    const diff = await resolutionMergeDiff(repo, clean, { base: clean, head: clean, branch: "uf/repo-2", uncommitted: [] });
+    assert.ok(diff);
+    assert.equal(diff.files.length, 0);
   });
 });
 
