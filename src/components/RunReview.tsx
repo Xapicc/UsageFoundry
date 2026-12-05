@@ -192,13 +192,20 @@ export function RunReview({ run }: { run: RunDTO }) {
           disabled={starting || running}
           variant="secondary"
         >
-          {preReview.checking
-            ? "Checking…"
-            : running
-              ? "Reviewing…"
-              : reviews?.length
-                ? "Review again"
-                : "Review this run"}
+          {/* `starting` first and said aloud: the press blocks until the child
+              is spawned and the row exists, and until then the card has no
+              in-flight review to draw — a disabled button still reading
+              "Review again" over the last one is how a fourteen-second start
+              reads as a dead one. */}
+          {starting
+            ? "Starting…"
+            : preReview.checking
+              ? "Checking…"
+              : running
+                ? "Reviewing…"
+                : reviews?.length
+                  ? "Review again"
+                  : "Review this run"}
         </Button>
       </CardTitle>
 

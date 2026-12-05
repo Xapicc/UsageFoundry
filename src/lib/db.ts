@@ -1210,6 +1210,16 @@ function migrate(db: Database.Database) {
   // `tmpdirNotice.ts` for what the text is and when it is withheld.
   addColumn(db, "runs", "tmpdir_notice", "TEXT");
 
+  // The base of this run's reserved port block (`portRange.ts`), allocated once
+  // at creation. Frozen for the two columns above' reason — the range joins the
+  // appended system prompt, which is part of the cached prefix — and because it
+  // is a claim: re-taking it per cycle could collide with a claim taken between
+  // two cycles of this run. Null is the whole of the backward-compatible case
+  // and there is no backfill: a run created before the column reads null, gets
+  // no `UF_PORT_BASE` and no range sentence, and its argv is byte-identical to
+  // what it was spawned with.
+  addColumn(db, "runs", "port_base", "INTEGER");
+
   // A local run's path-scoped operator rules that matched none of its
   // repository's files when it began, as a JSON array of rule file names. Frozen
   // for the two columns above's reason: the rules ride the appended system

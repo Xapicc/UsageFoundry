@@ -293,6 +293,7 @@ The git this app runs and the filter probe in front of it, landing, delivery and
 |---|---|
 | `fileCostNotice.test.ts` |  |
 | `plugins.test.ts` |  |
+| `portRange.test.ts` |  |
 | `promptArgv.test.ts` |  |
 | `tmpdirNotice.test.ts` |  |
 

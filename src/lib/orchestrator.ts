@@ -152,6 +152,7 @@ import {
 } from "./contextSamples";
 import { fileCostNotice } from "./fileCostNotice";
 import { tmpdirNotice } from "./tmpdirNotice";
+import { allocatePortBase, readListeningPorts, renderPortNotice } from "./portRange";
 import { WORKTREE_STORE_DIR } from "./worktreeStoreDir";
 import { prepareReadGuard } from "./readGuard";
 // The `pkill`/`killall` denial for the provider that cannot carry one on an
@@ -605,6 +606,14 @@ export interface RunRow {
    * which carries why none of them is given a guess.
    */
   tmpdir_notice: string | null;
+  /**
+   * The base of this run's reserved port block (`portRange.ts`), or null for a
+   * run created before the column or one whose block could not be allocated.
+   * Null gives the run no `UF_PORT_BASE` and no range sentence, and its argv is
+   * what it was before the feature. Allocated once here and never re-taken: a
+   * waiting run holds its block from creation, like the columns above.
+   */
+  port_base: number | null;
   /**
    * A local run's path-scoped operator rules that none of its repository's
    * files matched when it began, as a JSON array of file names; its cycles
@@ -5430,6 +5439,34 @@ export function frozenRunModel(
 }
 
 /**
+ * The next free port block for a run about to be created, or null.
+ *
+ * Read at the one door every run comes through, in the same synchronous turn
+ * as the INSERT, so no second request can be handed the same block — the
+ * property `createRun`'s header argues for the folder, and the query is the
+ * claim. Settled runs release their block by construction: only the statuses
+ * outside `TERMINAL_STATUSES` hold one, so a finished run's ports are free for
+ * the next, while a port something *outside* this app listens on is skipped by
+ * `readListeningPorts` for as long as it is held.
+ *
+ * Degrades to null — no block, no `UF_PORT_BASE`, no sentence — rather than
+ * guessing: a run with no block is exactly the run from before the feature,
+ * and a run started on a wrong claim is worse than one started on none.
+ */
+function nextFreePortBase(): number | null {
+  try {
+    const held = db()
+      .prepare(
+        `SELECT port_base FROM runs WHERE port_base IS NOT NULL AND status NOT IN (${TERMINAL_STATUSES.map(() => "?").join(",")})`,
+      )
+      .all(...TERMINAL_STATUSES) as { port_base: number }[];
+    return allocatePortBase({ listening: readListeningPorts(), takenBases: held.map((r) => r.port_base) });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The longest task a run will take, in UTF-8 bytes.
  *
  * A work cycle that opens a conversation hands the task to its CLI as one
@@ -5579,6 +5616,11 @@ export function createRun(input: CreateRunInput): RunRow {
   // runs as — see `tmpdirNotice.ts`.
   const tmpNotice = tmpdirNotice(input.provider, childEnv());
 
+  // This run's port block, for the reasons `runs.port_base`'s column note and
+  // `portRange.ts`'s header give: frozen at the door, claimed once, handed to
+  // the cycle as `UF_PORT_BASE` and as the range sentence below.
+  const portBase = nextFreePortBase();
+
   const isolate = input.isolate !== false;
   const { links, waiting, continuesRun } = admitDependencies(
     id,
@@ -5613,8 +5655,8 @@ export function createRun(input: CreateRunInput): RunRow {
         `INSERT INTO runs
            (id, folder, prompt, model, provider, status, budget, max_iterations, iterations, created_at, queued_at, spent_usd, spent_tokens,
             work_dir, isolation, repo_root, folder_repo, worktree_path, worktree_branch, worktree_base, worktree_base_branch,
-            continues_run, agent, file_cost_notice, tmpdir_notice, origin, origin_ref, task_signature)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            continues_run, agent, file_cost_notice, tmpdir_notice, port_base, origin, origin_ref, task_signature)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -5650,6 +5692,7 @@ export function createRun(input: CreateRunInput): RunRow {
         // before the column — read the same at the spawn.
         costNotice || null,
         tmpNotice || null,
+        portBase,
         input.origin,
         input.originRef ?? null,
         taskSignature(folder, prompt),
@@ -7840,10 +7883,18 @@ export function runIteration(
     // (`PI_CYCLE_MARK_ENV`).
     const piMark = adapter === PI_ADAPTER ? piCycleMark() : null;
 
+    // This run's port block, in the environment so the tooling the run drives
+    // — a dev server started from a script, a test harness — has one figure to
+    // default to instead of a port from memory. The sentence on the argv is the
+    // half the model reads; this is the half its commands read. Null for a run
+    // from before the column, which spawns exactly as it did then.
+    const runPortBase = getRun(runId)?.port_base ?? null;
+
     // No shell: arguments are passed as an array, so a prompt containing
     // quotes, backticks, or semicolons is inert rather than interpreted.
     const env = cycleEnv(
       {
+        ...(runPortBase === null ? {} : { UF_PORT_BASE: String(runPortBase) }),
         ...(piMark === null ? {} : { [PI_CYCLE_MARK_ENV]: piMark }),
         ...cycleTelemetryEnv(runId, adapter, telemetryRequired),
         ...agentGitEnv(githubToken, excludes.path),
@@ -10471,6 +10522,13 @@ async function chargeAndBuildCycle(
     // reading taken now rather than at creation could differ from the one
     // cycle one was spawned with.
     tmpdirNotice: run.tmpdir_notice,
+    // Rendered from the run's stored block on every cycle, and never from a
+    // fresh allocation: the block is frozen at creation, and the rendering is a
+    // pure function of the stored figure, so every cycle of a run — resumed or
+    // not — carries byte-identical text, which is the cached-prefix property
+    // `fileCostNotice`'s column was frozen for. Null for a run from before the
+    // column, whose prompt is the exact string it was spawned with.
+    portNotice: run.port_base === null ? null : renderPortNotice(run.port_base),
     // Off the same `settings` read every prompt on this run comes from, so
     // it is fixed for the segment rather than per cycle. It changes only
     // what reaches the log — it is not a capability, nothing acts on it,

@@ -159,6 +159,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - A run is told to delegate, and the instruction has a floor in it.
 - A run is told a browser is already here, because the command it reaches for from memory is the one thing that does not work.
 - A run is told the literal value of `$TMPDIR`, because Bash expands it and `Read` does not.
+- Every run is handed a reserved port range, because the self-hosting notice's kill recipe is a run-to-run kill path against a sibling's port.
 
 ## [What a Codex cycle's argv carries](run-lifecycle/codex-cycle-argv.md)
 

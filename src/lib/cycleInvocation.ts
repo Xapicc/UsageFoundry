@@ -1208,7 +1208,13 @@ const CYCLE_SEARCH_TOOLS = ["Grep(./**)", "Glob(./**)"];
  * only evidence is a tool call that failed for no reason it can see. Until an
  * agent's processes are separated from a sibling's by a uid per slot or a PID
  * namespace, this deny and the notice below it are the whole of what stands
- * between two runs. The container has neither a docker socket nor a docker CLI,
+ * between two runs. The port-shaped version of that residual — an agent whose
+ * bind failed running the notice's own `pgrep -f "$port"` recipe against a
+ * port a *sibling* holds — is narrowed rather than only warned about: every
+ * run is handed a reserved port block (`portRange.ts`) and told to bind inside
+ * it, so inside the block the recipe can only match processes this run
+ * started. What remains is a run operating outside its block, or on any other
+ * pattern. The container has neither a docker socket nor a docker CLI,
  * so name-matched killing also remains the only route from an agent to a
  * restart, and it does not look like one from the agent's side.
  *
@@ -1997,6 +2003,18 @@ export function buildArgs(opts: {
    */
   tmpdirNotice?: string | null;
   /**
+   * This run's reserved port range, or nothing.
+   *
+   * Rendered from `runs.port_base` — the frozen block's base — and never from a
+   * fresh allocation, for `fileCostNotice`'s cached-prefix reason and because the
+   * block is a claim re-taking could collide. `portRange.ts` carries why the run
+   * gets one and what the sentence removes; `buildCodexArgs` and `piSystemPrompt`
+   * carry it too, because a run of any provider starts servers. Last in the join,
+   * so a run without it keeps every byte of the prompt it had — which is every run
+   * created before the column.
+   */
+  portNotice?: string | null;
+  /**
    * Directories this cycle may write to beyond its own working one, or null.
    *
    * Null is "nothing confines this cycle" — an install with no managed sandbox,
@@ -2243,7 +2261,7 @@ export function buildArgs(opts: {
   // interpolated — an argv with none of them must be exactly the string it was
   // before any of those features existed, trailing blank lines included, or
   // every run without them pays a cold prefix on its next cycle for a notice it
-  // did not get. The two per-run texts come last and in the order they were
+  // did not get. The per-run texts come last and in the order they were
   // added, so a stored one never moves behind a later one.
   args.push(
     "--append-system-prompt",
@@ -2255,6 +2273,7 @@ export function buildArgs(opts: {
       claudeTaskboard ? TASKBOARD_NOTICE : null,
       opts.fileCostNotice?.trim(),
       opts.tmpdirNotice?.trim(),
+      opts.portNotice?.trim(),
     ]
       .filter((notice): notice is string => Boolean(notice))
       .join("\n\n"),
@@ -2499,10 +2518,14 @@ export const CODEX_PERMISSIONS: Readonly<
  * be true of `codex exec`. Telling an agent to use a capability it may not have
  * is how it learns to reach for an absent tool, which is the argument
  * `SELF_HOSTING_NOTICE` already makes about naming `docker`, `fuser` and `ss`.
+ * The port range is not one of the four: it is per-run text rather than a
+ * standing notice, and provider-independent for the same reason the price list
+ * rides here.
  */
 export function codexPromptPreamble(
   fileCostNotice?: string | null,
   taskboard = false,
+  portNotice?: string | null,
 ): string {
   return [
     SELF_HOSTING_NOTICE,
@@ -2512,6 +2535,7 @@ export function codexPromptPreamble(
     // it to reach for an absent tool.
     taskboard ? TASKBOARD_NOTICE : null,
     fileCostNotice?.trim(),
+    portNotice?.trim(),
   ]
     .filter((notice): notice is string => Boolean(notice))
     .join("\n\n");
@@ -2689,7 +2713,7 @@ export function buildCodexArgs(opts: Parameters<typeof buildArgs>[0]): string[] 
   // because there is nowhere else for them to go. Last on the argv so that
   // nothing after it can be read as a flag.
   args.push(
-    `${codexPromptPreamble(opts.fileCostNotice, codexTaskboard !== null)}\n\n${opts.prompt}`,
+    `${codexPromptPreamble(opts.fileCostNotice, codexTaskboard !== null, opts.portNotice)}\n\n${opts.prompt}`,
   );
   return args;
 }
@@ -2791,7 +2815,7 @@ export function piCycleDenials(opts: Pick<Parameters<typeof buildArgs>[0], "stac
  * has no `--agent`: its prompt is what the run opens with.
  */
 export function piSystemPrompt(
-  opts: Pick<Parameters<typeof buildArgs>[0], "fileCostNotice" | "agent">,
+  opts: Pick<Parameters<typeof buildArgs>[0], "fileCostNotice" | "portNotice" | "agent">,
   taskboard: boolean,
   workDir: string,
 ): string {
@@ -2801,6 +2825,7 @@ export function piSystemPrompt(
     COMMIT_IDENTITY_NOTICE,
     taskboard ? TASKBOARD_NOTICE : null,
     opts.fileCostNotice?.trim(),
+    opts.portNotice?.trim(),
     // The local notices last, so that the rest is byte for byte the set
     // `codexPromptPreamble` carries, which is what the test of this function
     // holds it to.
