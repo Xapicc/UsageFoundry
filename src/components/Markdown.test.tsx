@@ -280,8 +280,9 @@ test("a long run of closing parens does not make the URL trim quadratic", () => 
   // opened a paren, once per `)`. At 120 KB that is 88 ms, which no bound here
   // could see, so the input is 576 KB: 2.0 s on that shape, against the
   // millisecond the whole-URL answer costs.
-  const parens = 576 * 1024;
-  const url = `https://example.com/a-b-c${")".repeat(parens - 22)}`;
+  const link = "https://example.com/a-b-c";
+  const parens = 576 * 1024 - link.length;
+  const url = `${link}${")".repeat(parens)}`;
   const started = performance.now();
   const html = renderToStaticMarkup(<Markdown text={url} />);
   const elapsed = performance.now() - started;
@@ -290,7 +291,7 @@ test("a long run of closing parens does not make the URL trim quadratic", () => 
   // The trim is the trailing run and nothing of the URL: the link stops where
   // the parens start and every one of them is still drawn as prose.
   assert.match(html, /<a [^>]*href="https:\/\/example\.com\/a-b-c"[^>]*>/);
-  assert.equal(html.match(/\)/g)?.length, parens - 22);
+  assert.equal(html.match(/\)/g)?.length, parens);
 });
 
 /* ------------------------------ wikilinks -------------------------------- */
