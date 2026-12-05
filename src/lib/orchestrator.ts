@@ -5906,8 +5906,9 @@ function aheadForFolder(
 /**
  * The ids `promoteQueued` may start. `walkQueue` with the reasons dropped.
  *
- * Which queued runs may start right now, oldest first. `runs` must be ordered
- * by `created_at`, as `activeRuns()` returns it.
+ * Which queued runs may start right now, in queue order: priority first, then
+ * age, then write order (`queueCompare`). The caller's own ordering is irrelevant
+ * — `walkQueue` iterates a sorted copy.
  *
  * Pure, and separated from the spawning below so it can be tested: the failure
  * mode is two agents writing in one directory, which stays silent until it has
@@ -5920,9 +5921,9 @@ function aheadForFolder(
  * worktree slot is a separate claim and is *not* yielded; see `activeRuns`.
  *
  * A queued run that cannot start still reserves its folder against everything
- * younger. Without that, a run working in the workspace root, which overlaps
- * every folder under it and every checkout slot, is overtaken by every small
- * run submitted after it and never starts at all.
+ * later in queue order. Without that, a run working in the workspace root, which
+ * overlaps every folder under it and every checkout slot, is overtaken by every
+ * small run submitted after it and never starts at all.
  *
  * The cap counts `running` only, and for the same reason the reservation set
  * does: the claim is about what is on disk, the cap is about what is spending
@@ -5939,7 +5940,8 @@ export function selectPromotable(
 }
 
 /**
- * Start every queued run whose folder is free, oldest first.
+ * Start every queued run whose folder is free, in queue order: priority first,
+ * then age, then write order (`queueCompare`).
  *
  * The cap is enforced here rather than at admission, because here is the only
  * place a run actually starts costing anything. Over the cap a run waits its
