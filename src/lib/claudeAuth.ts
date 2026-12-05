@@ -300,9 +300,13 @@ export function normalizeCode(input: unknown): ClaudeAuthResult<string> {
  * reason: no child this app spawns bills against any of them (a Codex cycle
  * reads `$CODEX_HOME/auth.json`), so there is nothing for a panel to answer for.
  *
- * A copy rather than an import of `orchestrator.ts`'s, for the reason
- * `review.ts` keeps its own `settleOnExit`: an auth route has no business
- * pulling the run loop in behind it.
+ * A copy rather than an import of `childEnvironment.ts`'s: a new spawn site takes
+ * a copy rather than a shared module, as
+ * `docs/agent/security/child-uid-and-credentials.md` asks, because a denylist
+ * that moves has to be read at every site that spawns and an import is what stops
+ * it being read. The reason this one used to give — that an auth route had no
+ * business importing the run loop for its environment — stopped holding when the
+ * strip moved out of `orchestrator.ts`.
  *
  * It turns the CLI's peer messaging off as well, for the reason over
  * `childEnv`. `claude auth` was not measured opening an inbox, and the rule is

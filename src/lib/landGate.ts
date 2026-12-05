@@ -189,7 +189,7 @@ function spokenDuration(ms: number): string {
  * Environment for the verify child.
  *
  * The same strip every other child this app spawns gets, and every exclusion's
- * reasoning is the block above `CONTEXT_SHAPING_ENV` in `orchestrator.ts`,
+ * reasoning is the block above `CONTEXT_SHAPING_ENV` in `childEnvironment.ts`,
  * which the copies of this list cite in turn. It is a copy and not an import:
  * `docs/agent/security.md` is explicit that a new spawn site takes a copy
  * rather than a shared module, because a denylist that moves has to be read at

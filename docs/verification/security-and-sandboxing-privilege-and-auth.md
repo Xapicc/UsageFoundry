@@ -189,21 +189,20 @@
   `node -e 'require("child_process").spawnSync("grep",["^Groups","/proc/self/status"],{uid:1000,gid:1000,stdio:"inherit"})'`.
   An empty `Groups:` confirms the drop.
 
-- **That an agent can read, delete and replace a snapshot in `/backups` is read
-  from the code, 2026-12-03, never measured.** `backup-db.mjs` runs as root and
-  sets no mode, so a snapshot's mode is SQLite's default for a new file under
-  that exec's umask; the directory's owner is the host's. Settle on a stock
-  install with the shipped `./backups`:
+- **That an agent can delete or replace a snapshot in `/backups` is read from
+  the code, 2026-12-03, narrowed 2026-12-05 when `backup-db.mjs` began writing
+  each one `0600` root's through `createPrivate()`; never measured.** The file
+  itself is out of an agent's reach now — `ls -ln` below shows its mode and
+  owner — so what is left is the directory, whose owner is the host's. Settle on
+  a stock install with the shipped `./backups`:
   ```sh
   docker compose exec usagefoundry node scripts/backup-db.mjs /backups
   docker compose exec usagefoundry sh -c 'umask; ls -ln /backups'
   uid=$(docker compose exec -T usagefoundry printenv UF_AGENT_UID)
   gid=$(docker compose exec -T usagefoundry printenv UF_AGENT_GID)
   docker compose exec --user "$uid:$gid" usagefoundry sh -c \
-    'f=$(ls -t /backups/usagefoundry-*.db | head -1)
-     test -r "$f" && echo BAD-readable || echo ok-unreadable
-     test -w /backups && echo BAD-dir-writable || echo ok-dir'
-  # the code predicts BAD-readable and BAD-dir-writable: a gap, not a check
+    'test -w /backups && echo BAD-dir-writable || echo ok-dir'
+  # the code predicts BAD-dir-writable: a gap, not a check
   ```
 
 - **That a Claude work cycle can read the Codex sign-in is read from the code,

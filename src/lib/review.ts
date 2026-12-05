@@ -2168,7 +2168,7 @@ export function assistConfigRootArgs(cwd: string): string[] {
  * Same four exclusions the agent gets — this app's own configuration, any
  * inherited telemetry routing, `DATA_DIR`, and the `NODE_OPTIONS` compose sets
  * to bound *this* process's heap — for the same reasons, the last two of them
- * written out in full over `childEnv` in `orchestrator.ts`. A reviewer
+ * written out in full over `childEnv` in `childEnvironment.ts`. A reviewer
  * runs `--permission-mode plan` and so cannot start a server itself, but the
  * exclusion is not conditional on that: what it withholds is the address of
  * this app's database, and there is no reading of a diff that needs it.
