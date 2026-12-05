@@ -512,29 +512,47 @@ const REVIEW_OUTCOME: Record<ReviewOutcomeDTO, { tone: BadgeTone; label: string;
 };
 
 /**
+ * A row's background, one entry per kind so no two classes set it at once.
+ *
+ * A nested fix round is drawn on the window's own background rather than the
+ * card's, so a chain reads as one run with its rounds sunk under it and the
+ * next run starts where the card's colour comes back. A hairline per row and a
+ * rule inside the Run cell were all it had before, and four rows of one branch
+ * then read as four runs. The row in flight keeps the selection wash over that:
+ * it is the one the operator is waiting on.
+ */
+const ROW_WASH = {
+  busy: "bg-selection focus-within:bg-inset",
+  round: "bg-canvas focus-within:bg-inset",
+  run: "focus-within:bg-inset",
+} as const satisfies Record<string, string>;
+
+/**
  * A fix round drawn under the run it fixes, named by its round and not by its
  * task. A round's prompt is the original's with the review appended, so its
  * task line read the same as the row above it, and a branch three rounds in
  * was four rows of one task.
  *
- * The rule down the left is the whole of the nesting, and it sits in this
- * column only: an inset in Status would wrap its label in the 79px that column
- * has between `md` and `lg`. The link keeps the task link's 44px target below
- * the breakpoint, for the reason given there, and `flow-root` is what keeps
- * the rule to the line: without it the link's negative margin collapses
- * through this box, which then draws the rule the whole 44px, up beside the
- * status above it.
+ * Regular weight where a task is medium, so the eye running down the column
+ * stops on the runs and passes over their rounds; the row's own background
+ * (`ROW_WASH`) is what marks it a round, and the elbow says which row it
+ * belongs to. The link keeps the task link's 44px target below the
+ * breakpoint, for the reason given there.
  */
 function NestedRoundTitle({ id, round }: { id: string; round: number }) {
   return (
-    <div className="ml-1 flow-root border-l-2 border-line-strong pl-3">
-      <Link
-        href={`/runs/${id}`}
-        className="block font-medium text-ink hover:text-accent max-md:-my-3 max-md:py-3"
-      >
-        Fix round {round}
-      </Link>
-    </div>
+    <Link
+      href={`/runs/${id}`}
+      className="block text-ink hover:text-accent max-md:-my-3 max-md:py-3"
+    >
+      {/* Drawn rather than typed: `↳` sets at about half the x-height in
+          the UI face and was too small to read as a branch at all. */}
+      <span
+        aria-hidden="true"
+        className="mr-2 mb-1 inline-block h-2.5 w-2.5 border-b-[1.5px] border-l-[1.5px] border-ink-faint"
+      />
+      Fix round {round}
+    </Link>
   );
 }
 
@@ -549,9 +567,12 @@ function NestedRoundTitle({ id, round }: { id: string; round: number }) {
  * 390px.
  */
 function FixRoundOf({ chain }: { chain: FixChainDTO }) {
+  // A badge rather than a muted line, because this row leads its group and so
+  // does not get a nested round's background: the chip is the only thing
+  // telling this task line from a first attempt's.
   return (
-    <div className="mt-0.5 text-xs text-ink-muted">
-      fix round {chain.round} of run{" "}
+    <div className="mt-1 text-xs text-ink-muted">
+      <Badge>fix round {chain.round}</Badge> of run{" "}
       <Link
         href={`/runs/${chain.rootId}`}
         className="mono max-md:inline-block max-md:-my-3.5 max-md:py-3.5"
@@ -771,9 +792,7 @@ function RunList({
                   // hover tint `Tr` already carries — a separate variant, so
                   // neither of them is setting a background the other also sets.
                   className={
-                    busyId === r.id
-                      ? "bg-selection focus-within:bg-inset"
-                      : "focus-within:bg-inset"
+                    ROW_WASH[busyId === r.id ? "busy" : nested ? "round" : "run"]
                   }
                 >
                   <Td className="align-top">

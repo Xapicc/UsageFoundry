@@ -107,6 +107,20 @@ are in [interface-pages-and-api.md](interface-pages-and-api.md).
   link's target measured 45px tall at 390px. Caveat: the seeded rows carry no
   ending and no spend, the older fold was not opened, one engine.
 
+- **Fix rounds drawn apart from the runs they follow, 2026-12-05, uncommitted
+  on main `3cfdc05d`, standalone build, headless Chromium in a throwaway
+  container of the image.** The seed above plus a third chain whose one round
+  is the last row of the 24-hour band. Every nested round's row computed
+  `rgb(240, 240, 243)` in light and `rgb(30, 30, 32)` in dark, on a card of
+  `--bg-raised`, and every other row was transparent, the two rounds that
+  lead their group included; those two drew a `fix round n` badge. At 1280
+  in both schemes, 1024, 800 and 390px and in the ascii skin at 1280: every
+  load 200, no console error, nothing scrolling sideways, no box wider than a
+  parent that is not a scroll container. The id link beside the badge measured
+  45px tall at 390px. Caveat: judged by eye from screenshots; in dark the
+  wash is 12 levels under the card and reads faint; hover over a round was
+  not looked at; one engine.
+
 ## Not yet verified by hand
 
 - **The Review column has never drawn `reviewing`.** The review seeded
