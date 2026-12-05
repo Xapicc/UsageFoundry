@@ -281,8 +281,8 @@
   cases hand the door a fabricated snapshot through `__ufSnapshotInflight`,
   because the figure the limit compares cannot be arranged from transcripts a
   test owns. What is covered is that a Claude run is held or refused and a
-  `local` run beside it is not, and that the same rows go back to work when the
-  setting is cleared. Not measured: that a real parked run stops flipping between
+  `local` one is not, and that the same rows go back to work when the setting is
+  cleared. Not measured: that a real parked run stops flipping between
   `paused` and `queued` at a window boundary, that a bulk pick-up of stopped
   Claude runs answers 400 rather than queuing them, and that the sweeper's park
   leaves the install's sentence on the row rather than the run's own. Settle in

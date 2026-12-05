@@ -1878,6 +1878,8 @@ export function installWindowParkForRun(
   session: WindowState,
 ): BudgetVerdict | null {
   const resumeAt = installWindowResumeAt(enforcement, verdict, session);
+  // `installWindowResumeAt` already answers `null` for an allowed verdict; this is
+  // the narrowing that lets `reason` and `meters` be read off it.
   if (resumeAt === null || verdict.allowed) return null;
   return {
     allowed: false,
