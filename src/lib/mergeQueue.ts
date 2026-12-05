@@ -1098,7 +1098,7 @@ async function drainRepo(repo: string): Promise<void> {
           // second it takes to finish. Without the check here the row went back
           // to the head of the line and merged as soon as the hold cleared.
           if (cancelAsked(row.id)) {
-            setStatus(row.id, "cancelled", { message: CANCELLED_BEFORE_MERGE });
+            setStatus(row.id, "cancelled", { message: CANCELLED_BEFORE_MERGE, resolveCost: outcome.resolveCost ?? 0 });
             continue;
           }
           requeue(row.id, outcome.message, outcome.resolveCost ?? 0);

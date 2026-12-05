@@ -1006,9 +1006,7 @@ describe("the merge worker behind a checkout somebody else holds", () => {
    * than the clock, per `docs/agent/testing/waits-and-scene-templates.md`.
    *
    * The hold is the Deliver's `git remote` rather than the Land's `git merge`,
-   * so the row is refused at `landRun`'s folder claim and never merges; the
-   * Deliver's own branch is on `main` by the end, so the assertion below about
-   * the cancelled one is not reading a repository the hold had frozen.
+   * so the row is refused at `landRun`'s folder claim and never merges.
    */
   it("keeps a Cancel pressed while the row is landing, cancelled", async () => {
     makeRun("xxxxxxxx", "xxxxxxxx.txt");
@@ -1035,6 +1033,16 @@ describe("the merge worker behind a checkout somebody else holds", () => {
         /Cancellation recorded/,
         "the Cancel left nothing on the row it reached",
       );
+
+      // Wait for the worker to read the flag and answer the row `cancelled` before
+      // releasing the Deliver's hold. Without this, the Deliver and the worker race:
+      // if the Deliver drops its claim first, `landRun` finds the folder free and
+      // the merge proceeds on correct code, producing a false failure.
+      for (let i = 0; i < 3_000; i++) {
+        const [poll] = mergeQueue.batchRows(queued.batchId);
+        if (poll.status !== "landing") break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
 
       release("remote");
       await pressed;
@@ -1088,6 +1096,14 @@ describe("the merge worker behind a checkout somebody else holds", () => {
         /Cancellation recorded/,
         "the halt left nothing on the row it reached",
       );
+
+      // Wait for the worker to read the flag and answer the row `cancelled` before
+      // releasing the Deliver's hold (same race as the case above).
+      for (let i = 0; i < 3_000; i++) {
+        const [poll] = mergeQueue.batchRows(queued.batchId);
+        if (poll.status !== "landing") break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
 
       release("remote");
       await pressed;
