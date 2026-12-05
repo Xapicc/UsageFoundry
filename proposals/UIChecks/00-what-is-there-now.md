@@ -46,9 +46,10 @@ what that place is for.
 ## What stands in for it now
 
 `docs/verification.md`, which is 5,782 lines and holds **33 entries** on its
-*"Not yet verified by hand"* list (at `c506a3ae`, before the 2026-09-27 split;
-the list is now the *Not yet verified by hand* sections under
-`docs/verification/`, 458 entries at `d91d9ba1`). It is the honest record and it
+*"Not yet verified by hand"* list (at `c506a3ae`, before the 2026-09-27 split,
+where the 33 are that section's blockquote entries and its list bullets number
+91; the list is now the *Not yet verified by hand* sections under
+`docs/verification/`, 458 bullets at `d91d9ba1`). It is the honest record and it
 is also the measurement of the gap: a prose list that long is a backlog of things
 somebody intended to look at.
 
