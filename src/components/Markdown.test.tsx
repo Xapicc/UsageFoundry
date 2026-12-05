@@ -233,6 +233,66 @@ test("a long line of unclosed brackets renders in linear time", () => {
   assert.match(nested, /\[a <a [^>]*href="https:\/\/example\.com\/b"[^>]*>b<\/a>/);
 });
 
+test("a long run of spaces does not make the block id scan quadratic", () => {
+  // The block id is taken off every paragraph, list item and heading line, so
+  // one long line costs one attempt per render and a poll re-renders. Two
+  // shapes were superlinear and both are pinned here: a run of spaces, which
+  // `\s+` was retried from every one of (5.4 s at 120 KB), and a long id body
+  // the line does not end with, which the pattern backtracked through from
+  // every letter (10.3 s). The bound is the brackets case's, and it is two
+  // orders above what the scan takes and one below what either shape cost.
+  const bytes = 120 * 1024;
+  const spaces = " ".repeat(bytes);
+  for (const line of [`a${spaces}b`, `a ^${"a".repeat(bytes - 3)}.`]) {
+    const started = performance.now();
+    const blocks = blocksOf(line);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 250, `${line.length} B took ${elapsed.toFixed(0)} ms`);
+    assert.deepEqual(blocks, [{ kind: "text", text: line }], "neither line ends in an id");
+  }
+
+  // What the scan has to keep doing: an id at the end still goes, with the run
+  // in front of it, however long that run is.
+  const started = performance.now();
+  const blocks = blocksOf(`a${spaces} ^lock-scope`);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 250, `${spaces.length + 12} B took ${elapsed.toFixed(0)} ms`);
+  assert.deepEqual(blocks, [{ kind: "text", text: "a" }]);
+});
+
+test("a long heading does not make the closing hashes quadratic", () => {
+  // The closing `###` is taken off every heading line, and `\s+#+$` retried
+  // from every space of a run whose tail is not hashes cost 11.1 s on one 120 KB
+  // heading — where the bound below is two orders above what it costs now.
+  const text = `a${" ".repeat(120 * 1024)}b`;
+  const started = performance.now();
+  const blocks = blocksOf(`# ${text}`);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 250, `${text.length + 2} B took ${elapsed.toFixed(0)} ms`);
+  assert.deepEqual(blocks, [{ kind: "heading", level: 1, text }]);
+
+  // And the hashes a heading really does close with still come off.
+  assert.deepEqual(blocksOf("## Deeper ###"), [{ kind: "heading", level: 2, text: "Deeper" }]);
+});
+
+test("a long run of closing parens does not make the URL trim quadratic", () => {
+  // `trimUrlTail` asked of the prefix it was still holding whether the URL had
+  // opened a paren, once per `)`. At 120 KB that is 88 ms, which no bound here
+  // could see, so the input is 576 KB: 2.0 s on that shape, against the
+  // millisecond the whole-URL answer costs.
+  const parens = 576 * 1024;
+  const url = `https://example.com/a-b-c${")".repeat(parens - 22)}`;
+  const started = performance.now();
+  const html = renderToStaticMarkup(<Markdown text={url} />);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 250, `${url.length} B took ${elapsed.toFixed(0)} ms`);
+
+  // The trim is the trailing run and nothing of the URL: the link stops where
+  // the parens start and every one of them is still drawn as prose.
+  assert.match(html, /<a [^>]*href="https:\/\/example\.com\/a-b-c"[^>]*>/);
+  assert.equal(html.match(/\)/g)?.length, parens - 22);
+});
+
 /* ------------------------------ wikilinks -------------------------------- */
 
 /**
