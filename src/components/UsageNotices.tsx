@@ -15,6 +15,7 @@ const DRIFT_WORDS: Record<
   rejected: "turn records could not be read",
   zeroTokens: "turns carried no token counts",
   unkeyed: "turns carried no request id",
+  foreignUsage: "records carried token counts under a type this app does not read as a turn",
 };
 
 /** Which page is drawing the notices; each carries one the other does not. */

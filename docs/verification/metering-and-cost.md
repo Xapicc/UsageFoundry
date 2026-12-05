@@ -149,7 +149,7 @@
 
 ## Not yet verified by hand
 
-- **The transcript-format notice has not tripped on a real CLI change, nor been drawn in a browser.** Its markup is pinned by `UsageNotices.test.tsx` and its counts by `transcriptRecordCounts.test.ts`; that a renamed field on a future CLI lands in `zeroTokens` or `rejected` rather than somewhere uncounted is an assumption about that CLI. Settle it on the next CLI that renames a usage field by reading `meta.records` off `/api/usage`, and draw it with `npm run smoke-pages` against a fixture whose answer carries a `drift` entry.
+- **The transcript-format notice has not tripped on a real CLI change, nor been drawn in a browser.** Its markup is pinned by `UsageNotices.test.tsx` and its counts by `transcriptRecordCounts.test.ts`; that a renamed field on a future CLI lands in `zeroTokens` or `rejected` rather than somewhere uncounted is an assumption about that CLI. Settle it on the next CLI that renames a usage field by reading `meta.records` off `/api/usage`, and draw it with `npm run smoke-pages` against a fixture whose answer carries a `drift` entry. Its `foreignUsage` count — token counts on a record of another `type`, which is how a renamed `type` shows — expects zero on real records, and **that zero is unmeasured**: the 2026-12-03 reading classified all 779,277 lines and named only `assistant`. Settle it by reading `foreignUsage` beside the `types` tally off `/api/usage` on a disk with history; the share has no threshold, so one record lights it. Not settled here — this container's `$CLAUDE_HOME/projects` held 0 files on 2026-12-05.
 
 - **The instant Sonnet 5.5's cache read price fell is a choice, not a reading.**
   Anthropic dates the cut 2026-10-07 and names no time, so `pricing.ts` switches

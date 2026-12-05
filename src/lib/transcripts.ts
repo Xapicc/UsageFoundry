@@ -180,6 +180,40 @@ export interface TranscriptRecordCounts {
   zeroTokens: number;
   /** Accepted, not synthetic, and missing either half of the dedupe key. */
   unkeyed: number;
+  /**
+   * Records under a `type` other than `"assistant"` that carried a
+   * `message.usage` object.
+   *
+   * The one format change none of the counts above can see, because they are
+   * all shares of what the reader *recognised*: a CLI that renamed the `type`
+   * value itself drops every turn into the uncounted, `seen` stops growing, no
+   * share moves and the dashboard shows a quiet week. A token count on a record
+   * of another type is the direct sign — a turn is the only thing that has one,
+   * and a tool result is not read as carrying one — so it trips at any count and
+   * carries no threshold.
+   *
+   * The zero it expects is **not measured**: the 2026-12-03 reading of this
+   * install's transcripts classified every line and named only `assistant`
+   * (`docs/verification/metering-and-cost.md`, under "Not yet verified by hand").
+   */
+  foreignUsage: number;
+  /**
+   * Every parsed line, tallied by its `type`: the vocabulary this disk's CLI is
+   * writing right now, and the count whose *keys* move under a rename of the
+   * `type` value itself — the mass moves to a new key and `"assistant"` shrinks.
+   * Every share above is of what the reader *recognised* and so moves nowhere;
+   * `foreignUsage` reports the same change, as a number rather than as a name.
+   *
+   * Lines that did not parse are not in it — `seen` already counts those — and a
+   * parsed object whose `type` is missing, empty or not a string lands on
+   * `UNTYPED_RECORD_KEY`, which is a format change of its own rather than a
+   * type worth a key of its own.
+   *
+   * Read it off `/api/usage`'s `meta.records` beside `foreignUsage`: the tally
+   * says which types exist, `foreignUsage` says whether any of them but
+   * `"assistant"` carries token counts.
+   */
+  types: Record<string, number>;
 }
 
 /** Past this share, records that yielded nothing — unread, or zero tokens — are reported. */
@@ -187,9 +221,12 @@ const RECORD_DRIFT_SHARE_UNREAD = 0.001;
 /** Past this share, records with no dedupe key are reported. */
 const RECORD_DRIFT_SHARE_UNKEYED = 0.01;
 
+/** The tally key for a parsed record with no usable `type`: missing, empty, or not a string. */
+const UNTYPED_RECORD_KEY = "(no type)";
+
 /** One share that crossed its threshold: `count` records of `of`. */
 export interface RecordDrift {
-  kind: "rejected" | "zeroTokens" | "unkeyed";
+  kind: "rejected" | "zeroTokens" | "unkeyed" | "foreignUsage";
   count: number;
   of: number;
 }
@@ -219,6 +256,13 @@ export function recordDrift(c: TranscriptRecordCounts): RecordDrift[] {
     { kind: "rejected", count: c.seen - c.accepted, of: c.seen, over: RECORD_DRIFT_SHARE_UNREAD },
     { kind: "zeroTokens", count: c.zeroTokens, of: requests, over: RECORD_DRIFT_SHARE_UNREAD },
     { kind: "unkeyed", count: c.unkeyed, of: requests, over: RECORD_DRIFT_SHARE_UNKEYED },
+    // `over: 0` is the whole of the rule — the filter below reports it as soon
+    // as there is one — and no threshold belongs here, because the share is 0
+    // today and near 1 under a renamed `type` with nothing meaningful in
+    // between. `of` is every record that carried token counts at all, so the
+    // notice reads "N of N" only once the whole history is in the new format;
+    // until then it also counts the turns read before the change.
+    { kind: "foreignUsage", count: c.foreignUsage, of: c.accepted + c.foreignUsage, over: 0 },
   ];
   return shares
     .filter((s) => s.of > 0 && s.count / s.of > s.over)
@@ -226,25 +270,35 @@ export function recordDrift(c: TranscriptRecordCounts): RecordDrift[] {
 }
 
 function emptyRecordCounts(): TranscriptRecordCounts {
-  return { seen: 0, accepted: 0, synthetic: 0, zeroTokens: 0, unkeyed: 0 };
+  return {
+    seen: 0,
+    accepted: 0,
+    synthetic: 0,
+    zeroTokens: 0,
+    unkeyed: 0,
+    foreignUsage: 0,
+    types: {},
+  };
 }
 
 // Persist across hot reloads in dev; a fresh Map per module evaluation would
 // silently re-parse every transcript on each request.
 //
 // A **new key** each time the shape at it changes — `__ufTranscriptCache`, then
-// `V2` for `toolCalls`, now `V3` for `records` — because `??=` only initialises
-// when the key is absent, so a pre-upgrade entry would survive a dev hot reload
-// and every pass over it would throw on a field that is not there. That is
-// `__ufInterrupts`' rule, and the cost of obeying it is one full re-read of the
-// tree after an upgrade — the same cost every container restart already pays.
+// `V2` for `toolCalls`, `V3` for `records`, `V4` for the count `records` gained
+// on a renamed `type`, `V5` for the per-`type` tally it gained beside it —
+// because `??=` only initialises when the key is absent, so a pre-upgrade entry
+// would survive a dev hot reload and every pass over it would throw on a field
+// that is not there. That is `__ufInterrupts`' rule, and the cost of obeying it
+// is one full re-read of the tree after an upgrade — the same cost every
+// container restart already pays.
 const globalCache = globalThis as unknown as {
-  __ufTranscriptCacheV3?: Map<string, FileCacheEntry>;
+  __ufTranscriptCacheV5?: Map<string, FileCacheEntry>;
   __ufTranscriptCacheStats?: { evictions: number };
 };
 const cache: Map<string, FileCacheEntry> =
-  globalCache.__ufTranscriptCacheV3 ??
-  (globalCache.__ufTranscriptCacheV3 = new Map());
+  globalCache.__ufTranscriptCacheV5 ??
+  (globalCache.__ufTranscriptCacheV5 = new Map());
 /** Pinned beside the cache it counts, for that Map's reason. */
 const cacheStats =
   globalCache.__ufTranscriptCacheStats ??
@@ -562,6 +616,19 @@ function hasDedupeKey(rec: Record<string, unknown>): boolean {
 const SYNTHETIC_MODEL = "<synthetic>";
 
 /**
+ * Whether a parsed record carries a token-count block at all.
+ *
+ * `parseLine` reaches the same object through `rec.message.usage`; this is the
+ * question asked of records it throws away, where "is there a usage block" is
+ * the only evidence that the record was a turn.
+ */
+function carriesUsageBlock(rec: Record<string, unknown>): boolean {
+  const message = rec.message as Record<string, unknown> | undefined;
+  const usage = message?.usage;
+  return typeof usage === "object" && usage !== null && !Array.isArray(usage);
+}
+
+/**
  * Count one line into `counts`. `record` is the line parsed, or undefined when
  * it did not start with `{`; `entry` is what `parseLine` made of it.
  */
@@ -570,9 +637,25 @@ function countRecord(
   record: Record<string, unknown> | undefined,
   entry: UsageEntry | null,
 ): void {
+  // Every parsed line goes into the tally whatever its `type`, because the shares
+  // below are all of what the reader recognised and a CLI that renamed the `type`
+  // value itself moves none of them.
+  if (record !== undefined) {
+    const type =
+      typeof record.type === "string" && record.type !== ""
+        ? record.type
+        : UNTYPED_RECORD_KEY;
+    counts.types[type] = (counts.types[type] ?? 0) + 1;
+  }
+
   // A JSON object of another type is a record that could not have been a turn;
   // a line that is not a JSON object could have been anything.
-  if (record !== undefined && record.type !== "assistant") return;
+  if (record !== undefined && record.type !== "assistant") {
+    // Except when it carries token counts, which is a turn under another name:
+    // the one change to the format that leaves every share above untouched.
+    if (carriesUsageBlock(record)) counts.foreignUsage += 1;
+    return;
+  }
   counts.seen += 1;
   if (!entry || !record) return;
   counts.accepted += 1;
@@ -747,6 +830,89 @@ function consumeLines(
 export const TRANSCRIPT_READ_CHUNK_BYTES = 4 * 1024 * 1024;
 
 /**
+ * Hand a file's bytes to `visit` in newline-delimited pieces, never asking one
+ * read for more than `TRANSCRIPT_READ_CHUNK_BYTES`.
+ *
+ * The bounded read, shared by `readAppended` over a file's unread remainder and
+ * `readCompactions` over a whole one. What it replaced — the remainder decoded
+ * into one string — threw past V8's string limit (~512 MiB), on every scan for a
+ * `readAppended` file and on every work cycle for a `readCompactions` one, and
+ * below that the buffer, the string and the split lines coexisted at two to
+ * three times the file.
+ *
+ * Only bytes up to a newline are ever decoded, and a newline byte never occurs
+ * inside a UTF-8 sequence, so a character split across two reads is whole by the
+ * time it is decoded. Decoding each read on its own, which `codexRollout.ts`
+ * does, would turn that character into U+FFFD.
+ *
+ * `bytesConsumed` is the file offset the batch consumed — just past its last
+ * newline, and past its last byte for the tail of a `"finished"` file, which has
+ * no newline there — so the offset a reader commits can never run ahead of or
+ * behind the records the batch holds. `readAppended` commits inside `visit`, per
+ * batch, so a read that throws part way leaves it where the records it did parse
+ * put it.
+ *
+ * Read failures propagate to the caller, which is the reader that decides what a
+ * file it cannot read means.
+ */
+async function visitWholeLines(
+  file: string,
+  /** Where to start, which is 0 for a reader with no offset of its own. */
+  start: number,
+  size: number,
+  visit: (text: string, bytesConsumed: number) => void,
+  /**
+   * What the bytes after the file's final newline are, which is the one thing
+   * the two readers disagree on and the reason this takes an argument rather
+   * than always doing one or the other.
+   *
+   * `"being-written"` — `readAppended`'s file is live, so that tail is a line
+   * the CLI is still writing and must stay unconsumed until the next pass finds
+   * it finished. `"finished"` — `readCompactions`' file is a completed
+   * transcript whose last line has no newline after it, and stopping at the last
+   * newline would drop a compaction that happened, silently, off a run log.
+   */
+  tail: "being-written" | "finished",
+): Promise<void> {
+  const handle = await fs.open(file, "r");
+  try {
+    let position = start;
+    let pending: Buffer[] = [];
+    while (position < size) {
+      const length = Math.min(TRANSCRIPT_READ_CHUNK_BYTES, size - position);
+      const chunk = Buffer.allocUnsafe(length);
+      const { bytesRead } = await handle.read(chunk, 0, length, position);
+      // Shorter than the stat said: truncated under the read. The caller's size
+      // is still the stat's, so a reader that re-stats next pass sees the file
+      // shrink and starts over from byte 0.
+      if (bytesRead === 0) break;
+      const read = chunk.subarray(0, bytesRead);
+      const readAt = position;
+      position += bytesRead;
+
+      // The final newline marks the last complete record. Anything after it is
+      // a partially written line; while this pass is still reading, carry it
+      // into the next read.
+      const lastNewline = read.lastIndexOf(0x0a);
+      if (lastNewline === -1) {
+        pending.push(read);
+        continue;
+      }
+      pending.push(read.subarray(0, lastNewline));
+      visit(Buffer.concat(pending).toString("utf8"), readAt + lastNewline + 1);
+      pending = [read.subarray(lastNewline + 1)];
+    }
+
+    if (tail === "finished" && pending.length > 0) {
+      const rest = Buffer.concat(pending);
+      if (rest.length > 0) visit(rest.toString("utf8"), size);
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
  * Parse only the bytes appended since the last scan of this file.
  *
  * Never call this directly — go through `refreshFile`, which serialises
@@ -781,53 +947,20 @@ async function readAppended(file: string): Promise<FileCacheEntry> {
   }
 
   const cwdRef = { value: base.cwd };
-  const handle = await fs.open(file, "r");
-  try {
-    // Bounded reads rather than one buffer for the whole unread remainder. That
-    // buffer was decoded into one string, and past V8's string limit (~512 MiB)
-    // the decode threw on every scan, so one large session was missing from
-    // every window for as long as it stayed on disk; below it, the buffer, the
-    // string and the split lines coexisted at two to three times the file.
-    //
-    // Only bytes up to a newline are ever decoded, and a newline byte never
-    // occurs inside a UTF-8 sequence, so a character split across two reads is
-    // whole by the time it is decoded. Decoding each read on its own, which
-    // `codexRollout.ts` does, would turn that character into U+FFFD.
-    let position = start;
-    let pending: Buffer[] = [];
-    while (position < stat.size) {
-      const length = Math.min(TRANSCRIPT_READ_CHUNK_BYTES, stat.size - position);
-      const chunk = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(chunk, 0, length, position);
-      // Shorter than the stat said: truncated under the read. The size recorded
-      // below is still the stat's, so the next pass sees it shrink and starts
-      // over from byte 0.
-      if (bytesRead === 0) break;
-      const read = chunk.subarray(0, bytesRead);
-      const readAt = position;
-      position += bytesRead;
-
-      // The final newline marks the last complete record. Anything after it is
-      // a partially written line; leave it unconsumed so the next pass re-reads
-      // it — and while this pass is still reading, carry it into the next read.
-      const lastNewline = read.lastIndexOf(0x0a);
-      if (lastNewline === -1) {
-        pending.push(read);
-        continue;
-      }
-      pending.push(read.subarray(0, lastNewline));
-      consumeLines(base, cwdRef, Buffer.concat(pending).toString("utf8"));
-      pending = [read.subarray(lastNewline + 1)];
-
-      // Committed per read, with the records just consumed, so the offset
-      // never runs ahead of or behind what the entry holds even if a later read
-      // throws.
+  await visitWholeLines(
+    file,
+    start,
+    stat.size,
+    (text, bytesConsumed) => {
+      consumeLines(base, cwdRef, text);
+      // Committed with the records just consumed, so the offset never runs ahead
+      // of or behind what the entry holds even if a later read throws.
       commitCwd(base, cwdRef);
-      base.offset = readAt + lastNewline + 1;
-    }
-  } finally {
-    await handle.close();
-  }
+      base.offset = bytesConsumed;
+    },
+    // A live file: the tail is a line still being written, left for the next pass.
+    "being-written",
+  );
 
   base.size = stat.size;
   cache.set(file, base);
@@ -1340,6 +1473,10 @@ async function runScan(): Promise<ScanResult> {
     records.synthetic += r.records.synthetic;
     records.zeroTokens += r.records.zeroTokens;
     records.unkeyed += r.records.unkeyed;
+    records.foreignUsage += r.records.foreignUsage;
+    for (const [type, count] of Object.entries(r.records.types)) {
+      records.types[type] = (records.types[type] ?? 0) + count;
+    }
   }
 
   const result: ScanResult = {
@@ -1453,11 +1590,16 @@ export function parseCompactionBoundary(line: string): CompactionBoundary | null
  * carrying their original timestamps, so the id alone would re-report every
  * boundary of every earlier cycle at the end of each new one.
  *
- * The transcript is read whole rather than from a cached offset. The offset
- * cache is `scanUsage`'s and holds only assistant entries, and a second offset
- * over the same file would be a second thing to keep honest across truncation
- * and rotation for a read that happens once per work cycle, beside a full
- * `currentSnapshot()` scan of every transcript on the machine.
+ * The transcript is read from byte 0 rather than from a cached offset. The
+ * offset cache is `scanUsage`'s and holds only assistant entries, and a second
+ * offset over the same file would be a second thing to keep honest across
+ * truncation and rotation for a read that happens once per work cycle, beside a
+ * full `currentSnapshot()` scan of every transcript on the machine. The bytes
+ * themselves go through the same bounded reader, at `TRANSCRIPT_READ_CHUNK_BYTES`
+ * a read: a whole-session file is not bounded in size by anything here, and the
+ * one-buffer read threw past V8's string limit rather than answer with a
+ * short history. Its last line is read whether or not a newline follows it, which
+ * the whole-file read did and a reader that stops at the last newline would not.
  */
 export async function readCompactions(
   sessionId: string | null,
@@ -1476,14 +1618,23 @@ export async function readCompactions(
     // thrown — here the caller has one run's log to say so on, and a reader
     // that silently answered "no compactions" would be indistinguishable from a
     // conversation that was never compacted.
-    const text = await fs.readFile(file, "utf8");
-    for (const line of text.split("\n")) {
-      const boundary = parseCompactionBoundary(line);
-      if (!boundary) continue;
-      if (boundary.sessionId !== sessionId) continue;
-      if (boundary.ts < window.from || boundary.ts > window.to) continue;
-      found.push(boundary);
-    }
+    const { size } = await fs.stat(file);
+    await visitWholeLines(
+      file,
+      0,
+      size,
+      (text) => {
+        for (const line of text.split("\n")) {
+          const boundary = parseCompactionBoundary(line);
+          if (!boundary) continue;
+          if (boundary.sessionId !== sessionId) continue;
+          if (boundary.ts < window.from || boundary.ts > window.to) continue;
+          found.push(boundary);
+        }
+      },
+      // A completed transcript: its last line has no newline to stop at.
+      "finished",
+    );
   }
 
   found.sort((a, b) => a.ts - b.ts);

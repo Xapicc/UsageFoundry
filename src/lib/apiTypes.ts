@@ -526,8 +526,20 @@ export interface UsageResponse {
       zeroTokens: number;
       /** Accepted, not synthetic, missing a message id or request id. */
       unkeyed: number;
+      /**
+       * Records under another `type` that carried a `message.usage` object —
+       * a turn the reader did not read as one, which is what a renamed
+       * `"assistant"` looks like from here.
+       */
+      foreignUsage: number;
+      /**
+       * Every parsed line by its `type`, the CLI's record vocabulary on this
+       * disk. A rename of `"assistant"` moves the mass to a new key while every
+       * share above stays put, so this is what says what the CLI is writing.
+       */
+      types: Record<string, number>;
       drift: {
-        kind: "rejected" | "zeroTokens" | "unkeyed";
+        kind: "rejected" | "zeroTokens" | "unkeyed" | "foreignUsage";
         count: number;
         of: number;
       }[];
