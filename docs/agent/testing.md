@@ -87,7 +87,7 @@ Its other cases are in `orchestrator.test.ts`, and the topic file's paragraphs s
 
 ## [Dependency edges: `edgeSatisfied`, the rival pair and the restart-closed case](testing/dependency-edges-and-rivals.md)
 
-Its cases are in `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts` and `workflows.test.ts`; see those files' rows above.
+Its cases are in `continuationBranchHeld.test.ts`, `orchestrator.test.ts`, `shutdown.test.ts`, `stackWait.test.ts` and `workflows.test.ts`; see those files' rows above.
 
 ## [Fleet stop and hold](testing/fleet-stop-and-hold.md)
 

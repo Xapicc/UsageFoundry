@@ -5232,23 +5232,64 @@ function planWorkspace(
   //    between reading `activeRuns()` and the write that puts this run in it —
   //    from which point `allocateSlotPath` skips the slot like any other.
   //  - When an active run does hold it, a fresh slot is used instead and git
-  //    attaches the existing branch to it. That run took a slot
-  //    `allocateSlotPath` had already found *clean*, so there is never
-  //    uncommitted chain work stranded in the slot left behind; and it moved
-  //    the slot off this branch with `checkout -b`, so the branch is free to be
-  //    checked out elsewhere. If it has not got that far yet, `worktree add`
-  //    refuses by name rather than branching from somewhere else.
+  //    attaches the existing branch to it — but only once the occupant has moved
+  //    the slot off this branch, which is asked of git's registry rather than
+  //    assumed. It moved the slot off with `checkout -b` when its own checkout
+  //    was made, and until it has, `worktree add` refuses the *branch*: "already
+  //    checked out" at the occupant's slot, deterministically, on every retry.
+  //    Assuming the move had happened is what failed eight review-fix runs on
+  //    2026-12-06 — each predecessor's fresh successor sat queued on the
+  //    predecessor's slot for up to half an hour before `ensureWorktree` ran —
+  //    and their continuations were admitted into that window (board task
+  //    `eba42c05`). A listing git will not give answers nothing here, and the
+  //    run proceeds to the fresh slot exactly as before the check: refusing an
+  //    admission over an unreadable listing would turn a missing check back into
+  //    a run failure.
   //
   // Not a slot a review block has switched to another branch for its verify
   // command (`borrowSlot`): `ensureWorktree` would check this chain's branch out
   // under the command. Declined like an occupied one, so the continuation is
-  // given a slot of its own and git attaches the branch to it.
+  // given a slot of its own and git attaches the branch to it — and the check
+  // below sees the verify branch there, not this chain's, so it lets the run
+  // through without a word.
   const inheritedSlot =
     continueFrom?.worktree_path &&
     !isSlotBorrowed(continueFrom.worktree_path) &&
     !activeRuns().some((r) => r.worktree_path === continueFrom.worktree_path)
       ? continueFrom.worktree_path
       : null;
+
+  // The refusal the fresh slot would otherwise earn an hour later at
+  // `worktree add`. One listing, and only for a continuation that cannot
+  // inherit because a run holds the predecessor's checkout: the borrow case
+  // answers no (the verify branch stands there, not this chain's), and every
+  // other admission never reaches it.
+  if (
+    continueFrom !== null &&
+    inheritedSlot === null &&
+    continueFrom.worktree_path !== null &&
+    continueFrom.worktree_branch !== null &&
+    continueFrom.repo_root !== null
+  ) {
+    const occupant = activeRuns().find(
+      (r) => r.worktree_path === continueFrom.worktree_path,
+    );
+    if (occupant) {
+      const registry = gitRegisteredBranches(continueFrom.repo_root);
+      if (
+        registry !== null &&
+        registry.get(continueFrom.worktree_path!) === continueFrom.worktree_branch
+      ) {
+        throw new Error(
+          `Run ${shortId(occupant.id)} is working in the checkout this run's branch stands in: ` +
+            `${continueFrom.worktree_branch} is still checked out at ${continueFrom.worktree_path}, ` +
+            "and git will not check one branch out twice. A continuation is not given a checkout of " +
+            `its own while its branch stands in another — wait for ${shortId(occupant.id)} to finish, ` +
+            "then start this run again.",
+        );
+      }
+    }
+  }
 
   // Not allocated for a continuation that already has its slot: allocation is a
   // claim, and claiming a second checkout it will not use would take one out of
