@@ -3192,13 +3192,13 @@ const SLOT_VERDICT_TTL_MS = 5 * 60_000;
  * every admission on a repository with a few dirty slots.
  */
 const globalSlots = globalThis as unknown as {
-  __ufSlotVerdicts?: Map<string, { verdict: "dirty" | "foreign"; at: number }>;
+  __ufSlotVerdicts?: Map<string, { verdict: "dirty" | "foreign" | "held"; at: number }>;
 };
-const slotVerdicts: Map<string, { verdict: "dirty" | "foreign"; at: number }> =
+const slotVerdicts: Map<string, { verdict: "dirty" | "foreign" | "held"; at: number }> =
   globalSlots.__ufSlotVerdicts ?? (globalSlots.__ufSlotVerdicts = new Map());
 
 /** A remembered refusal, or null when there is none worth believing. */
-function recentSlotVerdict(slotPath: string, now: number): "dirty" | "foreign" | null {
+function recentSlotVerdict(slotPath: string, now: number): "dirty" | "foreign" | "held" | null {
   const seen = slotVerdicts.get(slotPath);
   if (!seen) return null;
   if (now - seen.at > SLOT_VERDICT_TTL_MS) {
@@ -3400,9 +3400,8 @@ async function ensureWorktree(run: RunRow, repoRoot: string): Promise<string> {
   // reason. See `repoLock.ts` for what this claims and what it does not.
   const registered = await withRepoAdmin(repoRoot, async () => {
     await git(repoRoot, ["worktree", "prune"]);
-    return registeredCheckouts(
-      (await git(repoRoot, ["worktree", "list", "--porcelain"])).stdout,
-    );
+    const listing = await git(repoRoot, ["worktree", "list", "--porcelain"]);
+    return registeredCheckouts(listing.stdout);
   });
 
   // The slot's own leaf, as `prepareWorktreeStore` checks the store's, and
@@ -4861,6 +4860,14 @@ export interface SlotCensus {
   /** A checkout of a different repository sharing the store. */
   foreign: number;
   /**
+   * Registered with git — a checkout git still holds, under any branch.
+   * Its own count rather than folded into `foreign`, because the remedy is
+   * the registration's: purge or delete the branch and its checkout, or wait
+   * for whoever holds it, not remove a directory that belongs to somebody
+   * else.
+   */
+  heldBranches?: number;
+  /**
    * A symbolic link standing at the slot's path, dangling or not.
    *
    * Optional for `unexamined`'s reason: absent, or zero, means none was seen,
@@ -4898,9 +4905,25 @@ type SlotAllocation = { slot: string } | { slot: null; census: SlotCensus };
  *
  *  1. A slot an active run holds is skipped from SQLite, as it always was.
  *  2. A slot an earlier admission found unusable is skipped from the memo.
- *  3. A slot that is not on disk yet cannot be dirty and cannot belong to
- *     another repository, so a `stat` settles it outright.
+ *  3. A slot that is not on disk yet cannot be dirty, cannot belong to
+ *     another repository, and cannot be registered with a branch, so a
+ *     `stat` settles it outright.
  *  4. Only what is left is put to git, and only until the probe budget runs out.
+ *
+ * The registry listing is read once per admission, lazily and only when a
+ * probe is about to be spent — the memo-only and stat-only paths stay
+ * subprocess-free. What it answers is whether a slot that is on disk is
+ * *registered* with git under the branch this admission will put there. It is
+ * the check the 2026-12-06 RbbOverlays night was missing: every checkout git
+ * still holds keeps its branch, so a slot whose registration names a different
+ * branch fails the run at `worktree add` — "already checked out" for a
+ * continuation, "already exists" for a fresh one — deterministically, on every
+ * retry, because nothing in SQLite or in the slot probes sees the
+ * registration. A branch no run of this app ever minted (the operator's own
+ * checkout, a hand-made worktree) is the one exemption, and the exemption
+ * exists because the failure it would otherwise cause is the failure this whole
+ * check removes: `git worktree add` into a directory git already holds *always*
+ * fails, whatever branch it names.
  *
  * Past the budget the walk carries on looking for a slot of kind 3 — a number
  * nothing has ever used, which is free by construction — and gives up rather
@@ -4913,7 +4936,18 @@ type SlotAllocation = { slot: string } | { slot: null; census: SlotCensus };
  * then skips for nothing — so the census counts those four separately from the
  * ones it never looked at, because the sentence has to say which it is.
  */
-function allocateSlotPath(repoRoot: string): SlotAllocation {
+export function allocateSlotPath(
+  repoRoot: string,
+  intended: {
+    /**
+     * The predecessor's own checkout, for a continuation. The one slot the
+     * registration check must not skip: a registration there *is* the
+     * hand-over, and `ensureWorktree` adopts it. Null when there is none — a
+     * fresh run, or a continuation whose predecessor's slot is held or gone.
+     */
+    exemptSlot: string | null;
+  },
+): SlotAllocation {
   const store = worktreeStore(repoRoot);
   if (!store) {
     return {
@@ -4943,6 +4977,7 @@ function allocateSlotPath(repoRoot: string): SlotAllocation {
     heldByRuns: 0,
     dirty: 0,
     foreign: 0,
+    heldBranches: 0,
     linked: 0,
     unexamined: 0,
     store,
@@ -4953,6 +4988,11 @@ function allocateSlotPath(repoRoot: string): SlotAllocation {
   // Asked for at most once per admission, and only when a candidate has already
   // come back clean. `undefined` is "not asked yet"; `null` is git's own answer.
   let ownGitDir: string | null | undefined;
+  // `undefined` is "not read yet"; `null` is a listing git would not give, and
+  // a walk that cannot read the registry settles the registration question
+  // from what SQLite and the probes answer, exactly as it did before this
+  // check existed.
+  let registry: Map<string, string | null> | null | undefined;
 
   for (let slot = 1; slot <= MAX_WORKTREE_SLOTS; slot++) {
     const candidate = path.join(store, `${slug}-${slot}`);
@@ -4969,6 +5009,7 @@ function allocateSlotPath(repoRoot: string): SlotAllocation {
     const remembered = recentSlotVerdict(candidate, now);
     if (remembered) {
       if (remembered === "dirty") census.dirty++;
+      else if (remembered === "held") census.heldBranches = (census.heldBranches ?? 0) + 1;
       else census.foreign++;
       continue;
     }
@@ -5015,6 +5056,30 @@ function allocateSlotPath(repoRoot: string): SlotAllocation {
       census.dirty++;
       continue;
     }
+    // The registration question, after the two above: a dirty slot is skipped
+    // for the cheaper reason regardless of what it is registered with, and the
+    // listing is only paid for by slots that would otherwise be handed out.
+    //
+    // A slot git holds is never handed out — except the predecessor's own, the
+    // one slot a continuation inherits, whose registration *is* the hand-over
+    // and which `ensureWorktree` adopts. The holder's branch is never the
+    // reason: a fresh run's branch is minted from the slot number and can never
+    // be what the slot holds, and a clean registered slot is still *reusable*
+    // — `ensureWorktree` re-branches it in place — it is only not allocatable.
+    // What the 2026-12-06 RbbOverlays night showed is that handing one out
+    // fails the run at `worktree add` either way: "already checked out" when
+    // the branch differs, "already exists" when it does not (`uf-local-bench-
+    // winnow`'s two), because git refuses the registration before it reads the
+    // branch at all. A registration with nothing on disk — git's lock outliving
+    // the directory — is the `registered.has` case `ensureWorktree` refuses by
+    // name, and the walk leaves it alone: it is not this walk's to judge, and
+    // the refusal is the sentence that tells the operator what to run.
+    if (registry === undefined) registry = gitRegisteredBranches(repoRoot);
+    if (registry !== null && registry.has(candidate) && candidate !== intended.exemptSlot) {
+      slotVerdicts.set(candidate, { verdict: "held", at: now });
+      census.heldBranches = (census.heldBranches ?? 0) + 1;
+      continue;
+    }
     // And skip a checkout of a *different* repository, which neither test above
     // can see — it is clean, and nothing holds it — but which `worktree add`
     // refuses outright. Returning it would mean a run that fails at setup with
@@ -5028,6 +5093,38 @@ function allocateSlotPath(repoRoot: string): SlotAllocation {
     return { slot: candidate };
   }
   return { slot: null, census };
+}
+
+/**
+ * Every checkout git has registered in `repoRoot`, keyed by its path, valued
+ * with the branch it holds — null for a detached HEAD.
+ *
+ * One listing per admission, read lazily and only when a probe is about to be
+ * spent, so the memo-only and stat-only paths stay subprocess-free. A listing
+ * git will not give is `null`, and the walk then settles branch questions from
+ * what SQLite and the probes answer, exactly as it did before this check
+ * existed: the registry is the difference between a run that fails at setup on
+ * a slot whose registration contradicts the plan and one that never sees it,
+ * and refusing the admission over an unreadable listing would turn a missing
+ * check back into a run failure.
+ */
+function gitRegisteredBranches(repoRoot: string): Map<string, string | null> | null {
+  const out = gitSync(repoRoot, ["worktree", "list", "--porcelain"]);
+  if (!out.ok) return null;
+  const map = new Map<string, string | null>();
+  let current: string | null = null;
+  for (const line of out.stdout.split("\n")) {
+    if (line.startsWith("worktree ")) {
+      current = line.slice("worktree ".length);
+      map.set(current, null);
+    } else if (line.startsWith("branch ") && current !== null) {
+      // `refs/heads/<branch>`; anything else (a detached `branch (detached
+      // HEAD)` shape never appears here — porcelain says `detached` alone) is
+      // left as the full name rather than guessed at.
+      map.set(current, line.slice("branch refs/heads/".length));
+    }
+  }
+  return map;
 }
 
 /**
@@ -5067,6 +5164,11 @@ function slotExhaustionRefusal(repoRoot: string, census: SlotCensus | null): str
         census.dirty > 0 ? `${census.dirty} still holding uncommitted work` : null,
         census.foreign > 0
           ? `${census.foreign} belonging to another repository`
+          : null,
+        census.heldBranches
+          ? `${census.heldBranches} git still holds as ${
+              census.heldBranches === 1 ? "a checkout" : "checkouts"
+            } of ${census.heldBranches === 1 ? "it" : "them"}`
           : null,
         // Its own cause, because the remedy is its own: nothing in a link is
         // anybody's work, and the operator deletes the link, not a checkout.
@@ -5151,8 +5253,20 @@ function planWorkspace(
   // Not allocated for a continuation that already has its slot: allocation is a
   // claim, and claiming a second checkout it will not use would take one out of
   // circulation for every other run on the repository.
+  //
+  // The predecessor's path rides along as the one slot the walk must not skip
+  // for being registered: a registration there *is* the hand-over,
+  // `ensureWorktree` adopts it, and skipping it would turn a carried branch
+  // into a refusal. Every other slot git holds is skipped whatever branch it
+  // names — `worktree add` refuses the registration before it reads the
+  // branch, so handing one out fails the run at setup either way (the
+  // 2026-12-06 RbbOverlays night; board task `4b562b60`).
   const allocation =
-    repoRoot && !inheritedSlot ? allocateSlotPath(repoRoot) : null;
+    repoRoot && !inheritedSlot
+      ? allocateSlotPath(repoRoot, {
+          exemptSlot: continueFrom?.worktree_path ?? null,
+        })
+      : null;
 
   const plan = resolveIsolation({
     runId: id,

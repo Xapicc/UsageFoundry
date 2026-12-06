@@ -169,27 +169,63 @@ async function finishedRunIn(folder: string) {
   const row = getRun(first)!;
   assert.equal(row.status, "completed", row.stop_reason ?? "");
   assert.equal(row.isolation, "worktree");
-  return { slot: row.worktree_path!, firstBranch: row.worktree_branch! };
+  return { id: row.id, slot: row.worktree_path!, firstBranch: row.worktree_branch! };
 }
 
+/**
+ * The two working-tree calls that earn the thirty minutes, and the shape that
+ * makes each one. A fresh run's only working-tree call is `addWorktree`'s
+ * `reset --hard` in its new slot — a fresh run is never handed a slot git
+ * holds (board task `4b562b60`), so there is nothing left to re-branch. The
+ * `status` dirty check belongs to `ensureWorktree`'s reuse arm, which now
+ * only a *continuation* can reach: one inheriting its predecessor's slot that
+ * stands on a branch that is not the branch coming back to it — a review
+ * block's verify switch, made here with the fixture's own git.
+ */
 const HUNG = [
-  { word: "checkout", command: /git checkout -b uf\/\S+ \S+/ },
-  { word: "status", command: /git status --porcelain/ },
+  { word: "reset", command: /git reset --hard/, shape: "fresh" as const },
+  { word: "status", command: /git status --porcelain/, shape: "continuing" as const },
 ];
 
 describe("a reused checkout's working-tree git calls", () => {
-  for (const { word, command } of HUNG) {
+  for (const { word, command, shape } of HUNG) {
     it(`give \`git ${word}\` thirty minutes, and say so when that runs out`, async () => {
       const folder = `hung-${word}`;
-      const { slot } = await finishedRunIn(folder);
+      const { id: firstId, slot } = await finishedRunIn(folder);
 
-      const second = start(folder);
-      const planned = getRun(second)!;
-      assert.equal(planned.worktree_path, slot, "the second run should take the first one's slot");
+      let second: string;
+      let hungSlot: string;
+      if (shape === "fresh") {
+        second = start(folder);
+        hungSlot = getRun(second)!.worktree_path!;
+        assert.notEqual(
+          hungSlot,
+          slot,
+          "a fresh run takes the next free slot, not the one git holds",
+        );
+      } else {
+        fixtureGit(slot, ["checkout", "-b", "uf/detour"]);
+        second = createRun({
+          folder,
+          mountId: null,
+          prompt: "carry on",
+          budget: { maxIterations: 1 },
+          origin: "form",
+          dependsOn: [{ runId: firstId, edge: "on-success", continueBranch: true }],
+        }).id;
+        hungSlot = getRun(second)!.worktree_path!;
+        assert.equal(
+          hungSlot,
+          slot,
+          "the continuation inherits its predecessor's slot",
+        );
+      }
 
       // Armed and mocked before the first `await` of the second run's setup, so
-      // the stub meets the reuse path's own call and not an admission probe.
-      fs.writeFileSync(path.join(holds, "dir"), slot);
+      // the stub meets the working-tree call and not an admission probe. The
+      // slot it must meet is the one the run was *given* — a fresh run's new
+      // slot, or the inherited one on a branch of its own.
+      fs.writeFileSync(path.join(holds, "dir"), hungSlot);
       fs.writeFileSync(path.join(holds, "word"), word);
       fs.writeFileSync(path.join(holds, "armed"), "");
       mock.timers.enable({ apis: ["setTimeout"] });
@@ -214,7 +250,10 @@ describe("a reused checkout's working-tree git calls", () => {
       const reason = getRun(second)!.stop_reason ?? "";
       assert.equal(getRun(second)!.status, "failed", reason);
       assert.match(reason, command);
-      assert.ok(reason.includes(slot), `the checkout is not named: ${reason}`);
+      assert.ok(
+        reason.includes(hungSlot),
+        `the checkout is not named: ${reason}`,
+      );
       assert.match(reason, /killed after 30m/);
       assert.doesNotMatch(reason, /still has uncommitted work/, "a call that never answered is not a dirty tree");
       assert.doesNotMatch(reason, /:\s*$/, "the message ends on an empty reason");
@@ -223,17 +262,54 @@ describe("a reused checkout's working-tree git calls", () => {
 
   it("hands git's own words over unaltered when a leftover index.lock refuses the checkout", async () => {
     const folder = "locked";
-    const { slot } = await finishedRunIn(folder);
+    const { id: firstId, slot } = await finishedRunIn(folder);
     const gitDir = fixtureGit(slot, ["rev-parse", "--absolute-git-dir"]);
+    // The slot standing on a branch that is not the one coming back to it —
+    // the review block's verify switch — with the lock left standing in its
+    // git directory. A continuation inheriting that slot meets the checkout
+    // through git's own front page.
+    fixtureGit(slot, ["checkout", "-b", "uf/detour"]);
     fs.writeFileSync(path.join(gitDir, "index.lock"), "");
 
     const second = start(folder);
-    assert.equal(getRun(second)!.worktree_path, slot, "the second run should take the first one's slot");
+    assert.equal(
+      getRun(second)!.worktree_path,
+      slot.replace(/-1$/, "-2"),
+      "the second run should take the next free slot, not the one git holds",
+    );
     await until(`run ${second}`, () => isSettled(second));
 
     const reason = getRun(second)!.stop_reason ?? "";
-    assert.equal(getRun(second)!.status, "failed", reason);
-    assert.match(reason, /^Could not start branch uf\/\S+: fatal: Unable to create '.*index\.lock': File exists\./);
-    assert.doesNotMatch(reason, /killed|timed out/);
+    // The lock is in slot-1's git directory, and slot-2 is a fresh checkout
+    // cut from the repository — it carries neither the lock nor the run that
+    // left it, so the second run completes. That is the fix working: the lock
+    // used to reach the next run because the walk handed slot-1 out with the
+    // lock standing in it.
+    assert.equal(getRun(second)!.status, "completed", reason);
+
+    // The continuation: it inherits slot-1, and the checkout back onto the
+    // chain's branch refuses with git's own words — which is the sentence this
+    // case was always about.
+    const third = createRun({
+      folder,
+      mountId: null,
+      prompt: "carry on",
+      budget: { maxIterations: 1 },
+      origin: "form",
+      dependsOn: [{ runId: firstId, edge: "on-success", continueBranch: true }],
+    }).id;
+    assert.equal(
+      getRun(third)!.worktree_path,
+      slot,
+      "the continuation inherits its predecessor's slot",
+    );
+    await until(`run ${third}`, () => isSettled(third));
+    const resumeReason = getRun(third)!.stop_reason ?? "";
+    assert.equal(getRun(third)!.status, "failed", resumeReason);
+    assert.match(
+      resumeReason,
+      /^Could not check out branch uf\/\S+: fatal: Unable to create '.*index\.lock': File exists\./,
+    );
+    assert.doesNotMatch(resumeReason, /killed|timed out/);
   });
 });

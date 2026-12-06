@@ -879,63 +879,68 @@ describe("a link planted at a run's slot while `addWorktree` makes its checkout"
     return done;
   }
 
-  for (const kind of ["fresh", "continuing"] as const) {
-    it(`runs no git through a link planted as a reused checkout's status exits, for a ${kind} run`, async () => {
-      const folder = `reuse-${kind}-link`;
-      const repo = makeRepo(path.join(tmp, "workspace", folder));
-      saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: false });
-      const first = await completedAndFreed(folder);
-      // A continuation inherits its predecessor's slot, so a fresh run is put
-      // through it first: the slot is then on that run's branch, not the
-      // chain's, which is what sends the continuation down the reuse arm.
-      const before = kind === "fresh" ? first : await completedAndFreed(folder);
-      assert.equal(before.worktree_path, first.worktree_path, "the second run should take the first one's slot");
-      const agentsBefore = spawned.filter((child) => child.who === "claude").length;
+  // The reuse arm's status window belongs to continuations alone now: a fresh
+  // run is never handed a slot git holds (board task `4b562b60`), and a
+  // continuation inheriting its predecessor's slot adopts it without a checkout
+  // when the slot stands on the branch coming back to it. The run that meets
+  // the arm's `status` is the one whose inherited checkout has since been
+  // switched to another branch — a review block's verify switch, made here
+  // with the fixture's own git rather than a middle run's re-branch, which the
+  // walk no longer hands out.
+  it("runs no git through a link planted as a reused checkout's status exits", async () => {
+    const folder = "reuse-continuing-link";
+    const repo = makeRepo(path.join(tmp, "workspace", folder));
+    saveSettings({ maxConcurrentRuns: 4, tokenEconomizer: false });
+    const first = await completedAndFreed(folder);
+    const slot = first.worktree_path!;
+    const slotBranch = "uf/switched-elsewhere";
+    sh(slot, "checkout", "-b", slotBranch);
+    const agentsBefore = spawned.filter((child) => child.who === "claude").length;
 
-      let slot = "";
-      const watch = watchGit((args, cwd) =>
-        slot !== "" && cwd === slot && args.includes("status") && args.includes("--porcelain") ? slot : null,
+    let watched = "";
+    const watch = watchGit((args, cwd) =>
+      watched !== "" && cwd === watched && args.includes("status") && args.includes("--porcelain")
+        ? watched
+        : null,
+    );
+    try {
+      const id = orchestrator.createRun({
+        folder,
+        mountId: null,
+        prompt: "carry on",
+        budget: { maxIterations: 1 },
+        origin: "form",
+        isolate: true,
+        dependsOn: [{ runId: first.id, edge: "on-success" as const, continueBranch: true }],
+      }).id;
+      const created = orchestrator.getRun(id)!;
+      watched = created.worktree_path!;
+      assert.equal(
+        watched,
+        slot,
+        "the continuation inherits its predecessor's slot",
       );
-      try {
-        const id = orchestrator.createRun({
-          folder,
-          mountId: null,
-          prompt: kind === "fresh" ? "write a note" : "carry on",
-          budget: { maxIterations: 1 },
-          origin: "form",
-          isolate: true,
-          ...(kind === "continuing"
-            ? { dependsOn: [{ runId: first.id, edge: "on-success" as const, continueBranch: true }] }
-            : {}),
-        }).id;
-        const created = orchestrator.getRun(id)!;
-        slot = created.worktree_path!;
-        assert.equal(slot, first.worktree_path, "the run should be admitted to the freed slot");
-        const branch = created.worktree_branch!;
-        assert.notEqual(branch, before.worktree_branch);
-        const run = await settled(id);
+      const branch = created.worktree_branch!;
+      assert.equal(branch, first.worktree_branch, "a continuation carries the chain's branch");
+      const run = await settled(id);
 
-        assert.ok(watch.state.planted, "the link was never planted, so the window was not exercised");
-        const { plant, before: files } = watch.state.planted;
-        assert.ok(fs.lstatSync(slot).isSymbolicLink(), "the fixture's link is gone");
-        assert.deepEqual(watch.state.through, [], "git ran through the link after it was planted");
-        assert.deepEqual(tree(plant.target), files, "something was written in the link's target");
-        assert.equal(run.status, "failed");
-        const refusal =
-          `Refusing to reuse the checkout at ${slot} for branch ${branch}: the checkout at ${slot} is no ` +
-          "longer a directory in its checkout store";
-        assert.ok(run.stop_reason?.startsWith(refusal), `stop reason: ${run.stop_reason}`);
-        assert.equal(run.iterations, 0, "a cycle that was never spawned was charged");
-        assert.equal(spawned.filter((child) => child.who === "claude").length, agentsBefore, "a work cycle was spawned");
-        // The checkout the link names is still on the branch the slot was on.
-        assert.equal(sh(plant.target, "rev-parse", "--abbrev-ref", "HEAD"), before.worktree_branch);
-        assert.ok(registration(repo, slot).includes(`branch refs/heads/${before.worktree_branch}`));
-        if (kind === "fresh") {
-          assert.throws(() => sh(repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`), "the branch was made");
-        }
-      } finally {
-        watch.restore();
-      }
-    });
-  }
+      assert.ok(watch.state.planted, "the link was never planted, so the window was not exercised");
+      const { plant, before: files } = watch.state.planted;
+      assert.ok(fs.lstatSync(slot).isSymbolicLink(), "the fixture's link is gone");
+      assert.deepEqual(watch.state.through, [], "git ran through the link after it was planted");
+      assert.deepEqual(tree(plant.target), files, "something was written in the link's target");
+      assert.equal(run.status, "failed");
+      const refusal =
+        `Refusing to reuse the checkout at ${slot} for branch ${branch}: the checkout at ${slot} is no ` +
+        "longer a directory in its checkout store";
+      assert.ok(run.stop_reason?.startsWith(refusal), `stop reason: ${run.stop_reason}`);
+      assert.equal(run.iterations, 0, "a cycle that was never spawned was charged");
+      assert.equal(spawned.filter((child) => child.who === "claude").length, agentsBefore, "a work cycle was spawned");
+      // The checkout the link names is still on the branch the slot was switched to.
+      assert.equal(sh(plant.target, "rev-parse", "--abbrev-ref", "HEAD"), slotBranch);
+      assert.ok(registration(repo, slot).includes(`branch refs/heads/${slotBranch}`));
+    } finally {
+      watch.restore();
+    }
+  });
 });

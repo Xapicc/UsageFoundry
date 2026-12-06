@@ -12,6 +12,7 @@ This file is an index. Each line below is the lead claim of one paragraph, and t
 - One writing run per folder subtree, unless the run is isolated. (was line 8)
 - The folder claim is a synchronous check-then-insert. (was line 10)
 - …so what that one turn is allowed to contain is bounded by a constant, not by a repository's history. (was line 12)
+- A slot git still holds is never handed out — except the one a continuation inherits. (added 2026-12-06, board task `4b562b60`)
 - A repository's worktree registry is a third claim, and it is the one that waits. (was line 24)
 
 ## [Data-dir ownership, the server lock and schema faults](concurrency-and-ownership/server-lock.md)

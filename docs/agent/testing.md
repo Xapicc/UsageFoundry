@@ -42,6 +42,7 @@ Twenty-one are renderings rather than functions — every `*.test.tsx` in the tr
 | `checkoutGitClock.test.ts` |  |
 | `cutOffCheckout.test.ts` | [cycle] |
 | `mountRootIsolation.test.ts` |  |
+| `slotHeldBranch.test.ts` |  |
 | `slotLeafLink.test.ts` |  |
 | `slotLinkAfterCycle.test.ts` | [slot-links], [land-verify], [link-rechecks] |
 | `slotProbes.test.ts` |  |
