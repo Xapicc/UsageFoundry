@@ -95,3 +95,4 @@ The paragraphs themselves live in `docs/agent/chat/`, one topic file per heading
 
 - `GET /api/chat` answers two different questions, and which one is decided by whether it was given a parameter at all.
 - The poll asks for the messages it does not have, and that is the only half of the thread a cursor may be right about.
+- The operator's own words are drawn when they press Enter, not when the send answers.

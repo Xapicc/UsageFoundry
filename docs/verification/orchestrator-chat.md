@@ -150,6 +150,18 @@
 
 ## Not yet verified by hand
 
+- **The optimistic draw of a sent message has not been driven in a browser,
+  2026-12-11.** `retirePendingSend` is unit-tested on
+  `chatThread.test.ts`'s grounds and the typecheck is green, but the three
+  call sites in `ChatPanel` — the copy drawn on send, `send` clearing it on
+  every ending, `load` retiring it through the ref mirror on a whole-thread
+  answer — have only been read. Settle it: with a large enough transcript
+  history that the send visibly waits, press Enter and read that the message is
+  at the foot of the thread before the answer lands; then send once, navigate
+  away and back mid-send, and read that the message appears exactly once when
+  the answer draws; then force a refusal (send while a turn is in flight) and
+  read that no copy is drawn and the composer still holds the words.
+
 - **No live chat turn has filed a template rewrite, 2026-12-03.** The tool's
   reply says nothing changes until the operator approves, and the system
   prompt tells the chat never to say a rewrite is done; whether a real model

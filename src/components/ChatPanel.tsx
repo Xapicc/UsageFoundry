@@ -23,9 +23,11 @@ import {
   failedTurnEnding,
   hasLeftThread,
   mergeMessages,
+  retirePendingSend,
   taskPreview,
   threadItems,
   turnStartInstant,
+  type PendingSend,
 } from "@/lib/chatThread";
 import { startPoll } from "@/lib/poll";
 import {
@@ -506,6 +508,22 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
   const [answerError, setAnswerError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /**
+   * The message a send put on the thread before the server confirmed it.
+   *
+   * Kept apart from `chat.messages` rather than appended to it, so it cannot
+   * reach the poll cursor or `mergeMessages` — see `PendingSend`. The ref
+   * mirror exists because `load` reads it: `load` is a callback of no
+   * dependencies on purpose, and a whole-thread answer landing while a send is
+   * out has to retire the optimistic copy through the mirror rather than close
+   * over a state that is stale by one render.
+   */
+  const [pendingSend, setPendingSendState] = useState<PendingSend | null>(null);
+  const pendingSendRef = useRef<PendingSend | null>(null);
+  const setPendingSend = useCallback((next: PendingSend | null) => {
+    pendingSendRef.current = next;
+    setPendingSendState(next);
+  }, []);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [side, setSide] = useState<SideTab>("proposals");
   const [atBottom, setAtBottom] = useState(true);
@@ -604,6 +622,19 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
   // lists are: it is a projection of the poll's answer, and a copy would be one
   // more thing that can disagree with what the server just said.
   const items = threadItems(chat?.messages ?? [], questions);
+  // The optimistic copy draws only on the thread it was sent to, so a send
+  // whose answer lands after the operator has moved on draws nothing here —
+  // the same rule `drawAnswer`'s `hasLeftThread` guard applies from the other
+  // side. Derived per render, and the reference is stable while `pendingSend`
+  // is, which is what the scroll effect below keys on.
+  const pendingHere =
+    pendingSend !== null && pendingSend.chatId === chatId ? pendingSend : null;
+  // Grouped under a last message of the same speaker, as the transcript map
+  // groups: the copy continues the operator's own utterance when their last
+  // message is the last thing on the thread.
+  const lastItem = items[items.length - 1];
+  const pendingGrouped =
+    lastItem?.kind === "message" && lastItem.message.role === "user";
 
   /**
    * Neither failure may be dropped. A poll that returns early leaves the last
@@ -655,6 +686,11 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
       }
       const answered = data.chat;
       if (answered.id === linked.current) linked.current = null;
+      // A whole-thread answer of the thread a send is optimistic about retires
+      // the optimistic copy — the server's thread is authoritative from here on,
+      // and the copy drawn beside it is the operator's words twice. Read off the
+      // ref because this callback has no dependencies; see `pendingSend`.
+      if (retirePendingSend(pendingSendRef.current, answered)) setPendingSend(null);
       setChat((prev) => {
         // Appended rather than replaced when the answer is a tail, and only
         // onto the thread it is a tail *of*.
@@ -878,6 +914,15 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
     if (thinking && atBottomRef.current) scrollToLatest(false);
   }, [thinking, scrollToLatest]);
 
+  // The optimistic copy follows a reader who was already at the bottom, on the
+  // waiting row's rule — and has to: the send's POST can take many seconds, and
+  // a reader left looking at the old foot of the thread has no way to tell the
+  // Enter did nothing. `messageCount` does not move for it (the copy is not in
+  // `chat.messages`), so the count effect above never sees this arrival.
+  useEffect(() => {
+    if (pendingHere && atBottomRef.current) scrollToLatest(false);
+  }, [pendingHere, scrollToLatest]);
+
   // A question is content that arrives with no message behind it —
   // `ask_operator` writes the row mid-turn, so the card can land while the
   // thread is still thinking and `messageCount` has not moved. Same rule as the
@@ -983,8 +1028,29 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
     if (!message || !chatId || busy || thinking) return;
     setBusy(true);
     setSendError(null);
+    // The words go on the thread now, not when the POST answers: the route does
+    // not answer until `sendChatMessage` is past `assistRefusal`, and on a large
+    // history that guard can take many seconds — the operator's own message was
+    // absent from the page for all of it. The server's copy replaces this one
+    // when the answer draws (`drawAnswer`), and a whole-thread read of this
+    // thread retires it if the operator navigates away and back mid-send.
+    setPendingSend({
+      chatId,
+      message: {
+        id: `pending-${Date.now()}`,
+        ts: Date.now(),
+        seq: 0,
+        role: "user",
+        text: message,
+      },
+    });
     try {
       const result = await chatRequest(`/api/chat/${chatId}/message`, { message });
+      // However the send ended, the optimistic row is spent: on success the
+      // answer below draws the server's thread over it, and on a refusal the
+      // composer's own sentence reports it — a copy of words the server refused
+      // would be a message on a thread that never happened.
+      setPendingSend(null);
       // The draft is cleared on success only, since a failed send that ate the
       // text is a failure the operator cannot retry — and then only of what was
       // sent, read off the draft as it is now rather than as `send` closed over
@@ -1499,12 +1565,13 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
                     <div className="py-10 text-center text-sm text-ink-muted">
                       {pollError ? "The conversation could not be loaded." : "Loading…"}
                     </div>
-                  ) : messageCount === 0 ? (
+                  ) : messageCount === 0 && !pendingHere ? (
                     <div className="px-2 py-10 text-center">
                       <p className="text-sm text-ink">Nothing asked yet</p>
                     </div>
                   ) : (
-                    items.map((item, i) => {
+                    <>
+                    {items.map((item, i) => {
                       if (item.kind === "questions") {
                         return (
                           <AskedQuestions
@@ -1541,7 +1608,23 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
                           }
                         />
                       );
-                    })
+                    })}
+                    {/* The optimistic copy of the send in flight, at the foot
+                        where the composer is — under any question card, the way
+                        `threadItems` puts the operator's next message under the
+                        question it answers. Drawn by the same `Message` the
+                        server's copy will arrive as, so the swap when the answer
+                        replaces the thread is invisible. Grouped under a last
+                        message of the same speaker, as the map above groups. */}
+                    {pendingHere && (
+                      <Message
+                        key={pendingHere.message.id}
+                        message={pendingHere.message}
+                        grouped={pendingGrouped}
+                        systemKind="note"
+                      />
+                    )}
+                    </>
                   )}
 
                   {/* What the turn has said so far, drawn above the spinner

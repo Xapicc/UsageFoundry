@@ -5,10 +5,12 @@ import {
   failedTurnEnding,
   hasLeftThread,
   mergeMessages,
+  retirePendingSend,
   TASK_PREVIEW_CHARS,
   taskPreview,
   threadItems,
   turnStartInstant,
+  type PendingSend,
 } from "./chatThread";
 import type { ChatMessageDTO, ChatQuestionDTO } from "./apiTypes";
 
@@ -272,6 +274,57 @@ test("a send that succeeds leaves text written while it was out", () => {
   // without ever having been sent.
   assert.equal(draftAfterSend("first\n\nsecond", "first"), "first\n\nsecond");
   assert.equal(draftAfterSend("second", "first"), "second");
+});
+
+/**
+ * The optimistic copy of a send, and the one answer that retires it.
+ *
+ * On `draftAfterSend`'s grounds: both decide what the operator sees of a send
+ * during the wait the POST's guard can stretch to many seconds, and both fail
+ * as a page rather than an error. A copy that is never retired draws the
+ * operator's own words twice — which reads as a send that did not go, and the
+ * retry buys a second billed turn for what is already on the thread; one
+ * retired on a tail puts the message back into the wait the copy exists to
+ * cover.
+ */
+function pending(chatId: string): PendingSend {
+  return {
+    chatId,
+    message: { id: "pending-1", ts: 1, seq: 0, role: "user", text: "hi" },
+  };
+}
+
+test("a whole-thread answer of the pending copy's thread retires it", () => {
+  // The server's conversation is authoritative from the answer on; the copy
+  // drawn beside it is the same words a second time.
+  assert.equal(
+    retirePendingSend(pending("a"), { id: "a", messagesFrom: 0 }),
+    true,
+  );
+});
+
+test("a tail answer retires nothing", () => {
+  // The tail does not carry the message the copy stands in for — `sendChatMessage`
+  // appends only after the guard — so retiring on one would put the message
+  // back into the wait the copy exists to cover.
+  assert.equal(
+    retirePendingSend(pending("a"), { id: "a", messagesFrom: 7 }),
+    false,
+  );
+});
+
+test("a whole-thread answer of another thread leaves the copy alone", () => {
+  // The operator navigated away mid-send; the copy is spent when they are back,
+  // by that thread's own whole-thread answer — never by another's.
+  assert.equal(
+    retirePendingSend(pending("a"), { id: "b", messagesFrom: 0 }),
+    false,
+  );
+});
+
+test("nothing pending, or nothing answered, retires nothing", () => {
+  assert.equal(retirePendingSend(null, { id: "a", messagesFrom: 0 }), false);
+  assert.equal(retirePendingSend(pending("a"), null), false);
 });
 
 function note(id: string, ts: number, text: string): ChatMessageDTO {

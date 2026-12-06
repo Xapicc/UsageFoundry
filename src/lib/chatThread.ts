@@ -153,6 +153,52 @@ export function hasLeftThread(opened: string | null, actedOn: string): boolean {
 }
 
 /**
+ * A sent message the server has not confirmed yet, drawn in the thread's place
+ * while the POST is out.
+ *
+ * It exists because the draw used to wait for the whole round trip: the send
+ * route answers only once `sendChatMessage` is past `assistRefusal` — a guard
+ * that may start or join a full transcript aggregation, and with the plan API
+ * enabled may carry an HTTP call of its own — before `appendMessage` runs, so
+ * on a large history the operator's own words were absent from the page for up
+ * to twenty seconds after Enter. The copy is drawn by the transcript's own
+ * `Message`, so it carries `ChatMessageDTO` — but it never enters
+ * `chat.messages`, which is what keeps it out of the poll cursor (taken from
+ * the last held message) and out of `mergeMessages`' overlap filter. `seq` is
+ * therefore never read; `id` needs to be unique among this one row.
+ */
+export interface PendingSend {
+  chatId: string;
+  message: ChatMessageDTO;
+}
+
+/**
+ * Whether a read's answer retires the optimistic copy of a send.
+ *
+ * A whole-thread answer (`messagesFrom` at zero — the same switch
+ * `mergeMessages` reads) is the server's authoritative conversation: when it
+ * is of the pending copy's thread, keeping the optimistic row beside it draws
+ * the operator's message twice, and a transcript that shows their words twice
+ * reads as a send that did not go — the retry buys a second billed turn for
+ * what is already on the thread. A tail answer retires nothing: it does not
+ * carry the message the optimistic row stands in for, because `sendChatMessage`
+ * appends only after the guard, and the gap between Enter and that append is
+ * the whole reason the row exists.
+ *
+ * Pure and unit-tested on `draftAfterSend`'s grounds: one that is never
+ * retired is a duplicated transcript with nothing on the page to say so, and
+ * one retired on a tail would put the message back into the wait the row
+ * exists to cover.
+ */
+export function retirePendingSend(
+  pending: PendingSend | null,
+  answered: { id: string; messagesFrom: number } | null,
+): boolean {
+  if (!pending || !answered) return false;
+  return answered.messagesFrom <= 0 && answered.id === pending.chatId;
+}
+
+/**
  * What the composer holds once a send has succeeded: empty when it still holds
  * the message that went out, and the operator's text untouched when they have
  * written since.
