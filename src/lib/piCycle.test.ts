@@ -893,6 +893,7 @@ describe("preparePiCycleDir", () => {
     assert.equal(dir.mcp, false);
     assert.equal(dir.gateFile, null);
     assert.equal(dir.taskFile, path.join(dir.dir, "uf-task.js"), "a cycle with no gate and no board still gets its prompts back");
+    assert.equal(dir.bashTimeoutFile, path.join(dir.dir, "uf-bash-timeout.js"), "every cycle's Bash calls carry a ceiling");
     // The operator's rules alone, with no notices beside them.
     assert.equal(fs.readFileSync(dir.appendFile!, "utf8").startsWith("Operator memory."), true);
     mod.releasePiCycleDir(dir.dir);

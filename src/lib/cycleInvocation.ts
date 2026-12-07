@@ -2773,6 +2773,8 @@ export interface PiCycleArgs {
   gateFile: string | null;
   /** The task extension in `agentDir` (`piTask.ts`). */
   taskFile: string;
+  /** The Bash-ceiling extension in `agentDir` (`piBashTimeout.ts`), always there. */
+  bashTimeoutFile: string;
   /** Whether `agentDir`'s `mcp.json` names this app's server. */
   mcp: boolean;
   /** mgvault's extension in `agentDir`, or null when its plugin is off (`piMgvault.ts`). */
@@ -2944,6 +2946,7 @@ export function buildPiArgs(opts: Parameters<typeof buildArgs>[0]): string[] {
   if (pi.gateFile) args.push("-e", pi.gateFile);
   // Ahead of mgvault's, which adds to the prompt this one records.
   args.push("-e", pi.taskFile);
+  args.push("-e", pi.bashTimeoutFile);
   const mgvaultFile = pi.mgvaultFile ?? null;
   if (mgvaultFile) args.push("-e", mgvaultFile);
   args.push(...(pi.mcp || mgvaultFile ? ["-e", "builtin:mcp"] : ["--no-mcp"]));

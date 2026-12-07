@@ -7,6 +7,7 @@ import type { PiCycleArgs } from "./cycleInvocation";
 import type { LocalSignIn } from "./localProvider";
 import { MGVAULT_SERVER, piMgvaultExtensionSource, piMgvaultServer } from "./piMgvault";
 import { piTaskExtensionSource } from "./piTask";
+import { piBashTimeoutExtensionSource } from "./piBashTimeout";
 import { childCredentials, chownForChild } from "./privsep";
 import type { ManagedConfinement } from "./sandbox";
 
@@ -979,6 +980,7 @@ export function piCycleArgs(o: {
     appendFile: o.piDir.appendFile,
     gateFile: o.piDir.gateFile,
     taskFile: o.piDir.taskFile,
+    bashTimeoutFile: o.piDir.bashTimeoutFile,
     mcp: o.piDir.mcp,
     mgvaultFile: o.piDir.mgvaultFile,
     extensions: o.extensions,
@@ -1353,6 +1355,8 @@ export interface PiCycleDir {
   gateFile: string | null;
   /** The extension that gives the run's prompts back after a compaction (`piTask.ts`), always there. */
   taskFile: string;
+  /** The extension that puts a default under every agent Bash call (`piBashTimeout.ts`), always there. */
+  bashTimeoutFile: string;
   /** Whether `mcp.json` names this app's server. */
   mcp: boolean;
   /** mgvault's extension, or null when its plugin is off; `mcp.json` names its server exactly when this is set. */
@@ -1408,6 +1412,7 @@ export function preparePiCycleDir(o: {
       put("mcp.json", JSON.stringify(piMcpJson(o.mcpToken, mgvault?.baseUrl ?? null), null, 2));
     }
     const taskFile = put("uf-task.js", piTaskExtensionSource());
+    const bashTimeoutFile = put("uf-bash-timeout.js", piBashTimeoutExtensionSource());
     const mgvaultFile = mgvault === null ? null : put("uf-mgvault.js", piMgvaultExtensionSource(mgvault));
     const appendFile = appended ? put("append-system-prompt.md", appended) : null;
     const gateFile =
@@ -1417,7 +1422,7 @@ export function preparePiCycleDir(o: {
     // Opened to the agent only once every root-owned file is in place, so there
     // is no moment at which a cycle could have created one of those names first.
     fs.chmodSync(dir, 0o1777);
-    return { dir, sessionDir, appendFile, gateFile, taskFile, mcp: o.mcpToken !== null, mgvaultFile };
+    return { dir, sessionDir, appendFile, gateFile, taskFile, bashTimeoutFile, mcp: o.mcpToken !== null, mgvaultFile };
   } catch (err) {
     // The caller has no directory to release yet, and `mcp.json` may be in it.
     fs.rmSync(dir, { recursive: true, force: true });

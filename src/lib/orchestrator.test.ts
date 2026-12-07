@@ -10870,6 +10870,7 @@ describe("buildPiArgs", () => {
     appendFile: "/p/cycles/abc/append-system-prompt.md",
     gateFile: "/p/cycles/abc/uf-gate.js",
     taskFile: "/p/cycles/abc/uf-task.js",
+    bashTimeoutFile: "/p/cycles/abc/uf-bash-timeout.js",
     mcp: true,
   };
   const base = {
@@ -10894,7 +10895,7 @@ describe("buildPiArgs", () => {
       "--session-dir", "/p/sessions",
       "--provider", "uf-local", "--model", "qwen3",
       "--thinking", "medium",
-      "-ne", "-e", "/p/cycles/abc/uf-gate.js", "-e", "/p/cycles/abc/uf-task.js", "-e", "builtin:mcp",
+      "-ne", "-e", "/p/cycles/abc/uf-gate.js", "-e", "/p/cycles/abc/uf-task.js", "-e", "/p/cycles/abc/uf-bash-timeout.js", "-e", "builtin:mcp",
       "-ns", "-np",
       "--tools", "read,bash,edit,write,grep,find,ls,mcp__uf__*",
       "--append-system-prompt", "/p/cycles/abc/append-system-prompt.md",
@@ -10956,7 +10957,7 @@ describe("buildPiArgs", () => {
       const args = buildPiArgs({ ...base, permissionMode: mode, pi: { ...pi, extensions } });
       const loaded = args.slice(args.indexOf("-ne"), args.indexOf("-ns"));
       assert.deepEqual(loaded, [
-        "-ne", "-e", "/p/cycles/abc/uf-gate.js", "-e", "/p/cycles/abc/uf-task.js", "-e", "builtin:mcp",
+        "-ne", "-e", "/p/cycles/abc/uf-gate.js", "-e", "/p/cycles/abc/uf-task.js", "-e", "/p/cycles/abc/uf-bash-timeout.js", "-e", "builtin:mcp",
         "-e", "/var/lib/uf-stacks/pkg/web/lib/node_modules/pi-web", "-e", "/var/lib/uf-stacks/pkg/hooks/ext.ts",
       ]);
       assert.equal(args[args.indexOf("--tools") + 1], "read,bash,edit,write,grep,find,ls,mcp__uf__*,web_search,web_fetch");
