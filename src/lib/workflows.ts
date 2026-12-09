@@ -7810,6 +7810,11 @@ async function driveReviewItem(
       // A review row, as the plain path writes it, so the card and the land gate
       // read the failed tip as the latest word; `checked_by 'command'` keeps it
       // from ever certifying. Nothing awaits from here to the fix run's creation.
+      // The `!open()` is defence in depth, and the reason no case pins it: no
+      // `await` separates it from the last question asked this iteration —
+      // `if (!prepared || !open())` when the branch was just prepared, the
+      // loop's own at the top when `prepared` was carried over — and nothing
+      // between them writes, so a halt cannot land in the gap.
       if (!open()) return;
       recordCheckRejection(failing, verdict, {
         baseSha: evidence.diff.measuredFrom?.commit ?? evidence.diff.base,
