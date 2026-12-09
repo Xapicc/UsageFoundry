@@ -1139,7 +1139,22 @@ describe("stopping a run while it waits for its completion verdict", () => {
     nextChildSaysDone = true;
     // The verdict wait's two-second poll, shortened: it is where the shutdown or
     // the Stop is noticed, and the case waits on its being entered, not a clock.
-    const poll = shortenSleep({ ms: 2_000, calledBy: "validationAtBoundary" });
+    // Its bound is the same count: the check row below never settles, so a wait
+    // that missed the Stop polls on to its ten-minute deadline, and two polls
+    // after the Stop are that, answered now rather than after the ten minutes.
+    let stopped = false;
+    let pollsAfterStop = 0;
+    let missedStop!: () => void;
+    const pollingOn = new Promise<"still polling">((resolve) => {
+      missedStop = () => resolve("still polling");
+    });
+    const poll = shortenSleep({
+      ms: 2_000,
+      calledBy: "validationAtBoundary",
+      onEnter: () => {
+        if (stopped && ++pollsAfterStop >= 2) missedStop();
+      },
+    });
     try {
       const run = createRun({
         folder: "project",
@@ -1163,7 +1178,15 @@ describe("stopping a run while it waits for its completion verdict", () => {
       assert.equal(getRun(run.id)!.status, "running");
 
       assert.equal(stopRun(run.id), "cancelled", "between cycles there is no child to signal");
-      await loop;
+      stopped = true;
+      const first = await Promise.race([loop, pollingOn]);
+      if (first === "still polling") {
+        // Settle the check so the missed wait ends and the failure is reported
+        // now, rather than outlived by a loop polling to its deadline.
+        db().prepare("UPDATE run_reviews SET status='failed' WHERE id = ?").run(`validate-${run.id}`);
+        await loop;
+      }
+      assert.notEqual(first, "still polling", "the verdict wait polled on past the Stop");
 
       const settled = getRun(run.id)!;
       assert.equal(
