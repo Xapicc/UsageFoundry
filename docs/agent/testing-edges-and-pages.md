@@ -228,14 +228,19 @@ Units that are about no test file in the tree:
 | Test file | Also in |
 |---|---|
 | `BranchWork.test.tsx` |  |
-| `CodexWindows.test.tsx` |  |
 | `ContextOccupancy.test.tsx` | [samples] |
 | `InstallSpendCard.test.tsx` |  |
 | `LiveRunFigures.test.tsx` |  |
 | `OpenTasksChart.test.tsx` |  |
 | `RunHandoff.test.tsx` |  |
-| `UsageNotices.test.tsx` |  |
 | `UsagePeriods.test.tsx` | [ui-kit] |
+
+## [Components: the window card, its outlook and the usage notices](testing/components-window-card-and-notices.md)
+
+| Test file | Also in |
+|---|---|
+| `CodexWindows.test.tsx` |  |
+| `UsageNotices.test.tsx` |  |
 | `windowCardNotes.test.ts` |  |
 | `windowOutlook.test.ts` |  |
 
