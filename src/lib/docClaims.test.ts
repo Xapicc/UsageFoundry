@@ -604,12 +604,13 @@ function namesTestFile(text: string, name: string): boolean {
 }
 
 describe("docs/agent/testing's \"Also in\" cells", () => {
-  const pages = [
-    "docs/agent/testing.md",
-    "docs/agent/testing-git-and-landing.md",
-    "docs/agent/testing-edges-and-pages.md",
-    "docs/agent/testing-workflows-and-loops.md",
-  ];
+  // Read off the directory rather than listed, because the fourth page went
+  // unchecked for as long as this was a list nobody remembered to extend.
+  const pages = fs
+    .readdirSync(path.join(root, "docs", "agent"))
+    .filter((name) => /^testing(?:-.+)?\.md$/.test(name))
+    .sort()
+    .map((name) => `docs/agent/${name}`);
   const rowPattern = /^\| `([^`]+)` \| ([^|]*) \|$/;
   const labelPattern = /^\[([^\]]+)\]: (testing\/\S+\.md)$/;
 
