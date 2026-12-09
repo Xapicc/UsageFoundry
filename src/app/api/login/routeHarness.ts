@@ -26,9 +26,11 @@ export let dbMod: typeof import("../../../lib/db");
 
 // `route.ts`'s `uniformDelay` is a flat 400 ms timer on every refusal, and the
 // cases that drive a lockout send ten or more in sequence, which was most of
-// this suite's wall time. No case here asserts the delay itself, so that one
-// timer, and no other of its length, is collapsed to a tick.
-const uniformDelay = shortenSleep({ ms: 400, calledBy: "uniformDelay" }, 0);
+// this suite's wall time. No case asserts the delay's length, so that one
+// timer, and no other of its length, is collapsed to a tick. What the cases do
+// assert is that a refusal waited it out, which `fired` counts: delete the
+// `await` and every refusal still reads as one.
+export const uniformDelay = shortenSleep({ ms: 400, calledBy: "uniformDelay" }, 0);
 
 before(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "uf-login-route-"));

@@ -11,6 +11,7 @@ import {
   sessionToken,
   setCookie,
   TOKEN,
+  uniformDelay,
 } from "./routeHarness";
 
 /**
@@ -195,9 +196,11 @@ test("the cookie is httpOnly and SameSite=Lax", async () => {
 });
 
 test("a wrong token is refused", async () => {
+  const delays = uniformDelay.fired;
   const res = await post("wrong");
   assert.equal(res.status, 401);
   assert.equal(res.headers.get("set-cookie"), null);
+  assert.equal(uniformDelay.fired, delays + 1, "a 401 answered before its uniform delay ran out");
 });
 
 // Not a 400: every caller without the token gets the one answer, and a second
@@ -321,8 +324,10 @@ test("consecutive failures from one source lock it out", async () => {
   // lockout applies to what comes *after* it.
   assert.equal((await post("wrong", { source })).status, 401);
 
+  const delays = uniformDelay.fired;
   const locked = await post("wrong", { source });
   assert.equal(locked.status, 429);
+  assert.equal(uniformDelay.fired, delays + 1, "a 429 answered before its uniform delay ran out");
   assert.ok(Number(locked.headers.get("retry-after")) > 0);
   // Indistinguishable from a wrong token by body — the status is for the
   // operator, who can wait; the body must tell an attacker nothing.
