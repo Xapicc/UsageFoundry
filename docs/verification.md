@@ -59,6 +59,7 @@ measurement under *Verified* and cut the item down to what is still open.
 | Isolation and landing | [isolation-and-landing.md](verification/isolation-and-landing.md) |
 | Isolation and landing | [isolation-and-landing-slot-context.md](verification/isolation-and-landing-slot-context.md): which `CLAUDE.md` and memory files a run in a slot loads from the directories above it |
 | Isolation and landing | [isolation-and-landing-contention.md](verification/isolation-and-landing-contention.md): a land meeting another git process's lock in the operator's checkout, and the retry |
+| Isolation and landing | [isolation-and-landing-worktree-registry.md](verification/isolation-and-landing-worktree-registry.md): what a cycle's sandbox makes git see of sibling slots, and which commands drop their registration |
 | Isolation and landing | [commit-trailers.md](verification/commit-trailers.md): the trailers a run's commits carry, and what git does with the messages they ride on |
 | Git and review | [git-and-review.md](verification/git-and-review.md) |
 | Git and review | [git-and-review-repository-config.md](verification/git-and-review-repository-config.md) — what a repository's own configuration, hooks and filters can make this app's git run |
