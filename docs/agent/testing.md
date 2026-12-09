@@ -363,7 +363,11 @@ Stream parsers and the outbound webhook, the live page, the model decider, the l
 |---|---|
 | `importCycles.test.ts` |  |
 
-## [Test harnesses: which tests open a database, and how this page is checked](testing/test-harnesses.md)
+## [Test harnesses: which tests open a database](testing/test-harnesses.md)
+
+Which test files open the database and why each is its own file, and why a slow file is split. The tests it names are listed under their own sections.
+
+## [Doc claims: the documents held against the tree](testing/doc-claims.md)
 
 | Test file | Also in |
 |---|---|
