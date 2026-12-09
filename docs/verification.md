@@ -33,6 +33,7 @@ measurement under *Verified* and cut the item down to what is still open.
 | Area | File |
 |---|---|
 | Metering and cost | [metering-and-cost.md](verification/metering-and-cost.md) |
+| Metering and cost | [metering-and-cost-pricing.md](verification/metering-and-cost-pricing.md) — model rates, their cutovers and model-id canonicalisation |
 | Metering and cost | [metering-and-cost-run-spend.md](verification/metering-and-cost-run-spend.md) — a cycle's spend, resumed sessions and the per-repository readout |
 | Budgets and guards | [budgets-and-guards.md](verification/budgets-and-guards.md) |
 | Run lifecycle | [run-lifecycle.md](verification/run-lifecycle.md) |
