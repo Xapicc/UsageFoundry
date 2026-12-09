@@ -119,6 +119,13 @@ interface Applier {
     stack: { piExtensions: { path: string; tools: string[] }[] },
     context: { name: string; root: string },
   ): { ok: true; located: { path: string; tools: string[] }[] } | { ok: false; detail: string };
+  unpackZip(archivePath: string, pkg: string, timeoutMs: number): { ok: boolean; stderr: string };
+  applyPackageStep(
+    step: ParsedStep,
+    context: { name: string; arch: string; root: string; deadline: number },
+    stack: { piExtensions: { path: string; tools: string[] }[] },
+  ): { ok: boolean; detail: string; stderr: string };
+  TOOLS: Record<string, string>;
 }
 
 /**
@@ -804,6 +811,110 @@ describe("locatePiExtensions — what the install left, resolved inside {pkg}", 
     assert.match(detail("lib/node_modules/absent"), /not in what the install left/);
     assert.match(detail("escape"), /resolves outside \{pkg\}/);
     assert.match(detail("README.md"), /neither a directory nor a JavaScript or TypeScript file/);
+  });
+});
+
+/**
+ * A zip's mode bits, which `python3 -m zipfile -e` dropped: the `bin` chmod
+ * rescued the files a stack links and nothing else, so a helper an archive
+ * ships executable — Chrome's `chrome_crashpad_handler` — installed green and
+ * failed every launch on `Permission denied` (board task `6e36cbb4`). The
+ * fixture is written by the image's own Python, because Node has no zip writer
+ * and the applier already depends on that interpreter at that path.
+ */
+describe("unpackZip — the modes a zip recorded, masked", () => {
+  it("extracts an entry stored at 0755 executable, and strips setuid and group write", () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "uf-stacks-zip-"));
+    try {
+      const archive = path.join(scratch, "fixture.zip");
+      const entries: [string, number][] = [
+        ["tool/helper", 0o100755],
+        ["tool/data.txt", 0o100644],
+        ["tool/setuid", 0o104775],
+        ["tool/link", 0o120777],
+      ];
+      const writer = [
+        "import sys, zipfile",
+        "with zipfile.ZipFile(sys.argv[1], 'w') as z:",
+        ...entries.map(
+          ([name, mode]) =>
+            `    i = zipfile.ZipInfo(${JSON.stringify(name)}); i.create_system = 3; i.external_attr = ${mode} << 16; z.writestr(i, 'x')`,
+        ),
+      ].join("\n");
+      const written = spawnSync("/usr/bin/python3", ["-I", "-c", writer, archive], { encoding: "utf8" });
+      assert.equal(written.status, 0, written.stderr);
+
+      const pkg = path.join(scratch, "pkg");
+      fs.mkdirSync(pkg);
+      const result = applier.unpackZip(archive, pkg, 30_000);
+      assert.equal(result.ok, true, result.stderr);
+      const mode = (name: string) => (fs.statSync(path.join(pkg, name)).mode & 0o7777).toString(8);
+      assert.equal(mode("tool/helper"), "755");
+      assert.equal(mode("tool/data.txt"), "644");
+      assert.equal(mode("tool/setuid"), "755");
+      // `extract` writes a symlink entry as a file holding its target; it must
+      // not take the link's 0777.
+      assert.equal(mode("tool/link"), "644");
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * A Pi package declares Pi's own packages as peers, as Pi's packages.md asks,
+ * and npm installs peers: an `npm-global` step left a second copy of Pi in
+ * `{pkg}`, 171 MB of it, and could not install at all offline (board task
+ * `09390eb5`). The package is packed here and the registry pointed at a closed
+ * port with an empty cache, so the install succeeds only if npm never reaches
+ * for a peer — the offline half of the task — and the tree is then read for a
+ * copy.
+ */
+describe("applyPackageStep — a Pi extension's peers are Pi's, not the stack's", () => {
+  it("installs the package offline and leaves no copy of a declared peer", { skip: fs.existsSync(applier.TOOLS.npm) ? false : `no npm at ${applier.TOOLS.npm}` }, () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "uf-stacks-peers-"));
+    const saved = { ...process.env };
+    try {
+      const source = path.join(scratch, "source");
+      fs.mkdirSync(source);
+      fs.writeFileSync(
+        path.join(source, "package.json"),
+        JSON.stringify({
+          name: "pi-probe",
+          version: "1.0.0",
+          main: "index.js",
+          peerDependencies: { typebox: "*", "@earendil-works/pi-coding-agent": "*" },
+        }),
+      );
+      fs.writeFileSync(path.join(source, "index.js"), "module.exports = () => {};\n");
+      const packed = spawnSync(applier.TOOLS.npm, ["pack", "--silent", source], { cwd: scratch, encoding: "utf8" });
+      assert.equal(packed.status, 0, packed.stderr);
+      const tarball = path.join(scratch, packed.stdout.trim());
+
+      for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "UF_AGENT_UID"]) {
+        delete process.env[key];
+      }
+      process.env.npm_config_registry = "http://127.0.0.1:9/";
+      process.env.npm_config_cache = path.join(scratch, "cache");
+      process.env.npm_config_fetch_retries = "0";
+
+      const root = path.join(scratch, "toolbox");
+      const step = { kind: "npm-global", spec: tarball, bin: [] };
+      const stack = { piExtensions: [{ path: "lib/node_modules/pi-probe", tools: ["probe"] }] };
+      const result = applier.applyPackageStep(step, { name: "pi-probe", arch: "amd64", root, deadline: Date.now() + 60_000 }, stack);
+      assert.equal(result.ok, true, `${result.detail}\n${result.stderr}`);
+
+      const pkg = path.join(root, "pkg", "pi-probe");
+      assert.equal(fs.existsSync(path.join(pkg, "lib/node_modules/pi-probe/package.json")), true);
+      for (const peer of ["@earendil-works/pi-coding-agent", "typebox"]) {
+        assert.equal(fs.existsSync(path.join(pkg, "lib/node_modules/pi-probe/node_modules", peer)), false, `${peer} was copied under the package`);
+        assert.equal(fs.existsSync(path.join(pkg, "lib/node_modules", peer)), false, `${peer} was copied beside the package`);
+      }
+    } finally {
+      for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+      Object.assign(process.env, saved);
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });
 
