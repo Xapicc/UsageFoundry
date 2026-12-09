@@ -39,9 +39,25 @@
  * host, CI, a container not yet recreated) nothing changes and nothing is
  * printed. Where it is there and not used, the reason is printed: slower is a
  * result, a suite failing on `ENOSPC` is not.
+ *
+ * Arguments narrow the run: `node scripts/run-tests.mjs <path>...
+ * [--test-name-pattern=<re>]`, or the same after `npm test --`, which builds
+ * first. A path is a compiled `*.test.js` or a directory under `.test-build/`,
+ * or the `src/` path it was compiled from; with none the whole suite runs. The
+ * suite's glob used to come first and everything after it was dropped, so a
+ * check of one file ran all of them and its green was the suite's (measured
+ * 2026-12-05: 6,527 tests for one file). Options go ahead of the paths
+ * because `node --test` ignores an option that follows a positional. Each path
+ * is escaped before it is handed over, because `node --test` reads a
+ * positional as a glob: `[id]` in a route's directory is a character class, so
+ * the literal path matches nothing and the run passes having run zero tests.
+ * A path that is not there, or not a test, is refused rather than passed on,
+ * since `node --test` treats a glob that matches nothing as a pass; and a run
+ * in which no test ran at all fails in `test-reporter.mjs`, which is what a
+ * name pattern matching nothing looks like.
  */
 import { spawn } from "node:child_process";
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statfsSync, utimesSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, statfsSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -127,6 +143,90 @@ export function fastTempMount(mountinfo, root) {
 
 const isRunDirectory = (name) => name.startsWith("r-");
 
+/** Where `tsconfig.test.json` emits, from `src/`, which is its inferred rootDir. */
+const BUILD_DIR = ".test-build";
+const SOURCE_DIR = "src";
+const SUITE_GLOB = `${BUILD_DIR}/**/*.test.js`;
+const REPORTER = "--test-reporter=./scripts/test-reporter.mjs";
+
+/**
+ * `literal` as a glob that matches only itself: every character a glob reads
+ * is put in a class of its own. `(` and `)` too, so no `+(`/`@(` extglob forms.
+ *
+ * @param {string} literal
+ */
+export function escapeGlob(literal) {
+  return literal.replace(/[[\]*?{}()]/g, (character) => `[${character}]`);
+}
+
+/**
+ * The `.test-build/` path an argument names, relative to `root`: itself when
+ * it is under `.test-build/`, its compiled counterpart when it is under
+ * `src/`, and null when it is under neither.
+ *
+ * @param {string} arg
+ * @param {string} root
+ */
+function builtPath(arg, root) {
+  const relative = path.relative(root, path.resolve(root, arg)).split(path.sep).join("/");
+  const [top, ...rest] = relative.split("/");
+  if (top === BUILD_DIR) return relative;
+  if (top !== SOURCE_DIR) return null;
+  return [BUILD_DIR, ...rest].join("/").replace(/\.tsx?$/, ".js");
+}
+
+/**
+ * The `node --test` argv for what the caller asked to run, or why it will not
+ * be run. Options are passed on in their order, ahead of the paths.
+ *
+ * @param {string[]} args what followed the script on its command line
+ * @param {string} root the checkout, which `.test-build/` is in
+ * @param {(target: string) => "file" | "directory" | null} kindOf what stands at a path relative to `root`
+ * @returns {{ argv: string[] } | { refusal: string }}
+ */
+export function testArguments(args, root, kindOf) {
+  const options = [];
+  const patterns = [];
+  for (const arg of args) {
+    if (arg.startsWith("-")) {
+      options.push(arg);
+      continue;
+    }
+    const target = builtPath(arg, root);
+    if (target === null) {
+      return {
+        refusal:
+          `${arg} is not under ${SOURCE_DIR}/ or ${BUILD_DIR}/. Paths name test files or directories; ` +
+          `an option's value goes after "=", as in --test-name-pattern="merge worker".`,
+      };
+    }
+    const kind = kindOf(target);
+    if (kind === "directory") {
+      patterns.push(`${escapeGlob(target)}/**/*.test.js`);
+    } else if (kind === "file" && target.endsWith(".test.js")) {
+      patterns.push(escapeGlob(target));
+    } else if (kind === "file") {
+      return { refusal: `${target} is not a test file: only *.test.js files under ${BUILD_DIR}/ hold tests.` };
+    } else {
+      return {
+        refusal: `${target} does not exist. If it is a test the build has not emitted yet, \`npm test -- ${arg}\` builds first and then runs it.`,
+      };
+    }
+  }
+  return { argv: ["--test", REPORTER, ...options, ...(patterns.length > 0 ? patterns : [SUITE_GLOB])] };
+}
+
+/** @param {string} target */
+function kindOnDisk(target) {
+  try {
+    const stat = statSync(target);
+    if (stat.isDirectory()) return "directory";
+    return stat.isFile() ? "file" : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Remove what killed runs left: memory nobody else will give back.
  *
@@ -191,13 +291,14 @@ function fastTempDir() {
 }
 
 function main() {
+  const selection = testArguments(process.argv.slice(2), process.cwd(), kindOnDisk);
+  if ("refusal" in selection) {
+    console.error(`run-tests: ${selection.refusal}`);
+    process.exit(2);
+  }
   const dir = fastTempDir();
   if (dir !== null) console.log(`run-tests: temp files in ${dir}, which is memory`);
-  const child = spawn(
-    process.execPath,
-    ["--test", "--test-reporter=./scripts/test-reporter.mjs", ".test-build/**/*.test.js", ...process.argv.slice(2)],
-    { stdio: "inherit", env: testEnvironment(process.env, dir) },
-  );
+  const child = spawn(process.execPath, selection.argv, { stdio: "inherit", env: testEnvironment(process.env, dir) });
   const removeRunDirectory = () => {
     if (dir === null) return;
     try {
