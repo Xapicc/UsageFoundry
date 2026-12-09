@@ -220,6 +220,13 @@
   partial on `kind = 'sandbox'` — which is the trade `01f-` §4 argued for and
   this is the measurement behind it.
 
+- **A zip's mode bits survive extraction, 2026-12-09, unit only.** Measured in
+  an agent container: `python3 -m zipfile -e` extracted an entry stored at
+  0755 (and one at 04755) at 0644; `unpackZip`'s stdlib extractor leaves 0755,
+  masks setuid and group write to 0755, and leaves a symlink entry at 0644
+  (`applyStacks.test.ts`, fails 755≠644 against the old argv). Caveat: not run
+  through a booted container's applier; see below.
+
 ## Not yet verified by hand
 
 - **`uv-tool` has not run through the applier, and `npm-global` only by hand.**
@@ -284,3 +291,9 @@
   `docker compose up -d`, and check `docker compose logs usagefoundry` for a
   `stack <name>:` line and `/var/lib/uf-stacks/receipts/<name>.json` for a
   receipt; then the same with `docker compose restart`.
+
+- **A zip helper not named in `bin` running after a boot (board task
+  `6e36cbb4`).** To settle: in a fresh container of the app image, drop the
+  `chrome_crashpad_handler` `bin` entry from the operator's `playwright` stack,
+  restart, and run `playwright cli open about:blank` as uid 1000; Chrome must
+  launch with no `posix_spawn … Permission denied`.

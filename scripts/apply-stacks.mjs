@@ -1221,18 +1221,15 @@ function applyArchiveStep(step, context) {
   if (step.unpack === "tar.gz") {
     unpack = runAsAgent(["tar", "-xzf", archivePath, "-C", pkg], { timeoutMs: Math.min(STEP_TIMEOUT_MS, budget()) });
   } else if (step.unpack === "zip") {
-    // `python3 -m zipfile -e`, which is stdlib in the python3 the runtime
-    // stage's apt line already installs, because this image has no `unzip`.
-    unpack = runAsAgent(["python3", "-m", "zipfile", "-e", archivePath, pkg], { timeoutMs: Math.min(STEP_TIMEOUT_MS, budget()) });
+    unpack = unpackZip(archivePath, pkg, Math.min(STEP_TIMEOUT_MS, budget()));
   } else {
     unpack = runAsAgent(["cp", archivePath, path.posix.join(pkg, artifact)], { timeoutMs: Math.min(STEP_TIMEOUT_MS, budget()) });
   }
   if (!unpack.ok) return { ok: false, detail: `could not unpack ${artifact}`, stderr: unpack.stderr, bytes: unpack.bytes };
 
-  // `python3 -m zipfile` does not preserve the executable bit — measured in
-  // this container on 2026-09-12, a file zipped at 0755 extracts at 0644, which
-  // is otherwise a `Permission denied` inside a tool call at the far end of a
-  // green install.
+  // Kept although `unpackZip` now carries each entry's mode: a zip written on
+  // Windows carries none, and a `bin` entry is the one file a stack says must
+  // run.
   for (const entry of step.bin) {
     const declared = entry.from[arch] ?? entry.from.amd64;
     const from = path.posix.join(pkg, expandTokens(declared, { arch, name, root }));
@@ -1245,6 +1242,43 @@ function applyArchiveStep(step, context) {
   const compiled = compileBytecode(step.bytecode, pkg, Math.min(STEP_TIMEOUT_MS, budget()));
   if (!compiled.ok) return compiled;
   return { ok: true, detail: `${detail}; ${compiled.detail}`, stderr: "", bytes: 0 };
+}
+
+/**
+ * A zip's entries, extracted with the mode bits the archive recorded.
+ *
+ * `python3 -m zipfile -e` — the extractor before this, because the image has no
+ * `unzip` — drops every mode: measured 2026-09-12 and again 2026-12-09, a file
+ * zipped at 0755 extracts at 0644. The `bin` chmod covered the files a stack
+ * links and nothing else, so Chrome's zip, which ships `chrome_crashpad_handler`
+ * at 0755 beside `chrome`, installed green and aborted every launch on
+ * `posix_spawn … Permission denied` (board task `6e36cbb4`).
+ *
+ * Still the image's stdlib Python and still `ZipFile.extract`, so an entry's
+ * path is sanitised the way it was — absolute paths and `..` dropped — and this
+ * program is the applier's text, never the archive's: nothing downloaded runs.
+ * `-I` so neither the working directory nor a `PYTHON*` variable can put a
+ * module ahead of the stdlib's. The mode is applied only to a regular file from
+ * a Unix zip, so a symlink entry, which `extract` writes as a file holding the
+ * target, never takes the link's 0777. Masked to 0755 because the archive is a
+ * stranger's: no setuid, setgid or sticky bit, and no group or other write,
+ * which is what `tar` leaves under the agent's umask and what root's
+ * `chmod -R go-w` would take away a moment later anyway.
+ */
+const ZIP_EXTRACT_PROGRAM = `
+import os, stat, sys, zipfile
+archive, destination = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(archive) as z:
+    for info in z.infolist():
+        target = z.extract(info, destination)
+        mode = info.external_attr >> 16
+        if info.create_system != 3 or info.is_dir() or stat.S_IFMT(mode) not in (0, stat.S_IFREG) or stat.S_IMODE(mode) == 0:
+            continue
+        os.chmod(target, stat.S_IMODE(mode) & 0o755)
+`;
+
+export function unpackZip(archivePath, pkg, timeoutMs) {
+  return runAsAgent(["python3", "-I", "-c", ZIP_EXTRACT_PROGRAM, archivePath, pkg], { timeoutMs });
 }
 
 /**
