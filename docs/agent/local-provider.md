@@ -58,6 +58,7 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - The key and the board's token are literals in root's files, never `!command` or `${VAR}`.
 - A local cycle's reasoning effort is its own setting, `medium` by default.
 - A local cycle's MCP server is declared directly, never behind `codemode` or tool search.
+- A local cycle's `find` has an fd on PATH, and the image build proves it.
 - Every work cycle's Python caches its bytecode in the checkout's own git directory.
 - A local cycle waits fifteen minutes for a byte.
 - One local run works at a time unless the operator says otherwise.
