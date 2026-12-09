@@ -15,6 +15,7 @@
  */
 import path from "node:path";
 import { sessionAgentArgs, type AgentDefinition } from "./agents";
+import { agentGitEnv } from "./childEnvironment";
 import { MCP_SELF_SERVER } from "./config";
 import { PI_MGVAULT_LOCAL_TOOLS } from "./piMgvault";
 import { pluginDirArgs } from "./plugins";
@@ -1245,10 +1246,59 @@ const PROCESS_KILLERS = ["Bash(pkill:*)", "Bash(killall:*)"];
  *
  * The app prunes for itself at every run start (`ensureWorktree`), outside any
  * sandbox, so an agent never needs to. Like `PROCESS_KILLERS` this is a gate
- * and not a boundary: `git -C <dir> worktree prune` passes Claude's own
- * matcher, though not the Pi gate's (`PI_GATE_MATCHER_SOURCE`).
+ * and not a boundary. On its own it passed `git -C <dir> worktree prune` on
+ * Claude's matcher, which is what `WORKTREE_PRUNE_OPTION_DENIALS` is for; the
+ * Pi gate reads past git's options itself (`PI_GATE_MATCHER_SOURCE`), and
+ * Codex's `prefix_rule` cannot (`codexRules.ts`).
  */
 const WORKTREE_PRUNE_DENIAL = ["Bash(git worktree prune:*)"];
+
+/**
+ * The same prune with git's own options ahead of the subcommand, on Claude's
+ * argv only.
+ *
+ * Claude's Bash rules match from the start of the command, so `git -C <dir>
+ * worktree prune` and `git --git-dir=… worktree prune` walked past the prefix
+ * rule above. The pinned CLI takes a `*` anywhere in a rule, and these two catch
+ * every option spelling where `git * worktree prune:*` caught nothing at all
+ * (measured on 2.1.319, 2026-12-09: `docs/verification/isolation-and-landing-worktree-registry.md`).
+ * Two rules because `prune *` does not match a bare `prune`. The prefix rule stays
+ * beside them for the spelling with no option, `GIT_DIR=… git worktree prune`
+ * included, which neither of these matched.
+ *
+ * What it costs: a `git` command whose text says `worktree prune` after some
+ * other word is refused too, `git log --grep 'worktree prune'` and `git commit
+ * -m '… worktree prune …'` among them (measured). `git commit -F <file>` is the
+ * way round. What it still passes is `sh -c '…'` and anything else that hides git
+ * behind another program, which is why it is a gate.
+ *
+ * Not on the Pi gate's list: its matcher compares words, so a `*` would be a
+ * literal word that matches nothing, and it already refuses these spellings.
+ */
+const WORKTREE_PRUNE_OPTION_DENIALS = ["Bash(git * worktree prune)", "Bash(git * worktree prune *)"];
+
+/**
+ * The git configuration every work cycle is spawned with, as pairs for
+ * `agentGitEnv`.
+ *
+ * `git gc` prunes `.git/worktrees` as well, dropping any entry whose checkout
+ * looks deleted once its admin `index` is older than `gc.worktreePruneExpire`,
+ * three months by default, and from inside a cycle's sandbox every sibling's
+ * checkout looks deleted. No deny rule covers it, and `git commit` can start a
+ * `gc --auto` on its own. `never` turns that pass off for `gc`, `gc --auto`,
+ * `gc --prune=now` and `maintenance run --task=gc` (measured, git 2.39.5). It
+ * does nothing for an explicit `git worktree prune`, which ignores the setting
+ * and expires everything unless given `--expire`, so the deny rules above are
+ * still the only thing in front of that. A child that exports its own
+ * `GIT_CONFIG_COUNT` or passes `-c gc.worktreePruneExpire=…` replaces this,
+ * for the reason `agentGitEnv` gives.
+ */
+const CYCLE_GIT_CONFIG: ReadonlyArray<readonly [string, string]> = [["gc.worktreePruneExpire", "never"]];
+
+/** The one `GIT_CONFIG_*` block a work cycle is spawned with, whatever its provider. */
+export function cycleGitEnv(token: string, excludesFile: string | null): Record<string, string> {
+  return agentGitEnv(token, excludesFile, CYCLE_GIT_CONFIG);
+}
 
 /**
  * What a Pi cycle's gate says when it refuses a rule the appended system prompt
@@ -2288,6 +2338,7 @@ export function buildArgs(opts: {
     "--disallowedTools",
     ...PROCESS_KILLERS,
     ...WORKTREE_PRUNE_DENIAL,
+    ...WORKTREE_PRUNE_OPTION_DENIALS,
     ...(opts.stackGrants?.deny ?? []),
     ...(vaultReadOnly ? [`Edit(/${vaultReadOnly}/**)`] : []),
   );
@@ -2830,8 +2881,9 @@ export function piModeLoadsExtensions(mode: PermissionMode): boolean {
 
 /**
  * Every `--disallowedTools` rule a Claude cycle would carry, for the gate a Pi
- * cycle loads instead (`piGateRules`). The vault's `Edit` deny is absent
- * on purpose: a Pi cycle's sandbox binds the vault read-only, which holds the
+ * cycle loads instead (`piGateRules`), but for `WORKTREE_PRUNE_OPTION_DENIALS`,
+ * whose spellings that gate refuses through its one rule. The vault's `Edit`
+ * deny is absent on purpose: a Pi cycle's sandbox binds the vault read-only, which holds the
  * file tools as well as `bash`, where the rule held only the file tools.
  */
 export function piCycleDenials(opts: Pick<Parameters<typeof buildArgs>[0], "stackGrants">): string[] {

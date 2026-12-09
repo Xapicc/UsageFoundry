@@ -277,6 +277,7 @@ import {
   piCycleDenials,
   piModeLoadsExtensions,
   PI_GATE_REASONS,
+  cycleGitEnv,
   piSystemPrompt,
   type CycleAdapter,
   type IterationResult,
@@ -300,7 +301,7 @@ import { unwrapCodexShell, readCodexItem, handleCodexStreamLine, type CodexToolC
 import { isCodexUsageLimit, isCodexPolicyRefusal } from "./codexRefusals";
 import { SURVIVAL_TABLE_CLI_VERSION, injectionFates, compactionNotice, type WindowInjection } from "./injectionFates";
 import { sandboxSettings, sandboxArgs, sandboxOverlay, sandboxWritableRoots, cycleReadBoundary, codexWritableRoots, agentCanCreateIn, agentWritableStackStateDirs, sandboxOverlayFor, within, type SandboxPolicy, type SandboxScope, type SandboxOverlay, type MountEntry, type CreatableStats } from "./sandboxOverlay";
-import { contextShapingEnv, childEnv, knowledgeEnv, pythonCacheEnv, cycleEnv, needsLiveSpendTelemetry, telemetryEnv, agentGitEnv } from "./childEnvironment";
+import { contextShapingEnv, childEnv, knowledgeEnv, pythonCacheEnv, cycleEnv, needsLiveSpendTelemetry, telemetryEnv } from "./childEnvironment";
 export { emitRunEvent, logLifecycle, type RunStatus, type RunEvent, type PersistedRunEvent } from "./runEvents";
 export { hookInjection, hookRefusal, permissionDenials, toolResultFailures, cycleCostAfterResult, cycleSpendOf, toolProgressReading, toolActivity, subscribeToolActivity, subagentActivity, subscribeSubagentActivity, type ToolCall, type ToolFailure } from "./streamLine";
 export { piToolForLog } from "./piStreamLine";
@@ -8052,7 +8053,7 @@ export function runIteration(
         ...(runPortBase === null ? {} : { UF_PORT_BASE: String(runPortBase) }),
         ...(piMark === null ? {} : { [PI_CYCLE_MARK_ENV]: piMark }),
         ...cycleTelemetryEnv(runId, adapter, telemetryRequired),
-        ...agentGitEnv(githubToken, excludes.path),
+        ...cycleGitEnv(githubToken, excludes.path),
         ...(backgroundWaitMs === null ? {} : { [BACKGROUND_WAIT_ENV]: backgroundWaitMs }),
         ...pluginEnv,
         ...cycleHomeEnv,

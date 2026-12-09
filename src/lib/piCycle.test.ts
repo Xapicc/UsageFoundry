@@ -281,6 +281,7 @@ describe("the gate", () => {
       "git worktree prune", "git worktree prune -v", "git -C /workspace/repo worktree prune",
       "cd /w && git worktree remove --force /tmp/x && git worktree prune", "git -c core.x=y --no-pager worktree prune",
       "/usr/bin/git --git-dir=/w/.git worktree prune", "sh -c 'git -C /w worktree prune'",
+      "git --git-dir /w/.git worktree prune", "GIT_DIR=/w/.git git worktree prune", "git -C /w worktree  prune -v",
     ]) {
       assert.equal(prune(c), true, c);
     }

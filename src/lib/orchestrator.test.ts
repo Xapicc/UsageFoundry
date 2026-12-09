@@ -199,7 +199,7 @@ const { verifyEnv } = require("./landGate") as typeof import("./landGate");
 const { gitEnv } = require("./git") as typeof import("./git");
 const { cycleOutputs } = require("./cycles") as typeof import("./cycles");
 const { piCycleEnv, piGateRules } = require("./piCycle") as typeof import("./piCycle");
-const { cycleEnvPins, PINNED_CYCLE_ENV, PI_GATE_REASONS, piCycleDenials } =
+const { cycleEnvPins, cycleGitEnv, PINNED_CYCLE_ENV, PI_GATE_REASONS, piCycleDenials } =
   require("./cycleInvocation") as typeof import("./cycleInvocation");
 
 const clash = (a: string, b: string) => overlaps(conflictKey(a), conflictKey(b));
@@ -3017,6 +3017,18 @@ describe("the git environment a work cycle is spawned with", () => {
   it("is what `githubEnv` is, with nothing else in the block", () => {
     assert.deepEqual(agentGitEnv(token, null), githubEnv(token));
   });
+
+  // `git gc` drops a sibling's registration once its admin index is three months
+  // old, and from inside a cycle's sandbox every sibling looks deleted; the pair
+  // is what turns that off, and nothing fails when it goes missing.
+  it("turns off gc's worktree pruning on every cycle, with or without a token", () => {
+    const prune: [string, string] = ["gc.worktreePruneExpire", "never"];
+    assert.deepEqual(pairsOf(cycleGitEnv(token, excludes)), [prune, ...pairsOf(agentGitEnv(token, excludes))]);
+    // An install with no token and an excludes file that failed to write had no
+    // block at all before, and must still get this one.
+    assert.deepEqual(pairsOf(cycleGitEnv("", null)), [prune]);
+    assert.equal(cycleGitEnv("", null).GH_TOKEN, undefined);
+  });
 });
 
 /**
@@ -3054,6 +3066,19 @@ describe("buildArgs", () => {
   const ISOLATED_GIT_TOOLS_EXPECTED = ["Bash(git add:*)", "Bash(git commit:*)"];
   /** The same, for the search tools every cycle is offered. */
   const CYCLE_SEARCH_TOOLS_EXPECTED = ["Grep(./**)", "Glob(./**)"];
+  /**
+   * Every cycle's `--disallowedTools` with no stack and no vault. The prune's
+   * last two spellings are what refuse `git -C <dir> worktree prune` and
+   * `git --git-dir=… worktree prune`, which walked past the prefix rule on the
+   * pinned CLI (measured, `isolation-and-landing-worktree-registry.md`).
+   */
+  const CYCLE_DENIALS_EXPECTED = [
+    "Bash(pkill:*)",
+    "Bash(killall:*)",
+    "Bash(git worktree prune:*)",
+    "Bash(git * worktree prune)",
+    "Bash(git * worktree prune *)",
+  ];
 
   const allowedToolValues = (args: string[]): string[] => {
     const at = args.indexOf("--allowedTools");
@@ -3169,6 +3194,8 @@ describe("buildArgs", () => {
       "Bash(pkill:*)",
       "Bash(killall:*)",
       "Bash(git worktree prune:*)",
+      "Bash(git * worktree prune)",
+      "Bash(git * worktree prune *)",
       "Bash(terraform apply:*)",
     ]);
     assert.equal(args.filter((a) => a === "--disallowedTools").length, 1);
@@ -3477,7 +3504,7 @@ describe("buildArgs", () => {
       assert.deepEqual(workingDirsOf(args), []);
       assert.equal(args.includes("--plugin-dir"), false);
       // And no deny for a vault it was never offered: the argv it had before.
-      assert.deepEqual(disallowedToolValues(args), ["Bash(pkill:*)", "Bash(killall:*)", "Bash(git worktree prune:*)"]);
+      assert.deepEqual(disallowedToolValues(args), [...CYCLE_DENIALS_EXPECTED]);
     }
   });
 
@@ -3537,7 +3564,7 @@ describe("buildArgs", () => {
       writableRoots: ["/vault/.uf-worktrees/vault-1", "/vault/.git"],
     });
     assert.deepEqual(workingDirsOf(args), ["/vault"]);
-    assert.deepEqual(disallowedToolValues(args), ["Bash(pkill:*)", "Bash(killall:*)", "Bash(git worktree prune:*)"]);
+    assert.deepEqual(disallowedToolValues(args), [...CYCLE_DENIALS_EXPECTED]);
     const overlay = JSON.parse(args[args.indexOf("--settings") + 1]);
     assert.deepEqual(overlay.sandbox.filesystem, {
       allowWrite: ["/vault/.uf-worktrees/vault-1", "/vault/.git"],
@@ -4890,7 +4917,12 @@ describe("buildCodexArgs", () => {
     const rest = claudeArgs.slice(at + 1);
     const end = rest.findIndex((a) => a.startsWith("--"));
     const denied = end === -1 ? rest : rest.slice(0, end);
-    const commands = denied.map((v) => /^Bash\((.+):\*\)$/.exec(v)?.[1] ?? v);
+    // The prune's option spellings are Claude's alone: Codex's `prefix_rule`
+    // has no wildcard to say them with, and the Pi gate reads past git's options
+    // through its one rule, so the parity is over the prefix rules.
+    const prefixRules = denied.filter((v) => v.endsWith(":*)"));
+    assert.deepEqual(denied.filter((v) => !v.endsWith(":*)")), ["Bash(git * worktree prune)", "Bash(git * worktree prune *)"]);
+    const commands = prefixRules.map((v) => /^Bash\((.+):\*\)$/.exec(v)?.[1] ?? v);
     assert.deepEqual(commands, [...CODEX_FORBIDDEN_COMMANDS]);
     const rules = codexRulesText();
     for (const command of commands) {
