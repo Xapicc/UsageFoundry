@@ -27,3 +27,5 @@ What the local runs' own Pi sessions showed, and what was measured about the cha
 - **Whether the new last sentence stops the re-asks.** To settle: over sessions after the rebuild, the runs that called `complete_task` again for a task answered "not closed yet", against the 4 of 37 above.
 
 - **The failed-edit hint in a live cycle.** To settle: after the rebuild, the share of "Could not find" `edit` results with a second text part, against 0 of 53.
+
+- **Whether `LOCAL_WAIT_NOTICE` lowers the blind-sleep time.** The notice shipped in `8e1f9134` and its four claims are pinned in `orchestrator.test.ts`; no local run has been read since. To settle: over local sessions started after a rebuild carrying it, the share of `bash` tool-execution time spent in a plain `sleep`, and the count of `setsid`/`nohup` launches followed by a `sleep …; tail` call, against 3,648 s of 7,046 s across the thirteen runs read on 2026-12-05 (`docs/agent/local-provider/pi-harness.md`).
