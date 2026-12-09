@@ -47,6 +47,7 @@ measurement under *Verified* and cut the item down to what is still open.
 | Context control | [context-control-intake-filter.md](verification/context-control-intake-filter.md) — the intake filter and its ledger (removed 2026-11-08; history only) |
 | Context control | [context-control-occupancy-and-composition.md](verification/context-control-occupancy-and-composition.md) — the occupancy and composition series (composition removed 2026-11-08; occupancy still live) |
 | Orchestrator chat | [orchestrator-chat.md](verification/orchestrator-chat.md) |
+| Orchestrator chat | [orchestrator-chat-page.md](verification/orchestrator-chat-page.md) — the chat page in a browser: sending, thread switching, the composer, the polls and the `/projects` column |
 | Taskboard | [taskboard-board-and-tools.md](verification/taskboard-board-and-tools.md) — the board, its MCP tools and validation |
 | Taskboard | [taskboard-comments.md](verification/taskboard-comments.md) — task comments and threads |
 | Taskboard | [taskboard-dependencies.md](verification/taskboard-dependencies.md) — task dependencies and their drawing |
