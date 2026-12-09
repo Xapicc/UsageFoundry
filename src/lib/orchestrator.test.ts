@@ -11031,6 +11031,21 @@ describe("buildPiArgs", () => {
     const agent = { name: "reviewer", description: "d", prompt: "Review carefully.", model: null };
     assert.match(piSystemPrompt({ agent }, false, workDir), /^You are working as the agent "reviewer"\.\n\nReview carefully\./);
   });
+
+  it("tells a local cycle its foreground bash is not timed out and to wait rather than sleep-poll", () => {
+    // The equality above composes from the constant, so an edit that drops a
+    // clause still passes it. These are the four claims the 3,648 s of blind
+    // sleep on 2026-12-05 called for (task 5b19838d): the premise that makes
+    // backgrounding pointless, the habit named, the alternative that blocks on
+    // the process, and the sleep with nothing to check.
+    assert.match(LOCAL_WAIT_NOTICE, /foreground is not timed out/);
+    assert.match(LOCAL_WAIT_NOTICE, /setsid or nohup and then sleep/);
+    assert.match(LOCAL_WAIT_NOTICE, /block on it with wait in the same call/);
+    assert.match(LOCAL_WAIT_NOTICE, /never sleep with nothing to\s+check/);
+    // The standing notices' rule: a figure here would be a duration the model
+    // copies into its next `sleep`.
+    assert.doesNotMatch(LOCAL_WAIT_NOTICE, /\d/);
+  });
 });
 
 describe("selectCycleAdapter — local runs are Pi's", () => {
