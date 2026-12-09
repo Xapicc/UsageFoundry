@@ -49,7 +49,7 @@ test("a rejection that is not an Error still yields a sentence", async () => {
     () => Promise.reject("offline"),
     async () => {
       const result = await chatRequest("/api/chat/c1/message", { message: "hi" });
-      assert.deepEqual(result, { ok: false, error: "offline" });
+      assert.deepEqual(result, { ok: false, status: null, error: "offline" });
     },
   );
 });
@@ -67,6 +67,7 @@ test("a refusal the server explained is reported in its own words", async () => 
       });
       assert.deepEqual(result, {
         ok: false,
+        status: 409,
         error: "That chat is already thinking.",
       });
     },
@@ -78,7 +79,7 @@ test("a refusal with no message of its own leaves the sentence to the caller", a
     async () => new Response("<html>502</html>", { status: 502 }),
     async () => {
       const result = await chatRequest("/api/chat/c1/message", { message: "hi" });
-      assert.deepEqual(result, { ok: false, error: null });
+      assert.deepEqual(result, { ok: false, status: 502, error: null });
     },
   );
 });

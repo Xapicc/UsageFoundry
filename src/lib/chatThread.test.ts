@@ -5,6 +5,7 @@ import {
   failedTurnEnding,
   hasLeftThread,
   mergeMessages,
+  nextPendingSend,
   retirePendingSend,
   TASK_PREVIEW_CHARS,
   taskPreview,
@@ -325,6 +326,71 @@ test("a whole-thread answer of another thread leaves the copy alone", () => {
 test("nothing pending, or nothing answered, retires nothing", () => {
   assert.equal(retirePendingSend(null, { id: "a", messagesFrom: 0 }), false);
   assert.equal(retirePendingSend(pending("a"), null), false);
+});
+
+test("a failed copy is never retired by a read", () => {
+  // A refused send was never appended, so no answer carries it: retiring it on
+  // the next whole-thread read is the silent loss the failed copy prevents.
+  const failed = { ...pending("a"), failed: "That chat is already thinking." };
+  assert.equal(retirePendingSend(failed, { id: "a", messagesFrom: 0 }), false);
+});
+
+/**
+ * The optimistic copy's lifecycle, on `retirePendingSend`'s grounds plus the
+ * one `nextPendingSend` names: a refused send whose copy is dropped rather than
+ * marked failed is the operator's message gone with nothing to say it never
+ * went, and a second send that takes the first's place leaves the first's
+ * answer settling nothing.
+ */
+function sent(chatId: string, id: string, text: string): PendingSend {
+  return { chatId, message: { id, ts: 1, seq: 0, role: "user", text } };
+}
+
+test("a send's copy is drawn pending and the 2xx answer retires it", () => {
+  const first = nextPendingSend(null, { kind: "sent", send: sent("a", "p1", "hi") });
+  assert.deepEqual(first, sent("a", "p1", "hi"));
+  assert.equal(first?.failed, undefined);
+  assert.equal(nextPendingSend(first, { kind: "confirmed", messageId: "p1" }), null);
+});
+
+test("a refused send stays drawn, marked failed with the server's words", () => {
+  const first = nextPendingSend(null, { kind: "sent", send: sent("a", "p1", "hi") });
+  const refused = nextPendingSend(first, {
+    kind: "failed",
+    messageId: "p1",
+    error: "That chat is already thinking.",
+  });
+  assert.deepEqual(refused, {
+    ...sent("a", "p1", "hi"),
+    failed: "That chat is already thinking.",
+  });
+  // And it survives the whole-thread read that would retire a pending copy.
+  assert.equal(
+    nextPendingSend(refused, { kind: "answered", answered: { id: "a", messagesFrom: 0 } }),
+    refused,
+  );
+});
+
+test("a second send while the first is out leaves the first's copy in place", () => {
+  const first = nextPendingSend(null, { kind: "sent", send: sent("a", "p1", "one") });
+  const second = nextPendingSend(first, { kind: "sent", send: sent("a", "p2", "two") });
+  assert.equal(second, first);
+  // An ending naming a copy that is not drawn settles nothing...
+  assert.equal(nextPendingSend(second, { kind: "confirmed", messageId: "p2" }), first);
+  assert.equal(
+    nextPendingSend(second, { kind: "failed", messageId: "p2", error: "no" }),
+    first,
+  );
+  // ...and the first's own answer still finds its copy.
+  assert.equal(nextPendingSend(second, { kind: "confirmed", messageId: "p1" }), null);
+});
+
+test("the retry after a refusal replaces the failed copy", () => {
+  const refused = { ...sent("a", "p1", "hi"), failed: "no" };
+  const retry = nextPendingSend(refused, { kind: "sent", send: sent("a", "p2", "hi") });
+  assert.deepEqual(retry, sent("a", "p2", "hi"));
+  // A late ending for the refused copy cannot touch the retry.
+  assert.equal(nextPendingSend(retry, { kind: "confirmed", messageId: "p1" }), retry);
 });
 
 function note(id: string, ts: number, text: string): ChatMessageDTO {
