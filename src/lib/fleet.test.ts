@@ -1388,6 +1388,49 @@ describe("a run picked up before it ever had a workspace", () => {
     complete(a);
     assertAdmitted(b, repo);
   });
+
+  /**
+   * B was admitted and given slot 1, `git worktree add` failed there, and a
+   * later run has since taken slot 1. Its row names a checkout that never
+   * held anything of its own (board task 3169e8e8), and the slot-holder
+   * refusal told the operator to wait for a run that was not in its way.
+   */
+  function failedAtCheckout(name: string): { b: string; repo: string; slot: string; holder: string } {
+    const { a, b, repo } = chain(name);
+    complete(a);
+    const admitted = orch.getRun(b)!;
+    assert.equal(admitted.status, "queued", "the fixture admits B before its add fails");
+    const slot = admitted.worktree_path!;
+    dbMod
+      .db()
+      .prepare("UPDATE runs SET status='failed', finished_at=?, stop_reason='worktree add failed' WHERE id=?")
+      .run(Date.now(), b);
+    const holder = run(`${name}-holder`, "running", { folder: repo });
+    dbMod.db().prepare("UPDATE runs SET worktree_path=?, work_dir=? WHERE id=?").run(slot, slot, holder);
+    return { b, repo, slot, holder };
+  }
+
+  it("is given a fresh checkout when it failed at its add and its slot was taken", () => {
+    const { b, repo, slot } = failedAtCheckout("pickup-slot-taken");
+
+    assert.deepEqual(orch.reopenRun(b, BUDGET), { ok: true });
+
+    assertAdmitted(b, repo);
+    assert.notEqual(orch.getRun(b)!.worktree_path, slot, "never the slot another run is working in");
+  });
+
+  it("is still refused over a taken slot once it has a session to protect", () => {
+    // The control: the same row having reached its CLI is a run whose checkout
+    // held work, and that is what the refusal is for.
+    const { b, slot, holder } = failedAtCheckout("pickup-slot-worked");
+    dbMod.db().prepare("UPDATE runs SET session_id='sess' WHERE id=?").run(b);
+
+    const outcome = orch.reopenRun(b, BUDGET);
+
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.reason, new RegExp(`in use by run ${holder.slice(0, 8)}`));
+    assert.equal(orch.getRun(b)!.worktree_path, slot);
+  });
 });
 
 /**

@@ -13773,11 +13773,33 @@ export function reopenRun(
   // than corrupt anything, but only after this run had been queued and had
   // taken its turn — saying so now is the difference between an explanation and
   // a second failure.
+  //
+  // Unless the row never worked: no session, no counted or refunded cycle, no
+  // park. Such a row is what a run that failed at `git worktree add` leaves,
+  // with `work_dir` and `worktree_path` naming a slot where no checkout of its
+  // was ever made, and a guard-refused one whose clean checkout a later run
+  // took with `checkout -b`. Either way the slot holds nothing of its own,
+  // "wait for that run to finish" was advice about a slot that is usually
+  // re-taken by the next admission, and the only way out was clearing the
+  // columns by hand in the database (board task 3169e8e8). So it goes back to
+  // `waiting` with its workspace cleared and `admitWaiting` plans a fresh one,
+  // as it does for a row that never had one; the empty branch a failed
+  // `worktree add -b` may have left is named from the old slot, so the new
+  // plan cannot collide with it. Not when the slot is free: then the queue
+  // path's `ensureWorktree` reuses the checkout or retries the add in place,
+  // and re-planning would take a second slot over the first.
+  let replanned: RunRow | null = null;
   if (run.worktree_path) {
     const holder = activeRuns().find(
       (r) => r.worktree_path === run.worktree_path,
     );
-    if (holder) {
+    const neverWorked =
+      !run.session_id &&
+      !ranWorkCycle({ iterations: run.iterations, refundedCycles: refundedCyclesOf(run) }) &&
+      (run.pause_count ?? 0) === 0;
+    if (holder && neverWorked) {
+      replanned = holder;
+    } else if (holder) {
       return {
         ok: false,
         reason: `Its isolated checkout is in use by run ${holder.id.slice(0, 8)}. Its own work is still on branch ${run.worktree_branch}; wait for that run to finish.`,
@@ -13800,6 +13822,8 @@ export function reopenRun(
   // is part-way through merging the branch this run would go on committing to.
   const branchHeld = branchHolderRefusal(run);
   if (branchHeld) return { ok: false, reason: branchHeld };
+
+  const backToWaiting = waitingAgain || replanned !== null;
 
   const policy = normalizePolicy(budget);
   const spentUSD = run.spent_usd + run.spent_usd_est;
@@ -13961,9 +13985,9 @@ export function reopenRun(
          WHERE id=? AND status=?`,
     )
     .run(
-      waitingAgain ? "waiting" : "queued",
+      backToWaiting ? "waiting" : "queued",
       // As `createRun` writes it: a `waiting` row is stamped by its release.
-      waitingAgain ? null : Date.now(),
+      backToWaiting ? null : Date.now(),
       blob,
       policy.maxIterations ?? 0,
       firstFollowUp,
@@ -13981,6 +14005,16 @@ export function reopenRun(
   if (flip.changes !== 1) {
     return { ok: false, reason: "This run changed state before it could be picked up." };
   }
+  // In the same turn as the flip, so no admission can read the row `waiting`
+  // with a slot it no longer has; `admitWaiting` writes all five afresh.
+  if (replanned !== null) {
+    db()
+      .prepare(
+        "UPDATE runs SET work_dir=NULL, worktree_path=NULL, worktree_branch=NULL, worktree_base=NULL," +
+          " worktree_base_branch=NULL WHERE id=? AND status='waiting'",
+      )
+      .run(id);
+  }
   // The boot's `failed` and the sweeper's `stopped` reach a terminal status
   // without passing the loop's `finally`, which is where every other ending
   // releases a wait. A pick-up is the one door back from all of them, so a
@@ -13992,7 +14026,12 @@ export function reopenRun(
     runId: id,
     ts: Date.now(),
     kind: "status",
-    payload: waitingAgain
+    payload: replanned
+      ? {
+          status: "waiting",
+          message: `Picked up again. It never started work, and run ${shortId(replanned.id)} has the checkout it was given, so it goes back to waiting and is given a new one when it is admitted.`,
+        }
+      : waitingAgain
       ? {
           status: "waiting",
           // Worded for every ending this branch takes and for either edge: a
@@ -14018,7 +14057,7 @@ export function reopenRun(
   // undone, and nothing else would ever revisit it.
   const woken = reviveBlockedDependents([id]);
 
-  if (waitingAgain || woken > 0) {
+  if (backToWaiting || woken > 0) {
     // Decides this row and everything just woken behind it, in one pass and on
     // what is true now — admitting what can start and re-blocking what cannot.
     //
