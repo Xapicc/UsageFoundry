@@ -36,6 +36,7 @@ Each rule is in one topic file under `docs/agent/conventions/`; the lines below 
 
 - The shell is a window, not a page. `src/components/shell/` holds all of it — `AppShell` (the frame, and the app's one keyboard listener), `Sidebar`, `Toolbar`, `QuickOpen`, `panes.ts`, `shortcuts.ts` …
 - A page that throws is replaced inside the shell, never with it.
+- The page never sits directly inside one of the shell's host elements.
 - The toolbar's usage readout polls a light route, shows what is *left*, and appears only where it fits.
 - The collapse is a document state, and it is settled before the first paint.
 - The shell is installable, and the toolbar knows it.

@@ -104,6 +104,38 @@ const SHELL_BOX: CSSProperties = {
 const KEYBOARD_FLOOR_PX = 96;
 
 /**
+ * The page, one function component away from the host element that holds it —
+ * which is the whole of what this does, and what keeps hydration from failing
+ * on a page load that happens to be timed badly.
+ *
+ * `children` here is the layout's, handed over in the RSC payload, and it can
+ * arrive as a lazy node: a Flight row still blocked on a client module that has
+ * not finished downloading. A lazy child is unwrapped by whichever fiber
+ * reconciles it. When that is a host element and the module lands while the
+ * hydration render is yielded, React *replays* the element (`replayBeginWork`),
+ * and the replay claims a DOM node again with the cursor already moved inside
+ * the element it claimed the first time — so it compares its own `<div>` with
+ * the page's first child, throws #418 (`args[]=HTML`), discards the server's
+ * markup and client-renders the document, taking the pre-paint `data-skin` and
+ * `data-theme` with it. A function component replays by re-running its body
+ * and claims nothing, so the same timing costs nothing. Measured 2026-12-09 in
+ * react-dom 19.2.8 and Next's vendored 19.2.0-canary-0bdb9206: the fiber that
+ * failed was the pane's `<div>` or the login `<main>` in all four failures
+ * captured, and a page that hydrates an already-settled promise directly
+ * inside a `<div>` fails on both, every time, where the same promise inside a
+ * function component does not.
+ *
+ * It shows only when the module lands inside that yield, so it is rare and
+ * comes with load: several pages opened at once against one server failed it
+ * in 7 of 20 smoke passes, and 3 of 66 at a quieter hour, where one page at a
+ * time never had. That is why `scripts/smoke-pages.mjs` navigates concurrently
+ * and is the check on it.
+ */
+function PageSlot({ children }: { children: ReactNode }) {
+  return children;
+}
+
+/**
  * The window: a source list on the left, a toolbar and a scrolling content
  * pane on the right.
  *
@@ -285,7 +317,7 @@ export function AppShell({
             `UF_AUTH_TOKEN` this is the first screen an installed app shows, and
             it would otherwise be the only one drawing under the notch. */}
         <main id="main" style={SAFE_AREA}>
-          {children}
+          <PageSlot>{children}</PageSlot>
         </main>
       </>
     );
@@ -338,7 +370,7 @@ export function AppShell({
                 cannot write refuses Start, Run, Approve and Land alike, and
                 finding that out one button at a time is what this replaces. */}
             <ReadOnlyNotice />
-            {children}
+            <PageSlot>{children}</PageSlot>
           </div>
         </main>
       </div>
