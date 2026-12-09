@@ -262,6 +262,45 @@ describe("an operator's Stop with a completion check in flight", () => {
     await assertStoppedCheck(runId, task, reviewId);
   });
 
+  // The case above cannot tell the wait's own interrupt test from the check
+  // settling: `stopRun` signals the child, the check ends, and the wait returns
+  // null either way. Here nothing signals the child, so only the interrupt can
+  // end the wait — and a second poll after it is the wait carrying on.
+  it("leaves the verdict wait at the next poll once interrupted, without the check settling", async () => {
+    const runId = worktreeRun("running");
+    const task = heldTask(runId, "Change a.txt, interrupted");
+    const since = Date.now();
+    const reviewId = await startCheck(runId, task);
+
+    let interrupted = false;
+    let pollsAfter = 0;
+    let carriedOn!: () => void;
+    const stillWaiting = new Promise<"still waiting">((resolve) => {
+      carriedOn = () => resolve("still waiting");
+    });
+    const poll = shortenSleep({
+      ms: 2_000,
+      calledBy: "validationAtBoundary",
+      onEnter: () => {
+        if (interrupted && ++pollsAfter >= 2) carriedOn();
+      },
+    });
+    let wait: Promise<unknown> = Promise.resolve();
+    try {
+      wait = validation.validationAtBoundary(runId, since, () => interrupted);
+      interrupted = true;
+      assert.equal(await Promise.race([wait, stillWaiting]), null);
+      assert.equal(review.getAssist(reviewId)?.status, "running", "the check settled on its own");
+    } finally {
+      // The check is still reading, as the operator's Stop would find it.
+      orchestrator.stopRun(runId);
+      await wait;
+      poll.restore();
+    }
+
+    await assertStoppedCheck(runId, task, reviewId);
+  });
+
   it("reaches it from a parked run too, which has no loop to read the Stop", async () => {
     const runId = worktreeRun("paused");
     const task = heldTask(runId, "Change a.txt while parked");

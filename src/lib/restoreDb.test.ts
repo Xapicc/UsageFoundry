@@ -261,33 +261,13 @@ describe("restoring", { concurrency: true }, () => {
 
     // `server.lock` is written by rename, not created exclusively, so a server
     // that read the directory as free in the same instant can write its claim
-    // over the restore's. Stood in for by overwriting the restore's lock the
-    // moment it appears and beating it from then on, as that server would.
-    const serverLock = () => {
-      const tmp = `${lockFile}.test.tmp`;
-      fs.writeFileSync(
-        tmp,
-        JSON.stringify({ pid: process.pid, ownerId: "a-server", startedAt: Date.now(), heartbeatAt: Date.now() }),
-      );
-      fs.renameSync(tmp, lockFile);
-    };
-    let finished = false;
-    const run = runScript("restore-db.mjs", [fixtureBackup, "--db", target]).then((r) => {
-      finished = true;
-      return r;
+    // over the restore's. Stood in for inside the child, on the turn after the
+    // restore's claim lands: `restoreClaimTakeoverHook.ts` says why not from
+    // here, where a poll raced the swap and passed with the settle wait gone.
+    const result = await runScript("restore-db.mjs", [fixtureBackup, "--db", target], {
+      takeClaimAs: process.pid,
     });
-    let beat: NodeJS.Timeout | undefined;
-    while (!finished && beat === undefined) {
-      if (fs.existsSync(lockFile)) {
-        serverLock();
-        beat = setInterval(serverLock, 500);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    const result = await run;
-    clearInterval(beat);
 
-    assert.ok(beat !== undefined, "the restore never wrote server.lock");
     assert.equal(result.code, 1, result.stdout);
     assert.match(result.stderr, /lost before anything was moved/);
     assert.match(result.stderr, new RegExp(`a server \\(pid ${process.pid}\\) took it`));
