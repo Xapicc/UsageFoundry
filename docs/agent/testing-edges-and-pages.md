@@ -90,22 +90,27 @@ Units that are about no test file in the tree:
 | `src/app/api/login/route.test.ts` | [sign-in], [bodies] |
 | `src/middleware.test.ts` | [sign-in], [run-waits] |
 
-## [Request bodies, settings, the run streams and the run doors](testing/request-bodies-settings-and-run-streams.md)
+## [Request bodies and settings](testing/request-bodies-and-settings.md)
 
 | Test file | Also in |
 |---|---|
 | `http.test.ts` | [harnesses] |
-| `operatorMcp.test.ts` | [run-waits] |
 | `otlp.test.ts` |  |
 | `settings.test.ts` |  |
-| `src/app/api/fleet/route.test.ts` |  |
 | `src/app/api/jsonObjectBody.test.ts` |  |
 | `src/app/api/otlp/v1/logs/route.test.ts` |  |
+| `src/app/api/settings/route.test.ts` | [harnesses], [run-doors] |
+
+## [The run streams and the run doors](testing/run-streams-and-run-doors.md)
+
+| Test file | Also in |
+|---|---|
+| `operatorMcp.test.ts` | [run-waits] |
+| `src/app/api/fleet/route.test.ts` |  |
 | `src/app/api/runs/[id]/reopen/route.test.ts` |  |
 | `src/app/api/runs/[id]/stream/route.test.ts` |  |
 | `src/app/api/runs/route.test.ts` |  |
 | `src/app/api/runs/live/stream/route.test.ts` | [harnesses] |
-| `src/app/api/settings/route.test.ts` | [harnesses] |
 
 ## [Provider sign-in: the Claude and Codex auth modules](testing/provider-sign-in.md)
 
@@ -223,14 +228,19 @@ Units that are about no test file in the tree:
 | Test file | Also in |
 |---|---|
 | `BranchWork.test.tsx` |  |
-| `CodexWindows.test.tsx` |  |
 | `ContextOccupancy.test.tsx` | [samples] |
 | `InstallSpendCard.test.tsx` |  |
 | `LiveRunFigures.test.tsx` |  |
 | `OpenTasksChart.test.tsx` |  |
 | `RunHandoff.test.tsx` |  |
-| `UsageNotices.test.tsx` |  |
 | `UsagePeriods.test.tsx` | [ui-kit] |
+
+## [Components: the window card, its outlook and the usage notices](testing/components-window-card-and-notices.md)
+
+| Test file | Also in |
+|---|---|
+| `CodexWindows.test.tsx` |  |
+| `UsageNotices.test.tsx` |  |
 | `windowCardNotes.test.ts` |  |
 | `windowOutlook.test.ts` |  |
 
@@ -273,7 +283,8 @@ Units that are about no test file in the tree:
 [cards]: testing/components-usage-and-run-cards.md
 [stacks]: testing/stacks-and-tool-inventory.md
 [harnesses]: testing/test-harnesses.md
-[bodies]: testing/request-bodies-settings-and-run-streams.md
+[bodies]: testing/request-bodies-and-settings.md
+[run-doors]: testing/run-streams-and-run-doors.md
 [edges]: testing/dependency-edges-and-rivals.md
 [token-economizer]: testing/token-economizer.md
 [container]: testing/container-and-deployment.md

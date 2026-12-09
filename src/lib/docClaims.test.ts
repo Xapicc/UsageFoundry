@@ -15,7 +15,9 @@ import { describe, it } from "node:test";
  * documents quote and which is held against the code character for character.
  * And one property of every `file.ts:NNN` citation in those documents, in
  * `docs/verification/` and in the comments under `src/`: that the line it
- * names is inside the file it names. And one size, which is the only number
+ * names is inside the file it names. And one property of every relative link
+ * in `CLAUDE.md`, `README.md` and `docs/`: that it resolves to a file. And one
+ * size, which is the only number
  * here not read out of a document: that no file under `docs/agent/` or
  * `docs/verification/` grows past the cap `CLAUDE.md`'s `## Docs` section
  * sets, because eight did before anything measured them.
@@ -604,12 +606,13 @@ function namesTestFile(text: string, name: string): boolean {
 }
 
 describe("docs/agent/testing's \"Also in\" cells", () => {
-  const pages = [
-    "docs/agent/testing.md",
-    "docs/agent/testing-git-and-landing.md",
-    "docs/agent/testing-edges-and-pages.md",
-    "docs/agent/testing-workflows-and-loops.md",
-  ];
+  // Read off the directory rather than listed, because the fourth page went
+  // unchecked for as long as this was a list nobody remembered to extend.
+  const pages = fs
+    .readdirSync(path.join(root, "docs", "agent"))
+    .filter((name) => /^testing(?:-.+)?\.md$/.test(name))
+    .sort()
+    .map((name) => `docs/agent/${name}`);
   const rowPattern = /^\| `([^`]+)` \| ([^|]*) \|$/;
   const labelPattern = /^\[([^\]]+)\]: (testing\/\S+\.md)$/;
 
@@ -739,8 +742,14 @@ describe("docs/agent's indexes", () => {
   //
   // What is pinned is the half that is mechanical: every top-level paragraph or
   // list item of a topic file that opens with a bolded sentence opens a bullet
-  // of that file's section, in the file's order. Bullets are allowed to be
-  // longer than the lead, and a nested bolded step is allowed to have no line.
+  // of that file's section, in the file's order, and no two of them open the
+  // same bullet. That last half is there because install-window-limit.md held
+  // one paragraph twice, reworded, from 000c3eda to a3c86518: both copies cut
+  // to the same lead, both matched the index's one bullet, and the duplicate
+  // went unnoticed until it pushed the file past the size cap. A rule that only
+  // shares its first words with another passes, as long as each has a bullet.
+  // Bullets are allowed to be longer than the lead, and a nested bolded step is
+  // allowed to have no line.
   // What is not pinned: a bullet whose rule the file no longer holds, and the
   // plain paragraphs that open with no bold, which `docs/agent/<area>.md`'s
   // preamble says are listed only where they state a rule of their own.
@@ -797,8 +806,12 @@ describe("docs/agent's indexes", () => {
         let last = -1;
         for (const lead of leadsOf(path.join(agentDir, link))) {
           checked += 1;
-          const at = bullets.findIndex((bullet) => bullet.startsWith(lead));
+          // Two different rules may share a prefix, and then each has a bullet:
+          // the later one is looked for below the bullet the earlier one took.
+          const below = bullets.findIndex((bullet, i) => i > last && bullet.startsWith(lead));
+          const at = below !== -1 ? below : bullets.findIndex((bullet) => bullet.startsWith(lead));
           if (at === -1) problems.push(`${area}.md has no bullet for ${link}'s "${lead}…"`);
+          else if (at === last) problems.push(`${link} opens two rules with "${lead}…", and ${area}.md has one bullet for both`);
           else if (at < last) problems.push(`${area}.md lists ${link}'s "${lead}…" before a rule the file puts above it`);
           else last = at;
         }
@@ -1063,6 +1076,86 @@ describe("file:line citations in CLAUDE.md, docs/agent, docs/verification and sr
         "  citation with `at` and the commit it was read at, so `git show` reproduces",
         "  it. This case reads the citations out of the files, so editing it instead",
         "  fixes nothing.",
+      ].join("\n"),
+    );
+  });
+});
+
+describe("relative links in CLAUDE.md, README.md and docs/", () => {
+  // A link is the other half of a citation, and it breaks the same silent way:
+  // `budgets-and-guards/enforcement-modes.md` sent readers to
+  // `budgets-and-guards/budgets-and-guards/install-window-limit.md` from
+  // e8ec6522 on, because the target was written relative to the index rather
+  // than to the topic file holding it, and every split that moves a paragraph
+  // into a directory makes that mistake available again. A sweep on 2026-12-05
+  // found it alone among some 1,500 links. Read: every link target and link
+  // definition outside code, resolved against its own file's directory, or the
+  // repository root for one that opens with `/`. Not read: a URL, a bare
+  // `#anchor`, and whether an anchor names a heading, which no reader follows
+  // by path.
+  const SKIP = new Set(["node_modules", ".git", ".next", ".test-build", ".data", ".claude"]);
+  const INLINE = /\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+  const DEFINITION = /^\[[^\]]+\]:\s+(\S+)/gm;
+
+  function markdownUnder(rel: string): string[] {
+    const found: string[] = [];
+    for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      if (SKIP.has(entry.name)) continue;
+      const child = path.posix.join(rel, entry.name);
+      if (entry.isDirectory()) found.push(...markdownUnder(child));
+      else if (entry.name.endsWith(".md")) found.push(child);
+    }
+    return found;
+  }
+
+  /** A target this case resolves, or null for one it does not read. */
+  function localPath(target: string): string | null {
+    if (/^[a-z][\w+.-]*:/i.test(target) || target.startsWith("#")) return null;
+    const file = decodeURI(target.split("#")[0]);
+    return file === "" ? null : file;
+  }
+
+  it("matches the targets it should and skips the ones it should not", () => {
+    assert.equal(localPath("https://example.com/a.md"), null);
+    assert.equal(localPath("mailto:someone@example.com"), null);
+    assert.equal(localPath("#a-heading"), null);
+    assert.equal(localPath("../testing.md#a-heading"), "../testing.md");
+    assert.equal(localPath("install%20window.md"), "install window.md");
+  });
+
+  it("resolves every one to a file that exists", () => {
+    const documents = ["CLAUDE.md", "README.md", ...markdownUnder("docs")];
+    let checked = 0;
+    const broken: string[] = [];
+    for (const rel of documents) {
+      const text = read(rel)
+        .replace(/```[\s\S]*?```/g, "")
+        .replace(/`[^`\n]*`/g, "");
+      for (const pattern of [INLINE, DEFINITION]) {
+        for (const match of text.matchAll(pattern)) {
+          const file = localPath(match[1]);
+          if (file === null) continue;
+          checked += 1;
+          const resolved = file.startsWith("/")
+            ? path.posix.normalize(file.slice(1))
+            : path.posix.join(path.posix.dirname(rel), file);
+          if (!fs.existsSync(path.join(root, resolved))) {
+            broken.push(`${rel} links ${match[1]}, which resolves to ${resolved}`);
+          }
+        }
+      }
+    }
+
+    assert.ok(checked > 0, unpinned("CLAUDE.md, README.md or docs/", INLINE));
+    assert.deepEqual(
+      broken,
+      [],
+      [
+        "A relative link resolves to no file:",
+        ...broken.map((problem) => `  ${problem}`),
+        "  A link resolves against the directory of the file holding it, so a target",
+        "  written from an index's point of view breaks once its paragraph moves into",
+        "  the topic directory. Correct the target in the document.",
       ].join("\n"),
     );
   });

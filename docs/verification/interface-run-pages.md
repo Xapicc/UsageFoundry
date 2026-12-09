@@ -170,7 +170,7 @@ and the API payloads are in
   row of a long-lived install's database and count the throws.
 
 - **The run log's filter has never been rendered, and the settings field
-  search only for the one query the model-list rail entry in
+  search has been rendered only for the one query the model-list rail entry in
   `interface-pages-and-api.md` names.** They
   rest on six unit cases (`matchesLogFilter`, `logFilterActive`) and the build;
   the settings search has no unit test, as it reads `textContent`. Open: counts

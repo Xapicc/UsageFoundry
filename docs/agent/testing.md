@@ -156,7 +156,7 @@ Its cases are in `continuationBranchHeld.test.ts`, `orchestrator.test.ts`, `shut
 | Test file | Also in |
 |---|---|
 | `pricing.test.ts` |  |
-| `templates.test.ts` | [refusals], [bodies], [run-form] |
+| `templates.test.ts` | [refusals], [bodies], [run-doors], [run-form] |
 
 ## [The model catalogue and model discovery](testing/model-catalogue-and-discovery.md)
 
@@ -363,7 +363,11 @@ Stream parsers and the outbound webhook, the live page, the model decider, the l
 |---|---|
 | `importCycles.test.ts` |  |
 
-## [Test harnesses: which tests open a database, and how this page is checked](testing/test-harnesses.md)
+## [Test harnesses: which tests open a database](testing/test-harnesses.md)
+
+Which test files open the database and why each is its own file, and why a slow file is split. The tests it names are listed under their own sections.
+
+## [Doc claims: the documents held against the tree](testing/doc-claims.md)
 
 | Test file | Also in |
 |---|---|
@@ -456,7 +460,8 @@ It prints nothing as this is written. Whoever owns a file it names owes that fil
 [local]: testing/local-provider.md
 [local-review]: testing/local-review-blocks.md
 [review-coverage]: testing/review-coverage.md
-[bodies]: testing/request-bodies-settings-and-run-streams.md
+[bodies]: testing/request-bodies-and-settings.md
+[run-doors]: testing/run-streams-and-run-doors.md
 [sign-in]: testing/sign-in-limits.md
 [gates]: testing/workflow-gates.md
 [land-verify]: testing/land-verify-gate.md

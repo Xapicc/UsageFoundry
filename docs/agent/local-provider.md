@@ -36,8 +36,8 @@ Each rule lives in the topic file its heading links to: find the rule by its lea
 - Nothing in the plugin directory is executed.
 - `MGVAULT_URL` is the one variable expanded, and what is left may hold no reference.
 - The tools are declared `direct` and by name, in every permission mode, and one of the service's three is cut.
-- The index rides the rules that say when to use the tools, ahead of the service's text.
 - The information rides the prompt itself, never the appended prompt and never a message of its own.
+- The index rides the rules that say when to use the tools, ahead of the service's text.
 - The hooks are four, at Pi's events, and none can fail a cycle or hold it.
 - After a compaction the index, the rules and the documents this session read are on the summary, and kept as a session entry.
 - What this costs and does not cover.

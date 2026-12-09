@@ -52,7 +52,7 @@ This page is part of the index at [testing.md](testing.md), which holds the bar 
 | `loopMergeOwnership.test.ts` |  |
 | `loopMergeTail.test.ts` | [harnesses] |
 | `loopSection.test.ts` | [fleet], [loop-endings] |
-| `workflows.test.ts` | [functions], [pricing], [workflows], [decider], [pick-ups], [cycle], [edges], [loop-board], [loop-endings], [schedule-routes], [refusals], [chat], [delivery], [fleet], [local-review], [merge-queue], [bodies], [queue], [board-mcp], [gates] |
+| `workflows.test.ts` | [functions], [pricing], [workflows], [decider], [pick-ups], [cycle], [edges], [loop-board], [loop-endings], [schedule-routes], [refusals], [chat], [delivery], [fleet], [local-review], [merge-queue], [run-doors], [queue], [board-mcp], [gates] |
 
 Units that are about no test file in the tree:
 
@@ -69,7 +69,7 @@ Units that are about no test file in the tree:
 Cases in `loopSection.test.ts` and `workflows.test.ts`, each listed under its own section, that pin how a loop is picked up again, fails at its boundary or before it has a pass, and ends or settles inside its own release.
 
 [board-mcp]: testing/board-mcp-surface.md
-[bodies]: testing/request-bodies-settings-and-run-streams.md
+[run-doors]: testing/run-streams-and-run-doors.md
 [chat]: testing/chat-turns-and-threads.md
 [cycle]: testing/work-cycle-prompts-and-endings.md
 [decider]: testing/model-decider.md
