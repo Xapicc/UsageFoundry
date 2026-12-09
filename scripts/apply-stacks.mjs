@@ -1335,7 +1335,7 @@ function compileBytecode(bytecode, pkg, timeoutMs) {
  * `unclaimed` list carries, met here where it can still be a `failed` receipt
  * naming the name that is missing.
  */
-function applyPackageStep(step, context) {
+export function applyPackageStep(step, context, stack) {
   const { name, arch, root, deadline } = context;
   const pkg = path.posix.join(root, "pkg", name);
   const spec = expandTokens(step.spec, { arch, name, root });
@@ -1350,10 +1350,21 @@ function applyPackageStep(step, context) {
     if (!chown.ok) return { ok: false, detail: `could not hand ${pkg} to ${owner}`, stderr: chown.stderr, bytes: chown.bytes };
   }
 
+  // `--legacy-peer-deps` for a stack that declares Pi extensions, because Pi's
+  // packages.md has an extension declare Pi's own packages as peers with `"*"`
+  // and npm 7+ installs peers: measured 2026-12-04, a probe package left 171 MB
+  // of pi-coding-agent, pi-ai, pi-tui and the provider SDKs in `{pkg}` and could
+  // not install offline at all. A second copy of Pi is what Pi's docs warn
+  // breaks `instanceof` against its exports, and Pi does not install peers for
+  // a package it manages either. Not `--omit=peer`: measured 2026-12-09 with
+  // npm 10.9, that still resolves the peers against the registry and fails
+  // offline the same way. Only for those stacks, since any other npm package
+  // may need its peers and nothing in it is loaded into a Pi that provides them.
+  const peers = step.kind === "npm-global" && stack.piExtensions.length > 0 ? ["--legacy-peer-deps"] : [];
   const argv =
     step.kind === "uv-tool"
       ? ["uv", "tool", "install", spec]
-      : ["npm", "install", "-g", "--prefix", pkg, spec];
+      : ["npm", "install", "-g", "--prefix", pkg, ...peers, spec];
   const installed = runAsAgent(argv, {
     timeoutMs: Math.min(STEP_TIMEOUT_MS, budget()),
     env: PACKAGE_ENV[step.kind](pkg),
@@ -1603,7 +1614,7 @@ function main(argv) {
       // `chown -R root` below never ran) and every later stack unattempted (2026-11-28).
       let result;
       try {
-        result = step.kind === "archive" ? applyArchiveStep(step, context) : applyPackageStep(step, context);
+        result = step.kind === "archive" ? applyArchiveStep(step, context) : applyPackageStep(step, context, stack);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         result = { ok: false, detail: `the ${step.kind} step threw: ${message}`, stderr: "", bytes: 0 };

@@ -120,6 +120,12 @@ interface Applier {
     context: { name: string; root: string },
   ): { ok: true; located: { path: string; tools: string[] }[] } | { ok: false; detail: string };
   unpackZip(archivePath: string, pkg: string, timeoutMs: number): { ok: boolean; stderr: string };
+  applyPackageStep(
+    step: ParsedStep,
+    context: { name: string; arch: string; root: string; deadline: number },
+    stack: { piExtensions: { path: string; tools: string[] }[] },
+  ): { ok: boolean; detail: string; stderr: string };
+  TOOLS: Record<string, string>;
 }
 
 /**
@@ -850,6 +856,63 @@ describe("unpackZip — the modes a zip recorded, masked", () => {
       // not take the link's 0777.
       assert.equal(mode("tool/link"), "644");
     } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * A Pi package declares Pi's own packages as peers, as Pi's packages.md asks,
+ * and npm installs peers: an `npm-global` step left a second copy of Pi in
+ * `{pkg}`, 171 MB of it, and could not install at all offline (board task
+ * `09390eb5`). The package is packed here and the registry pointed at a closed
+ * port with an empty cache, so the install succeeds only if npm never reaches
+ * for a peer — the offline half of the task — and the tree is then read for a
+ * copy.
+ */
+describe("applyPackageStep — a Pi extension's peers are Pi's, not the stack's", () => {
+  it("installs the package offline and leaves no copy of a declared peer", { skip: fs.existsSync(applier.TOOLS.npm) ? false : `no npm at ${applier.TOOLS.npm}` }, () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "uf-stacks-peers-"));
+    const saved = { ...process.env };
+    try {
+      const source = path.join(scratch, "source");
+      fs.mkdirSync(source);
+      fs.writeFileSync(
+        path.join(source, "package.json"),
+        JSON.stringify({
+          name: "pi-probe",
+          version: "1.0.0",
+          main: "index.js",
+          peerDependencies: { typebox: "*", "@earendil-works/pi-coding-agent": "*" },
+        }),
+      );
+      fs.writeFileSync(path.join(source, "index.js"), "module.exports = () => {};\n");
+      const packed = spawnSync(applier.TOOLS.npm, ["pack", "--silent", source], { cwd: scratch, encoding: "utf8" });
+      assert.equal(packed.status, 0, packed.stderr);
+      const tarball = path.join(scratch, packed.stdout.trim());
+
+      for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "UF_AGENT_UID"]) {
+        delete process.env[key];
+      }
+      process.env.npm_config_registry = "http://127.0.0.1:9/";
+      process.env.npm_config_cache = path.join(scratch, "cache");
+      process.env.npm_config_fetch_retries = "0";
+
+      const root = path.join(scratch, "toolbox");
+      const step = { kind: "npm-global", spec: tarball, bin: [] };
+      const stack = { piExtensions: [{ path: "lib/node_modules/pi-probe", tools: ["probe"] }] };
+      const result = applier.applyPackageStep(step, { name: "pi-probe", arch: "amd64", root, deadline: Date.now() + 60_000 }, stack);
+      assert.equal(result.ok, true, `${result.detail}\n${result.stderr}`);
+
+      const pkg = path.join(root, "pkg", "pi-probe");
+      assert.equal(fs.existsSync(path.join(pkg, "lib/node_modules/pi-probe/package.json")), true);
+      for (const peer of ["@earendil-works/pi-coding-agent", "typebox"]) {
+        assert.equal(fs.existsSync(path.join(pkg, "lib/node_modules/pi-probe/node_modules", peer)), false, `${peer} was copied under the package`);
+        assert.equal(fs.existsSync(path.join(pkg, "lib/node_modules", peer)), false, `${peer} was copied beside the package`);
+      }
+    } finally {
+      for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+      Object.assign(process.env, saved);
       fs.rmSync(scratch, { recursive: true, force: true });
     }
   });
