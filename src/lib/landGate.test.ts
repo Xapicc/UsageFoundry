@@ -286,10 +286,10 @@ describe("runVerify stops waiting when the timeout says so", () => {
   after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   const BOUND_MS = 1_000 + 2_000 + 1_000;
-  const timed = async (script: string, body: string) => {
+  const timed = async (script: string, body: string, timeoutMs = 1_000) => {
     fs.writeFileSync(path.join(dir, script), body);
     const started = Date.now();
-    const outcome = await runVerify(dir, `sh ${script}`, { timeoutMs: 1_000 });
+    const outcome = await runVerify(dir, `sh ${script}`, { timeoutMs });
     return { outcome, took: Date.now() - started };
   };
 
@@ -317,6 +317,9 @@ describe("runVerify stops waiting when the timeout says so", () => {
     // `up-` first, so that a check killed before it started is not a pass. The
     // wait is bounded at twenty seconds, for a survivor whose test process was
     // killed before it could make `go`: it then ends without writing.
+    // The passing check's timeout is a minute, far past the drain, as a real
+    // one's is: at one second the timeout's own kill landed inside the drain and
+    // ended the survivor, so a missing kill at the exit went unnoticed.
     const survivor = (name: string) =>
       `{ touch up-${name}; n=0; while [ ! -e go ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n + 1)); done; ` +
       `[ -e go ] && touch ${name}; } &\n` +
@@ -324,7 +327,7 @@ describe("runVerify stops waiting when the timeout says so", () => {
     fs.rmSync(path.join(dir, "go"), { force: true });
     await Promise.all([
       timed("hang-and-spawn.sh", survivor("after-timeout") + "sleep 8\n"),
-      timed("pass-and-spawn.sh", survivor("after-pass") + "exit 0\n"),
+      timed("pass-and-spawn.sh", survivor("after-pass") + "exit 0\n", 60_000),
     ]);
     fs.writeFileSync(path.join(dir, "go"), "");
     await new Promise((r) => setTimeout(r, 500));
