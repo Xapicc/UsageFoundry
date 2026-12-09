@@ -23,12 +23,14 @@ import {
   failedTurnEnding,
   hasLeftThread,
   mergeMessages,
-  retirePendingSend,
+  nextPendingSend,
   taskPreview,
   threadItems,
   turnStartInstant,
   type PendingSend,
+  type PendingSendEvent,
 } from "@/lib/chatThread";
+import { actionFailureMessage } from "@/lib/jsonRequest";
 import { startPoll } from "@/lib/poll";
 import {
   describeAmbientAgents,
@@ -520,7 +522,12 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
    */
   const [pendingSend, setPendingSendState] = useState<PendingSend | null>(null);
   const pendingSendRef = useRef<PendingSend | null>(null);
-  const setPendingSend = useCallback((next: PendingSend | null) => {
+  // Every change goes through `nextPendingSend`, read off the mirror, so a
+  // send's ending and a read's answer settle the same copy whichever lands
+  // first.
+  const settlePendingSend = useCallback((event: PendingSendEvent) => {
+    const next = nextPendingSend(pendingSendRef.current, event);
+    if (next === pendingSendRef.current) return;
     pendingSendRef.current = next;
     setPendingSendState(next);
   }, []);
@@ -690,7 +697,7 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
       // the optimistic copy — the server's thread is authoritative from here on,
       // and the copy drawn beside it is the operator's words twice. Read off the
       // ref because this callback has no dependencies; see `pendingSend`.
-      if (retirePendingSend(pendingSendRef.current, answered)) setPendingSend(null);
+      settlePendingSend({ kind: "answered", answered });
       setChat((prev) => {
         // Appended rather than replaced when the answer is a tail, and only
         // onto the thread it is a tail *of*.
@@ -1034,31 +1041,39 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
     // absent from the page for all of it. The server's copy replaces this one
     // when the answer draws (`drawAnswer`), and a whole-thread read of this
     // thread retires it if the operator navigates away and back mid-send.
-    setPendingSend({
-      chatId,
-      message: {
-        id: `pending-${Date.now()}`,
-        ts: Date.now(),
-        seq: 0,
-        role: "user",
-        text: message,
+    const messageId = `pending-${Date.now()}`;
+    settlePendingSend({
+      kind: "sent",
+      send: {
+        chatId,
+        message: { id: messageId, ts: Date.now(), seq: 0, role: "user", text: message },
       },
     });
     try {
       const result = await chatRequest(`/api/chat/${chatId}/message`, { message });
-      // However the send ended, the optimistic row is spent: on success the
-      // answer below draws the server's thread over it, and on a refusal the
-      // composer's own sentence reports it — a copy of words the server refused
-      // would be a message on a thread that never happened.
-      setPendingSend(null);
+      // On success the copy is spent: the answer below draws the server's
+      // thread over it in the same render, so the swap is one frame. On a
+      // refusal it stays, marked failed with the server's sentence beside it —
+      // and that is settled before the `hasLeftThread` return, because the copy
+      // draws only on its own thread and a refusal landing after the operator
+      // moved on is otherwise reported nowhere. The words are not on the
+      // server's thread, which the failure line says; the draft still holds
+      // them for the retry, whose own copy replaces this one.
+      if (result.ok) settlePendingSend({ kind: "confirmed", messageId });
+      else {
+        settlePendingSend({
+          kind: "failed",
+          messageId,
+          error: actionFailureMessage(result, "The message could not be sent."),
+        });
+      }
       // The draft is cleared on success only, since a failed send that ate the
       // text is a failure the operator cannot retry — and then only of what was
       // sent, read off the draft as it is now rather than as `send` closed over
       // it: `draftAfterSend` says why both halves matter.
       if (result.ok) setDraft((current) => draftAfterSend(current, message));
       if (hasLeftThread(opened.current, chatId)) return;
-      if (!result.ok) setSendError(result.error ?? "The message could not be sent.");
-      else if (result.chat) drawAnswer(result.chat);
+      if (result.ok && result.chat) drawAnswer(result.chat);
     } finally {
       // `busy` disables every button here at once and only this line clears it,
       // so it is released on the way out however the request ended. No `catch`:
@@ -1617,12 +1632,15 @@ export function ChatPanel({ layout, openChatId = null, compose = null }: ChatPan
                         replaces the thread is invisible. Grouped under a last
                         message of the same speaker, as the map above groups. */}
                     {pendingHere && (
-                      <Message
-                        key={pendingHere.message.id}
-                        message={pendingHere.message}
-                        grouped={pendingGrouped}
-                        systemKind="note"
-                      />
+                      <>
+                        <Message
+                          key={pendingHere.message.id}
+                          message={pendingHere.message}
+                          grouped={pendingGrouped}
+                          systemKind="note"
+                        />
+                        <PendingSendStatus failed={pendingHere.failed} />
+                      </>
                     )}
                     </>
                   )}
@@ -2224,6 +2242,35 @@ function Message({
       <div className="max-w-[85%] rounded-lg border border-line bg-bezel px-3 py-2 text-sm leading-normal whitespace-pre-wrap text-ink shadow-e1 [overflow-wrap:anywhere]">
         {text}
       </div>
+    </div>
+  );
+}
+
+/**
+ * What became of the optimistic copy, under it: that it is still going, or
+ * that it did not go and why.
+ *
+ * The failure is drawn here rather than under the composer because this is
+ * where the operator's eyes are — on their own words — and a refusal reported
+ * a screen away from a message that still looks sent is the silent loss the
+ * failed copy exists to prevent. `role="alert"` on the failure so it is
+ * announced; the in-flight word is a plain status, since it is replaced within
+ * the wait it describes.
+ */
+function PendingSendStatus({ failed }: { failed: string | undefined }) {
+  if (failed === undefined) {
+    return (
+      <div role="status" className="mt-1 text-right text-xs text-ink-faint">
+        Sending…
+      </div>
+    );
+  }
+  return (
+    <div
+      role="alert"
+      className="mt-1 ml-auto max-w-[85%] text-right text-xs leading-normal text-danger"
+    >
+      Not sent — {failed}
     </div>
   );
 }

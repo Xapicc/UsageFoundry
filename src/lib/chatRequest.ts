@@ -36,7 +36,10 @@ export interface WaitingProposal {
 
 export type ChatRequestResult =
   | { ok: true; chat?: ChatDTO; waiting: WaitingProposal[] }
-  | { ok: false; error: string | null };
+  // `status` is carried so a caller can tell a refusal from a request that
+  // never reached the server (`null`): `actionFailureMessage` says the second
+  // may still have been carried out, which for a send is a billed turn.
+  | { ok: false; status: number | null; error: string | null };
 
 export async function chatRequest(
   url: string,
@@ -46,6 +49,6 @@ export async function chatRequest(
     url,
     { method: "POST", body },
   );
-  if (!result.ok) return { ok: false, error: result.error };
+  if (!result.ok) return { ok: false, status: result.status, error: result.error };
   return { ok: true, chat: result.data.chat, waiting: result.data.waiting ?? [] };
 }

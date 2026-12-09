@@ -170,6 +170,15 @@ export function hasLeftThread(opened: string | null, actedOn: string): boolean {
 export interface PendingSend {
   chatId: string;
   message: ChatMessageDTO;
+  /**
+   * Why the send ended without the message on the thread — the server's
+   * refusal in its own words, or the transport's failure — once it has. Absent
+   * while the POST is out. A failed copy stays drawn with this beside it until
+   * the next send replaces it: dropping it on the refusal left the operator's
+   * words gone from the thread with the reason in a line under the composer,
+   * which on a long wait is a message that silently did not happen.
+   */
+  failed?: string;
 }
 
 /**
@@ -195,7 +204,57 @@ export function retirePendingSend(
   answered: { id: string; messagesFrom: number } | null,
 ): boolean {
   if (!pending || !answered) return false;
+  // A failed copy is never retired by a read: a refused send was never
+  // appended, so no answer will carry it, and retiring it on one is the silent
+  // loss `failed` exists to prevent.
+  if (pending.failed !== undefined) return false;
   return answered.messagesFrom <= 0 && answered.id === pending.chatId;
+}
+
+/** What can happen to the optimistic copy, in the order `ChatPanel` sees it. */
+export type PendingSendEvent =
+  /** Enter pressed: the copy to draw while the POST is out. */
+  | { kind: "sent"; send: PendingSend }
+  /** That POST answered 2xx; the answer's thread carries the server's copy. */
+  | { kind: "confirmed"; messageId: string }
+  /** That POST was refused or never reached the server. */
+  | { kind: "failed"; messageId: string; error: string }
+  /** A read of some thread answered; see `retirePendingSend`. */
+  | { kind: "answered"; answered: { id: string; messagesFrom: number } | null };
+
+/**
+ * The optimistic copy after one event — the whole of its lifecycle in one place.
+ *
+ * One copy at a time, and an in-flight one is never replaced: `busy` already
+ * refuses a second send while the first is out, and a `sent` that slipped past
+ * it must not take the first's place, or the first's answer would find no copy
+ * to settle and the second's words would be drawn as though they had gone. A
+ * failed copy *is* replaced by the next send — that is the retry, of the words
+ * the draft still holds. `confirmed` and `failed` act only on the copy whose id
+ * they name, so an answer can never settle a copy it did not send.
+ *
+ * Pure and unit-tested on `retirePendingSend`'s grounds, plus one: a refused
+ * send whose copy is dropped instead of marked failed is the operator's message
+ * gone from the thread with nothing in its place to say it never went.
+ */
+export function nextPendingSend(
+  current: PendingSend | null,
+  event: PendingSendEvent,
+): PendingSend | null {
+  switch (event.kind) {
+    case "sent":
+      if (current && current.failed === undefined) return current;
+      return event.send;
+    case "confirmed":
+      return current?.message.id === event.messageId ? null : current;
+    case "failed":
+      if (current?.message.id !== event.messageId || current.failed !== undefined) {
+        return current;
+      }
+      return { ...current, failed: event.error };
+    case "answered":
+      return retirePendingSend(current, event.answered) ? null : current;
+  }
 }
 
 /**

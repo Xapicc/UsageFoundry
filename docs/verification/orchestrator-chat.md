@@ -160,7 +160,9 @@
   at the foot of the thread before the answer lands; then send once, navigate
   away and back mid-send, and read that the message appears exactly once when
   the answer draws; then force a refusal (send while a turn is in flight) and
-  read that no copy is drawn and the composer still holds the words.
+  read that the copy stays marked "Not sent —" with the server's sentence and
+  the composer still holds the words; send again and read that it is
+  replaced, not doubled (`nextPendingSend`, 2026-12-09).
 
 - **No live chat turn has filed a template rewrite, 2026-12-03.** The tool's
   reply says nothing changes until the operator approves, and the system
