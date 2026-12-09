@@ -739,8 +739,14 @@ describe("docs/agent's indexes", () => {
   //
   // What is pinned is the half that is mechanical: every top-level paragraph or
   // list item of a topic file that opens with a bolded sentence opens a bullet
-  // of that file's section, in the file's order. Bullets are allowed to be
-  // longer than the lead, and a nested bolded step is allowed to have no line.
+  // of that file's section, in the file's order, and no two of them open the
+  // same bullet. That last half is there because install-window-limit.md held
+  // one paragraph twice, reworded, from 000c3eda to a3c86518: both copies cut
+  // to the same lead, both matched the index's one bullet, and the duplicate
+  // went unnoticed until it pushed the file past the size cap. A rule that only
+  // shares its first words with another passes, as long as each has a bullet.
+  // Bullets are allowed to be longer than the lead, and a nested bolded step is
+  // allowed to have no line.
   // What is not pinned: a bullet whose rule the file no longer holds, and the
   // plain paragraphs that open with no bold, which `docs/agent/<area>.md`'s
   // preamble says are listed only where they state a rule of their own.
@@ -797,8 +803,12 @@ describe("docs/agent's indexes", () => {
         let last = -1;
         for (const lead of leadsOf(path.join(agentDir, link))) {
           checked += 1;
-          const at = bullets.findIndex((bullet) => bullet.startsWith(lead));
+          // Two different rules may share a prefix, and then each has a bullet:
+          // the later one is looked for below the bullet the earlier one took.
+          const below = bullets.findIndex((bullet, i) => i > last && bullet.startsWith(lead));
+          const at = below !== -1 ? below : bullets.findIndex((bullet) => bullet.startsWith(lead));
           if (at === -1) problems.push(`${area}.md has no bullet for ${link}'s "${lead}…"`);
+          else if (at === last) problems.push(`${link} opens two rules with "${lead}…", and ${area}.md has one bullet for both`);
           else if (at < last) problems.push(`${area}.md lists ${link}'s "${lead}…" before a rule the file puts above it`);
           else last = at;
         }
