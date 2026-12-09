@@ -226,6 +226,24 @@
   sign-in with no window figure or no token were not drawn. One Chromium, one
   font stack.
 
+- **Concurrent page loads failed hydration with #418 until `PageSlot`,
+  2026-12-09** (standalone bundles of `edc7b42c` with and without the change,
+  throwaway `DATA_DIR`, the smoke-pages fixtures with the navigation queue
+  removed, 144 loads a run, Chromium via the global Playwright). Before: 7 of 20
+  runs failed, at a busier hour. Interleaved with the change at load 1 to 3,
+  before failed 3 of 66 runs (3 of 9,504 loads) and after 0 of 66. The cause
+  came from instrumenting React's mismatch throw in the built chunk. In all 4
+  captured failures, the fiber that threw was `AppShell`'s pane `<div>` or the
+  login `<main>`. It was its own hydration parent, had no child, and its "next"
+  DOM node was its own first child. React had replayed the element and claimed
+  it again. A page with no Next in it reproduces this every time on react-dom
+  19.2.8 and on Next's vendored canary: an already-settled promise directly
+  inside a hydrating `<div>` fails, and the same promise inside a function
+  component does not. The server HTML of a failing load was byte-identical to
+  a clean one. Caveats: the in-app rate depends on load, and 0 of 66 against 3
+  of 66 is weak on its own; the mechanism is what the fix rests on. No browser
+  but Chromium was tried.
+
 ## Not yet verified by hand
 
 - **The shared layer's 390px pass (2026-09-10) was never on a real phone or

@@ -169,7 +169,7 @@ const SETTLE_MS = 2000;
  * with room for the pages still to be added; a higher number buys seconds with
  * the memory of every cycle that runs this at once.
  *
- * Only the *navigation* of a load is serialised (`navigate`), never its settle.
+ * The navigations overlap as well as the settles; `navigate` says why that matters.
  */
 const CONCURRENT_LOADS = 8;
 
@@ -1760,29 +1760,25 @@ async function serveFixture(page, pathname, build) {
 }
 
 /**
- * Navigations take turns; the two seconds that follow each one do not.
+ * Loads navigate concurrently, and that is part of what this pass checks.
  *
- * Measured on 2026-12-04 in the app's container: with several documents being
- * requested at once, a load fails assertion 2 with "Minified React error #418"
- * (a hydration mismatch) on a random page in roughly one run in three, and when
- * React discards the server's markup the pre-paint attribute goes with it, so
- * the skin check fails beside it. Ten runs at 12 and ten at 24 concurrent loads
- * with the navigations in a queue had none; four runs one load at a time never
- * showed it either. That is a finding about the app that this file does
- * not hide and does not fix — it checks only that the loads it makes do not
- * provoke it — and the queue costs about a tenth of a second a load.
+ * Several documents requested at once against the one server used to fail a
+ * load with "Minified React error #418" (a hydration mismatch) on a random page
+ * in 7 of 20 runs, and in 3 of 66 at a quieter hour (measured 2026-12-09; the
+ * entry is in `docs/verification/interface-app-shell.md`). The skin check
+ * failed beside it, because React discarding the server's markup takes the
+ * pre-paint attribute with it. The cause was in the app, not in this harness:
+ * a page that arrived as a lazy RSC node, unwrapped directly by a host element
+ * in `AppShell`, made React replay that element and re-claim a DOM node
+ * mid-hydration — see `PageSlot` in `src/components/shell/AppShell.tsx`. The
+ * loads took turns at navigating until that was fixed; they no longer do, so a
+ * regression shows up here as the same #418 rather than being queued out of
+ * sight. It is a matter of timing and load, so a green run is weak evidence on
+ * its own: the fix was measured at 0 failed runs of 66. A failed load is
+ * deliberately not retried.
  */
-let navigating = Promise.resolve();
-async function navigate(page, url) {
-  const turn = navigating;
-  let done;
-  navigating = new Promise((resolve) => (done = resolve));
-  await turn;
-  try {
-    return await page.goto(url, { waitUntil: "load", timeout: NAV_TIMEOUT_MS });
-  } finally {
-    done();
-  }
+function navigate(page, url) {
+  return page.goto(url, { waitUntil: "load", timeout: NAV_TIMEOUT_MS });
 }
 
 async function checkPage(context, baseUrl, route, width, skin, fixture = null) {
