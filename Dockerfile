@@ -593,6 +593,39 @@ RUN npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSIO
  && npm cache clean --force \
  && pi --version
 
+# fd, which Pi's `find` tool spawns and which a local cycle's read-only tool
+# list (`PI_TOOLS` for `plan` and `default`) leans on. Pi looks in its own bin
+# directory — a fresh, empty agent directory per cycle here — then for `fd` or
+# `fdfind` on PATH, and otherwise downloads one, which `--offline` forbids, so
+# without this every `find` returned "fd is not available and could not be
+# downloaded" (reproduced against Pi 1.7.0 on 2026-12-09). Not apt's
+# `fd-find`: bookworm's is 8.6.0, which refuses the `--no-require-git` Pi passes
+# outside a git repository — `find` then fails only there, and only inside a
+# tool call.
+#
+# The static musl build, which Pi itself would have fetched, checked against
+# the digest GitHub records for each release asset (fd publishes no checksum
+# file of its own). `check-pi-find.mjs` then runs Pi's real `find` offline, in
+# and out of a git repository, so a missing fd or one that refuses Pi's argv
+# fails this build rather than a work cycle.
+ARG FD_VERSION=10.5.2
+COPY scripts/check-pi-find.mjs ./scripts/
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) fdarch=x86_64; fdsum=7e2d07fa2b8807642aaec67b7e2972a9fbe4db26fcb340a7372392db42b26694 ;; \
+      arm64) fdarch=aarch64; fdsum=63ea52cb31586e6d98efa2f06d73d542f16c7d0c4af0f07b579aaf9714cf907a ;; \
+      *) echo "no fd release for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    cd /tmp; \
+    asset="fd-v${FD_VERSION}-${fdarch}-unknown-linux-musl"; \
+    curl -fsSL -O "https://github.com/sharkdp/fd/releases/download/v${FD_VERSION}/${asset}.tar.gz"; \
+    echo "${fdsum}  ${asset}.tar.gz" | sha256sum --check; \
+    tar -xzf "${asset}.tar.gz"; \
+    install -m 0755 "${asset}/fd" /usr/local/bin/fd; \
+    rm -rf /tmp/fd-v*; \
+    fd --version; \
+    node /app/scripts/check-pi-find.mjs "$(npm root -g)/@earendil-works/pi-coding-agent"
+
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
