@@ -114,6 +114,20 @@
   failing on the old lockfile in this sandbox. **Caveat:** no
   `docker compose up --build` was run.
 
+- **`smoke-pages`' server dies with its starter, 2026-12-09**, at `edc7b42c`
+  plus the change, `next` 15.5.29, in an agent worktree's Bash sandbox.
+  Before: the pass SIGKILLed while loading pages left its `next-server`
+  running, reparented, while Chromium's five processes died with it. After
+  (the server preloaded with `scripts/smoke-pages-lifeline.cjs`, which kills
+  it when its fd 3 reaches end-of-file): no process of the starter's tree
+  survived 3 s after a SIGKILL, on the standalone bundle and on the
+  `next start` fallback, nor after a SIGTERM; a full pass still went
+  144/144. **Caveat:** `ps`/`pgrep` cannot run in that sandbox ("fatal
+  library error, lookup self"), so the tree was read from `/proc`. Why the
+  2026-12-04 orphan spun a core was not reproduced: an orphan whose stdio
+  pipes, bundle directory and sandbox root were all gone stayed under 1 %
+  for 2.5 minutes, and requests to it did not change that.
+
 ## Not yet verified by hand
 
 - **The tmpfs from inside a Codex cycle.** A Claude cycle and a local cycle

@@ -1944,11 +1944,18 @@ async function main() {
   const headers = { authorization: `Bearer ${token}` };
 
   const output = [];
-  const server = spawn(process.execPath, target.argv, {
-    cwd: target.cwd,
-    env: serverEnv(sandbox, token, port, target.envDir),
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  // fd 3 is the server's lifeline: `smoke-pages-lifeline.cjs` kills the server
+  // when this process's end of it closes, which is the one exit path — SIGKILL,
+  // or a work cycle ending under the pass — that no handler below can see.
+  const server = spawn(
+    process.execPath,
+    ["--require", path.join(REPO, "scripts", "smoke-pages-lifeline.cjs"), ...target.argv],
+    {
+      cwd: target.cwd,
+      env: { ...serverEnv(sandbox, token, port, target.envDir), UF_SMOKE_LIFELINE_FD: "3" },
+      stdio: ["ignore", "pipe", "pipe", "pipe"],
+    },
+  );
   server.stdout.on("data", (d) => output.push(d.toString()));
   server.stderr.on("data", (d) => output.push(d.toString()));
   const serverLog = () => output.join("").slice(-4000);
