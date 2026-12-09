@@ -69,16 +69,23 @@ interface ScriptRun {
  * `.partial` exists only while the snapshot is being written: the child can finish
  * before a parent that is busy lists it, and a mode that was wrong for the whole
  * write then reads as a mode nobody ever saw.
+ *
+ * `takeClaimAs` has a server with that pid write its claim over the restore's on
+ * the turn after the restore's lands, from inside the child, by
+ * `restoreClaimTakeoverHook.ts`; that file says why not from here.
  */
 export function runScript(
   script: string,
   args: string[],
-  opts: { fileLimitBlocks?: number; umask?: string; partialModes?: string } = {},
+  opts: { fileLimitBlocks?: number; umask?: string; partialModes?: string; takeClaimAs?: number } = {},
 ): Promise<ScriptRun> {
   let file = process.execPath;
   let argv = [path.join(repoRoot(), "scripts", script), ...args];
   if (opts.partialModes !== undefined) {
     argv = ["--require", path.join(__dirname, "backupPartialModeHook.js"), ...argv];
+  }
+  if (opts.takeClaimAs !== undefined) {
+    argv = ["--require", path.join(__dirname, "restoreClaimTakeoverHook.js"), ...argv];
   }
   const steps: string[] = [];
   const params: string[] = [];
@@ -100,6 +107,7 @@ export function runScript(
         ...process.env,
         DATA_DIR: dataDir,
         ...(opts.partialModes === undefined ? {} : { UF_PARTIAL_MODE_MARKER: opts.partialModes }),
+        ...(opts.takeClaimAs === undefined ? {} : { UF_TAKE_CLAIM_AS_PID: String(opts.takeClaimAs) }),
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
