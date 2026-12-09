@@ -379,7 +379,7 @@ How a case passes a production timer without sleeping it, what a copied git scen
 
 ## [Narrowed runs: running one test file, and proving it failed](testing/narrowed-runs.md)
 
-What `npm test -- <path>` runs, and what it refuses rather than run as nothing.
+What `npm test -- <path>` runs and refuses, how a mutation check proves which build ran, and what to do when the build kept an old file.
 
 | Test file | Also in |
 |---|---|
