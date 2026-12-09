@@ -48,6 +48,17 @@
  * its own mtime is invisible to the mtime half; `rm -rf .test-build` remains
  * the reset.
  *
+ * The opposite state is out of its sight: a build info ahead of the source.
+ * Runs on 2026-12-05 found an emitted file without its source's edit after a
+ * build that exited 0, and only deleting both the `.js` and the build info
+ * brought the edit through:
+ * `rm -f .test-build/lib/<name>.js .test-build/tsconfig.test.tsbuildinfo && npx tsc -p tsconfig.test.json --incremental`.
+ * This does not compare a source's mtime with its output's to catch it: a
+ * checkout that rewrites a file unchanged makes the source newer with nothing
+ * to re-emit, and a false positive here costs a full re-emit on every run.
+ * docs/agent/testing/narrowed-runs.md has how a hand check proves which build
+ * it ran, by a marker grepped out of the emitted file.
+ *
  * Everything else in `.test-build` is left alone: the build info (tsc's, at
  * the outDir root), the rest of the `--outDir .test-build/<tag>` spike trees
  * the docs' verification recipes leave behind, and empty directories. The

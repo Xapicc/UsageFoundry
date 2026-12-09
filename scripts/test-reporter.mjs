@@ -15,6 +15,12 @@
  * So this passes every event to the reporter Node would have chosen, then names
  * each suite that failed on its own account and exits 1. A suite failing because
  * a test in it failed is not named, because Node already counted that test.
+ *
+ * And it fails a run in which no test ran. A `--test-name-pattern` that matches
+ * nothing in a file still reports that file as one passing test named after its
+ * path, so a mistyped pattern printed `# pass` with the file count and exited 0
+ * (measured 2026-12-09, Node 22.23.5). The whole suite never comes to this, so
+ * it only ever speaks for a narrowed run (`scripts/run-tests.mjs`' header).
  */
 import path from "node:path";
 import { pipeline } from "node:stream";
@@ -44,15 +50,32 @@ function describeSuiteFailure(data) {
   return `✖   ${data.name}${where}\n      ${firstLine}\n`;
 }
 
+// What Node reports for a file none of whose tests the name pattern selected.
+function isFileStandIn(data) {
+  return data.nesting === 0 && typeof data.file === "string" && path.resolve(data.name) === data.file;
+}
+
+function ranATest(data) {
+  return data.details?.type === "test" && !data.skip && !data.todo && !isFileStandIn(data);
+}
+
 export default async function* reporter(source) {
   const suiteFailures = [];
+  let testsRun = 0;
+  let failures = 0;
   async function* watch() {
     for await (const event of source) {
+      if (event.type === "test:fail") failures++;
+      if ((event.type === "test:pass" || event.type === "test:fail") && ranATest(event.data)) testsRun++;
       if (event.type === "test:fail" && failedOnItsOwn(event.data)) suiteFailures.push(event.data);
       yield event;
     }
   }
   yield* defaultReporter(watch());
+  if (testsRun === 0 && failures === 0) {
+    process.exitCode = 1;
+    yield "\n✖ no test ran: the paths or the name pattern selected none, and a run that checked nothing is not a pass\n";
+  }
   if (suiteFailures.length === 0) return;
   process.exitCode = 1;
   const count = suiteFailures.length === 1 ? "1 suite" : `${suiteFailures.length} suites`;
